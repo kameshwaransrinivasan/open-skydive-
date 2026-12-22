@@ -1,0 +1,61 @@
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import { difference } from '../../src/main/agent/desktop';
+import { elementLines, systemPrompt } from '../../src/main/agent/prompt';
+import { missingFrom, withEvidence } from '../../src/main/engines/craft';
+import { parseTarget, report, terms } from '../../src/main/engines/rea';
+import { coordSpace } from '../../src/main/providers';
+import { Store } from '../../src/main/store';
+import { Vad, wav } from '../../src/main/voice';
+import type { Investigation, ModelConfig, ProviderKind } from '../../src/shared/types';
+
+const temp = () => mkdtempSync(join(tmpdir(), 'slip-'));
+const tone = (ms: number, amp: number) => { const b = Buffer.alloc(16 * ms * 2); for (let i = 0; i < b.length / 2; i++) b.writeInt16LE(Math.round(Math.sin(i / 6) * amp), i * 2); return b; };
+
+test('voice activity finds one phrase between silences', () => {
+  const v = new Vad(), seg: Buffer[] = []; let started = 0;
+  const feed = (ms: number, amp: number) => { for (let t = 0; t < ms; t += 50) { const r = v.push(tone(50, amp)); if (r.started) started++; if (r.segment) seg.push(r.segment); } };
+  feed(1000, 40); feed(1200, 9000); feed(300, 40); feed(400, 9000); feed(1200, 40);
+  expect(started).toBe(1); expect(seg).toHaveLength(1);
+  const ms = seg[0].length / 32; expect(ms).toBeGreaterThan(1900); expect(ms).toBeLessThan(3200);
+  expect(wav(seg[0]).subarray(0, 4).toString()).toBe('RIFF');
+});
+test('settings survive a restart and a damaged file is set aside', () => {
+  const d = temp(); new Store(d, d).update({ cursorSpeed: 2 }); expect(new Store(d, d).settings.cursorSpeed).toBe(2);
+  writeFileSync(join(d, 'settings.json'), '{broken'); expect(new Store(d, d).settings.cursorSpeed).toBe(1);
+  expect(readdirSync(d).some((f) => f.startsWith('settings.unreadable'))).toBe(true);
+  expect(() => new Store(d, d).session('../settings')).toThrow();
+});
+test('nothing is allowed until the person agrees', () => {
+  const d = temp(); expect(new Store(d, d).settings.consent).toEqual({ screen: false, microphone: false, control: false }); expect(existsSync(join(d, 'settings.json'))).toBe(false);
+});
+test('no key ever reaches the settings file', () => {
+  const d = temp(); new Store(d, d).update({ models: [{ id: 'a', label: 'a', kind: 'openai', model: 'm', hasKey: true, coords: 'auto' }] });
+  expect(readFileSync(join(d, 'settings.json'), 'utf8')).not.toMatch(/sk-|"key"/);
+});
+test('prompt hides password values and marks focus', () => {
+  const l = elementLines([{ id: '1.0', role: 'Edit', name: 'Password', rect: [0, 0, 1, 1], enabled: true, password: true, value: 'hunter2' }, { id: '1.1', role: 'Edit', name: 'Name', rect: [0, 0, 1, 1], enabled: true, focused: true, value: 'Ada' }], 10).join('\n');
+  expect(l).not.toContain('hunter2'); expect(l).toContain('#1 Edit "Name" value="Ada" [has cursor]');
+  expect(systemPrompt({ guide: true, space: 'pixels', image: true, custom: '', engines: false })).not.toMatch(/^click /m);
+});
+test('change detection and coordinate families', () => {
+  expect(difference([1, 2, 3, 4], [1, 2, 3, 60])).toBe(0.25); expect(difference([], [1])).toBe(1);
+  const m = (kind: ProviderKind, model: string, coords: ModelConfig['coords'] = 'auto') => coordSpace({ id: '', label: '', kind, model, hasKey: false, coords });
+  expect(m('gemini', 'gemini-x')).toBe('norm1000'); expect(m('ollama', 'qwen3-vl:2b')).toBe('norm1000');
+  expect(m('anthropic', 'claude-opus-5-6')).toBe('pixels'); expect(m('gemini', 'x', 'pixels')).toBe('pixels');
+});
+const inv: Investigation = { id: 'rea-1', target: 'C:\\a.exe', question: 'How does it import files?', createdAt: 0, status: 'done', steps: [], findings: [{ title: 'Uses a dialog', detail: 'GetOpenFileName', confidence: 'observed', evidence: ['ev_0123456789abcdef'] }, { title: 'Guess', detail: 'n/a', confidence: 'unknown', evidence: [] }], folder: '', engine: 'REA' };
+test('REA evidence travels to Craft with its confidence; unknowns do not', () => {
+  const t = withEvidence('Make it', inv);
+  expect(t).toContain('[observed] Uses a dialog'); expect(t).toContain('ev_0123456789'); expect(t).not.toContain('Guess');
+  expect(report(inv)).toContain('Confidence: **observed**');
+  expect(terms('How does it import files?')).toEqual(expect.arrayContaining(['import', 'createfile']));
+  expect(() => parseTarget('C:\\nope\\nope.exe')).toThrow(); expect(parseTarget('https://example.com').kind).toBe('web');
+});
+test('what is missing comes from the real check result', () => {
+  expect(missingFrom({ passed: true, similarity: 96, note: '' })).toBeNull();
+  expect(missingFrom({ passed: true, similarity: 61, note: 'The header differs' })).toContain('The header differs');
+  expect(missingFrom({ passed: false, note: 'Build error' })).toContain('failed'); expect(missingFrom(undefined)).toBeNull();
+});

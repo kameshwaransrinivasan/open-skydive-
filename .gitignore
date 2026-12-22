@@ -1,0 +1,27 @@
+# Installed or generated
+node_modules/
+dist/
+release/
+resources/bin/
+test-results/
+*.tsbuildinfo
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+.npmrc
+.claude/
+.vscode/
+
+# Logs, caches, local data
+*.log
+*.tmp
+.cache/
+*.db
+*.sqlite*
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,818 @@
+// Slipstream native helper. Compiled with the C# 5 compiler that ships with Windows (csc.exe).
+// Protocol: one JSON object per line. Request {id, method, params}; reply {id, ok, result|error}; event {event, ...}.
+//
+// Safety properties held here, below the planner, so no model output can bypass them:
+//  - every injected event is tagged (dwExtraInfo) so the hooks can tell the agent's input from the person's;
+//  - person input or Esc-Esc cancels the running action from inside the hook, before the app is told;
+//  - every action names the epoch it was planned in; a stale epoch is refused;
+//  - anything still held (button, modifier) is let go on every exit path;
+//  - password fields are never read and never typed into.
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Speech.AudioFormat;
+using System.Speech.Recognition;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Automation;
+
+namespace Slipstream
+{
+    class HelperException : Exception
+    {
+        public readonly string Code;
+        public HelperException(string code, string message) : base(message) { Code = code; }
+    }
+
+    static class Native
+    {
+        public static readonly UIntPtr Tag = new UIntPtr(0x534C5053u); // "SLPS"
+
+        [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
+        [StructLayout(LayoutKind.Sequential)] public struct KBD { public uint vk, scan, flags, time; public UIntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)] public struct MSLL { public POINT pt; public uint data, flags, time; public UIntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public UIntPtr dwExtraInfo; }
+        [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public UIntPtr dwExtraInfo; }
+        [StructLayout(LayoutKind.Explicit)] public struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+        [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public UNION u; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct CREDENTIAL
+        {
+            public uint Flags, Type; public string TargetName, Comment; public long LastWritten;
+            public uint CredentialBlobSize; public IntPtr CredentialBlob; public uint Persist, AttributeCount;
+            public IntPtr Attributes; public string TargetAlias, UserName;
+        }
+        public delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+        public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr mod, uint thread);
+        [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
+        [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
+        [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+        [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScan(char c);
+        [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] public static extern int DwmGetWindowRect(IntPtr h, int attr, out RECT v, int size);
+        [DllImport("advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredWrite(ref CREDENTIAL c, uint flags);
+        [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredRead(string target, uint type, uint flags, out IntPtr cred);
+        [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredDelete(string target, uint type, uint flags);
+        [DllImport("advapi32.dll")] public static extern void CredFree(IntPtr p);
+    }
+
+    // Shared cancellation state. The hook thread writes it; the action thread polls it between every injected event.
+    static class Control
+    {
+        static readonly object gate = new object();
+        static long epoch = 1;
+        static volatile string reason;
+        public static volatile bool Acting;
+        public static volatile bool Takeover = true;
+        public static readonly HashSet<string> HeldButtons = new HashSet<string>();
+        public static readonly HashSet<ushort> HeldKeys = new HashSet<ushort>();
+
+        public static long Epoch { get { lock (gate) return epoch; } }
+        public static long Cancel(string why) { lock (gate) { epoch++; reason = why; return epoch; } }
+        public static void Check(long planned)
+        {
+            lock (gate) if (planned != epoch) throw new HelperException("cancelled", "Stopped: " + (reason ?? "superseded"));
+        }
+        public static void Sleep(long planned, int ms)
+        {
+            var until = Stopwatch.StartNew();
+            while (until.ElapsedMilliseconds < ms) { Check(planned); Thread.Sleep((int)Math.Min(8, Math.Max(1, ms - until.ElapsedMilliseconds))); }
+            Check(planned);
+        }
+        public static bool Holding { get { lock (gate) return HeldButtons.Count + HeldKeys.Count > 0; } }
+        public static void Hold(string button) { lock (gate) HeldButtons.Add(button); }
+        public static void Unhold(string button) { lock (gate) HeldButtons.Remove(button); }
+        public static void Hold(ushort vk) { lock (gate) HeldKeys.Add(vk); }
+        public static void Unhold(ushort vk) { lock (gate) HeldKeys.Remove(vk); }
+        public static List<string> ReleaseAll()
+        {
+            string[] buttons; ushort[] keys;
+            lock (gate) { buttons = HeldButtons.ToArray(); keys = HeldKeys.ToArray(); HeldButtons.Clear(); HeldKeys.Clear(); }
+            var names = new List<string>();
+            foreach (var b in buttons) { Input.Button(b, false); names.Add("mouse " + b); }
+            foreach (var k in keys) { Input.Key(k, false, false); names.Add("key " + k); }
+            return names;
+        }
+    }
+
+    static class Hooks
+    {
+        static Native.HookProc kb, ms;
+        static long lastEsc = -10000, lastReport = -10000;
+        static Native.POINT anchor; static long anchorAt = -10000;
+        static readonly Stopwatch clock = Stopwatch.StartNew();
+
+        public static bool Start()
+        {
+            var ready = new ManualResetEvent(false); bool ok = false;
+            var t = new Thread(delegate()
+            {
+                kb = Keyboard; ms = Mouse;
+                IntPtr mod = Native.GetModuleHandle(null);
+                IntPtr a = Native.SetWindowsHookEx(13, kb, mod, 0), b = Native.SetWindowsHookEx(14, ms, mod, 0);
+                ok = a != IntPtr.Zero && b != IntPtr.Zero;
+                ready.Set();
+                Native.MSG m; while (Native.GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+                Control.Cancel("input hooks were lost");
+                Program.Event("hooks_lost", null);
+            });
+            t.IsBackground = true; t.Priority = ThreadPriority.Highest; t.Start();
+            ready.WaitOne(3000);
+            return ok;
+        }
+
+        static void Person(string kind)
+        {
+            long now = clock.ElapsedMilliseconds;
+            if (Control.Takeover && (Control.Acting || Control.Holding)) Control.Cancel("you took over");
+            if (now - lastReport > 120) { lastReport = now; Program.EventAsync("user_input", new Dictionary<string, object> { { "kind", kind } }); }
+        }
+
+        static bool escDown;
+        static IntPtr Keyboard(int code, IntPtr w, IntPtr l)
+        {
+            if (code >= 0)
+            {
+                var k = (Native.KBD)Marshal.PtrToStructure(l, typeof(Native.KBD));
+                int msg = w.ToInt32();
+                if (k.extra != Native.Tag && k.vk == 0x1B && (msg == 0x101 || msg == 0x105)) escDown = false;
+                if (k.extra != Native.Tag && (msg == 0x100 || msg == 0x104))
+                {
+                    long now = clock.ElapsedMilliseconds;
+                    if (k.vk == 0x1B && escDown) { } // the key is being held and repeats: that is one press
+                    else if (k.vk == 0x1B)
+                    {
+                        escDown = true;
+                        if (now - lastEsc < 1000)
+                        {
+                            lastEsc = -10000;
+                            Control.Cancel("Esc pressed twice");
+                            Program.EventAsync("esc_esc", null);
+                        }
+                        else lastEsc = now;
+                    }
+                    else lastEsc = -10000;
+                    Person("key");
+                }
+            }
+            return Native.CallNextHookEx(IntPtr.Zero, code, w, l);
+        }
+
+        static IntPtr Mouse(int code, IntPtr w, IntPtr l)
+        {
+            if (code >= 0)
+            {
+                var m = (Native.MSLL)Marshal.PtrToStructure(l, typeof(Native.MSLL));
+                if (m.extra != Native.Tag)
+                {
+                    int msg = w.ToInt32();
+                    if (msg == 0x200)
+                    {
+                        // Ignore sensor jitter: count as takeover only past 8 px within half a second.
+                        long now = clock.ElapsedMilliseconds;
+                        if (now - anchorAt > 500) { Native.GetCursorPos(out anchor); anchorAt = now; }
+                        if (Math.Abs(m.pt.X - anchor.X) + Math.Abs(m.pt.Y - anchor.Y) > 8) { anchorAt = -10000; Person("mouse"); }
+                    }
+                    else if (msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20A || msg == 0x20B || msg == 0x20E) Person("mouse");
+                }
+            }
+            return Native.CallNextHookEx(IntPtr.Zero, code, w, l);
+        }
+    }
+
+    static class Input
+    {
+        static readonly Dictionary<string, ushort> Named = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase) {
+            {"ctrl",0x11},{"control",0x11},{"shift",0x10},{"alt",0x12},{"win",0x5B},{"cmd",0x5B},{"super",0x5B},{"meta",0x5B},
+            {"enter",0x0D},{"return",0x0D},{"tab",0x09},{"esc",0x1B},{"escape",0x1B},{"space",0x20},{"backspace",0x08},{"back",0x08},
+            {"del",0x2E},{"delete",0x2E},{"insert",0x2D},{"ins",0x2D},{"home",0x24},{"end",0x23},{"pageup",0x21},{"pgup",0x21},{"pagedown",0x22},{"pgdn",0x22},
+            {"left",0x25},{"up",0x26},{"right",0x27},{"down",0x28},{"capslock",0x14},{"printscreen",0x2C},{"menu",0x5D},{"apps",0x5D},
+            {"plus",0xBB},{"minus",0xBD},{"volumeup",0xAF},{"volumedown",0xAE},{"volumemute",0xAD},{"playpause",0xB3}};
+        static readonly HashSet<ushort> Extended = new HashSet<ushort> { 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B, 0x5D, 0x2C, 0xAF, 0xAE, 0xAD, 0xB3 };
+        static readonly ushort[] Mods = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
+
+        static void Send(params Native.INPUT[] list)
+        {
+            if (Native.SendInput((uint)list.Length, list, Marshal.SizeOf(typeof(Native.INPUT))) != list.Length)
+                throw new HelperException("input_blocked", "Windows refused the input. The window in front may be running as administrator, or the PC is locked.");
+        }
+        static Native.INPUT M(uint flags, int dx, int dy, uint data, bool person)
+        {
+            var i = new Native.INPUT(); i.type = 0;
+            i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.mouseData = data; i.u.mi.dwFlags = flags; i.u.mi.dwExtraInfo = person ? UIntPtr.Zero : Native.Tag; return i;
+        }
+        static Native.INPUT K(ushort vk, ushort scan, uint flags, bool person)
+        {
+            var i = new Native.INPUT(); i.type = 1;
+            i.u.ki.wVk = vk; i.u.ki.wScan = scan; i.u.ki.dwFlags = flags; i.u.ki.dwExtraInfo = person ? UIntPtr.Zero : Native.Tag; return i;
+        }
+        public static void Key(ushort vk, bool down, bool person)
+        {
+            uint f = down ? 0u : 2u; if (Extended.Contains(vk)) f |= 1u;
+            Send(K(vk, (ushort)Native.MapVirtualKey(vk, 0), f, person));
+        }
+        public static void MoveTo(int x, int y, bool person)
+        {
+            int vx = Native.GetSystemMetrics(76), vy = Native.GetSystemMetrics(77), vw = Native.GetSystemMetrics(78), vh = Native.GetSystemMetrics(79);
+            // +half a pixel so the round trip through 0..65535 lands on the pixel asked for.
+            int nx = (int)Math.Round(((x - vx) + 0.5) * 65536.0 / vw), ny = (int)Math.Round(((y - vy) + 0.5) * 65536.0 / vh);
+            Send(M(0x8000 | 0x4000 | 0x0001, nx, ny, 0, person));
+        }
+        public static void Button(string b, bool down)
+        {
+            uint f = b == "right" ? (down ? 0x8u : 0x10u) : b == "middle" ? (down ? 0x20u : 0x40u) : (down ? 0x2u : 0x4u);
+            Send(M(f, 0, 0, 0, false));
+        }
+        public static void Glide(long epoch, int x, int y, double speed)
+        {
+            Native.POINT p; Native.GetCursorPos(out p);
+            double dist = Math.Sqrt(Math.Pow(x - p.X, 2) + Math.Pow(y - p.Y, 2));
+            int ms = (int)Math.Min(650, (60 + dist * 0.42) / Math.Max(0.2, speed));
+            if (dist > 2)
+            {
+                var sw = Stopwatch.StartNew();
+                while (true)
+                {
+                    double t = Math.Min(1.0, sw.ElapsedMilliseconds / (double)Math.Max(1, ms));
+                    double e = t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2;
+                    Control.Check(epoch);
+                    MoveTo((int)Math.Round(p.X + (x - p.X) * e), (int)Math.Round(p.Y + (y - p.Y) * e), false);
+                    if (t >= 1.0) break;
+                    Thread.Sleep(8);
+                }
+            }
+            else MoveTo(x, y, false);
+        }
+        public static void Click(long epoch, string button, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                Control.Check(epoch);
+                Control.Hold(button); Button(button, true);
+                try { Control.Sleep(epoch, 28); } finally { Button(button, false); Control.Unhold(button); }
+                if (i + 1 < count) Control.Sleep(epoch, 55);
+            }
+        }
+        public static void Drag(long epoch, int x1, int y1, int x2, int y2, double speed)
+        {
+            Glide(epoch, x1, y1, speed);
+            Control.Hold("left"); Button("left", true);
+            try
+            {
+                Control.Sleep(epoch, 80);
+                // Many drop targets need a few move events past the drag threshold before the real travel.
+                MoveTo(x1 + Math.Sign(x2 - x1) * 6, y1 + Math.Sign(y2 - y1) * 6, false); Control.Sleep(epoch, 40);
+                Glide(epoch, x2, y2, speed * 0.6); Control.Sleep(epoch, 90);
+            }
+            finally { Button("left", false); Control.Unhold("left"); }
+        }
+        public static void Scroll(long epoch, int dx, int dy)
+        {
+            int left = Math.Abs(dy), wheel = dy > 0 ? -120 : 120;
+            while (left > 0) { Control.Check(epoch); int s = Math.Min(120, left); Send(M(0x800, 0, 0, unchecked((uint)(Math.Sign(wheel) * s)), false)); left -= s; Control.Sleep(epoch, 18); }
+            left = Math.Abs(dx); wheel = dx > 0 ? 120 : -120;
+            while (left > 0) { Control.Check(epoch); int s = Math.Min(120, left); Send(M(0x1000, 0, 0, unchecked((uint)(Math.Sign(wheel) * s)), false)); left -= s; Control.Sleep(epoch, 18); }
+        }
+        // Characters go one at a time with a pause: a single burst loses and repeats characters in Windows 11
+        // Notepad (finding recorded by the Freefall project, clients/windows/README.md).
+        public static int Type(long epoch, string text, int delay, Func<bool> stillThere)
+        {
+            NoPersonModifiers();
+            int n = 0;
+            text = text.Replace("\r\n", "\n");
+            for (int i = 0; i < text.Length; i++)
+            {
+                Control.Check(epoch);
+                if (!stillThere()) throw new HelperException("focus_changed", "Another window came to the front after " + n + " characters, so typing stopped.");
+                char c = text[i];
+                if (c == '\n') Tap(0x0D);
+                else if (c == '\t') Tap(0x09);
+                else if (char.IsHighSurrogate(c) && i + 1 < text.Length)
+                {
+                    char d = text[++i];
+                    Send(K(0, c, 4, false), K(0, d, 4, false), K(0, c, 6, false), K(0, d, 6, false));
+                }
+                else Send(K(0, c, 4, false), K(0, c, 6, false));
+                n++;
+                Control.Sleep(epoch, delay);
+            }
+            return n;
+        }
+        static void Tap(ushort vk) { Key(vk, true, false); Key(vk, false, false); }
+        public static ushort Parse(string name)
+        {
+            ushort vk;
+            if (Named.TryGetValue(name, out vk)) return vk;
+            if (name.Length == 1)
+            {
+                char c = char.ToUpperInvariant(name[0]);
+                if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return c;
+                short s = Native.VkKeyScan(name[0]); if (s != -1) return (ushort)(s & 0xFF);
+            }
+            int f; if ((name[0] == 'f' || name[0] == 'F') && int.TryParse(name.Substring(1), out f) && f >= 1 && f <= 24) return (ushort)(0x6F + f);
+            throw new HelperException("bad_key", "Unknown key: " + name);
+        }
+        static void NoPersonModifiers()
+        {
+            foreach (var m in Mods) if ((Native.GetAsyncKeyState(m) & 0x8000) != 0 && !Control.HeldKeys.Contains(m))
+                throw new HelperException("modifier_held", "A modifier key is being held down on the keyboard.");
+        }
+        public static void Press(long epoch, IList<string> keys, bool person)
+        {
+            if (!person) NoPersonModifiers();
+            var vks = keys.Select(k => Parse(k)).ToList();
+            var down = new List<ushort>();
+            try
+            {
+                foreach (var vk in vks) { if (!person) { Control.Check(epoch); Control.Hold(vk); } Key(vk, true, person); down.Add(vk); Thread.Sleep(12); }
+            }
+            finally { down.Reverse(); foreach (var vk in down) { Key(vk, false, person); Control.Unhold(vk); } }
+        }
+    }
+
+    static class Windows
+    {
+        public static string Title(IntPtr h) { var s = new StringBuilder(512); Native.GetWindowText(h, s, 512); return s.ToString(); }
+        public static string Class(IntPtr h) { var s = new StringBuilder(256); Native.GetClassName(h, s, 256); return s.ToString(); }
+        public static string ProcessName(uint pid) { try { return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; } }
+        public static Native.RECT Rect(IntPtr h)
+        {
+            Native.RECT r; if (Native.DwmGetWindowRect(h, 9, out r, 16) != 0) Native.GetWindowRect(h, out r); return r;
+        }
+        public static IntPtr Root(IntPtr h) { return Native.GetAncestor(h, 2); }
+        public static bool Listed(IntPtr h)
+        {
+            if (!Native.IsWindowVisible(h)) return false;
+            int cloaked; if (Native.DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+            int ex = Native.GetWindowLong(h, -20);
+            if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return false;
+            if (Title(h).Length == 0) return false;
+            string c = Class(h); return c != "Progman" && c != "WorkerW" && c != "Shell_TrayWnd";
+        }
+        public static Dictionary<string, object> Describe(IntPtr h)
+        {
+            uint pid; Native.GetWindowThreadProcessId(h, out pid);
+            var r = Rect(h);
+            return new Dictionary<string, object> {
+                {"hwnd", h.ToInt64()}, {"title", Title(h)}, {"process", ProcessName(pid)}, {"pid", (int)pid}, {"className", Class(h)},
+                {"minimized", Native.IsIconic(h)}, {"foreground", h == Native.GetForegroundWindow()},
+                {"rect", new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top }} };
+        }
+        public static List<object> List(HashSet<int> skip)
+        {
+            var res = new List<object>();
+            Native.EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                uint pid; Native.GetWindowThreadProcessId(h, out pid);
+                if (Listed(h) && !skip.Contains((int)pid)) res.Add(Describe(h));
+                return true;
+            }, IntPtr.Zero);
+            return res;
+        }
+        public static bool Focus(IntPtr h)
+        {
+            if (!Native.IsWindow(h)) throw new HelperException("no_window", "That window has closed.");
+            if (Native.IsIconic(h)) Native.ShowWindow(h, 9);
+            for (int i = 0; i < 4; i++)
+            {
+                IntPtr fg = Native.GetForegroundWindow(); if (Root(fg) == h) return true;
+                uint pid, me = Native.GetCurrentThreadId(), other = Native.GetWindowThreadProcessId(fg, out pid);
+                bool joined = other != 0 && other != me && Native.AttachThreadInput(me, other, true);
+                try { Native.BringWindowToTop(h); Native.SetForegroundWindow(h); }
+                finally { if (joined) Native.AttachThreadInput(me, other, false); }
+                Thread.Sleep(60);
+                if (Root(Native.GetForegroundWindow()) == h) return true;
+            }
+            try { AutomationElement.FromHandle(h).SetFocus(); } catch { }
+            Thread.Sleep(80);
+            return Root(Native.GetForegroundWindow()) == h;
+        }
+        public static List<object> Apps()
+        {
+            var res = new List<object>();
+            Type t = Type.GetTypeFromProgID("Shell.Application");
+            dynamic shell = Activator.CreateInstance(t);
+            dynamic folder = shell.NameSpace("shell:AppsFolder");
+            foreach (dynamic item in folder.Items()) res.Add(new Dictionary<string, object> { { "name", (string)item.Name }, { "id", (string)item.Path } });
+            return res;
+        }
+    }
+
+    static class Uia
+    {
+        static readonly Dictionary<string, AutomationElement> known = new Dictionary<string, AutomationElement>();
+        static int generation;
+        static readonly HashSet<ControlType> Useful = new HashSet<ControlType> {
+            ControlType.Button, ControlType.CheckBox, ControlType.ComboBox, ControlType.DataItem, ControlType.Document, ControlType.Edit, ControlType.Hyperlink,
+            ControlType.ListItem, ControlType.MenuItem, ControlType.RadioButton, ControlType.Slider, ControlType.Spinner, ControlType.SplitButton, ControlType.TabItem,
+            ControlType.TreeItem, ControlType.Text, ControlType.HeaderItem };
+
+        static CacheRequest Cache()
+        {
+            var c = new CacheRequest(); c.TreeScope = TreeScope.Element; c.AutomationElementMode = AutomationElementMode.Full;
+            c.Add(AutomationElement.NameProperty); c.Add(AutomationElement.ControlTypeProperty); c.Add(AutomationElement.BoundingRectangleProperty);
+            c.Add(AutomationElement.IsEnabledProperty); c.Add(AutomationElement.IsPasswordProperty); c.Add(AutomationElement.IsOffscreenProperty);
+            c.Add(AutomationElement.HasKeyboardFocusProperty); c.Add(AutomationElement.AutomationIdProperty);
+            c.Add(AutomationElement.IsKeyboardFocusableProperty);
+            c.Add(ValuePattern.Pattern); c.Add(TogglePattern.Pattern); c.Add(SelectionItemPattern.Pattern); c.Add(InvokePattern.Pattern); c.Add(ExpandCollapsePattern.Pattern);
+            return c;
+        }
+
+        public static Dictionary<string, object> Snapshot(IntPtr hwnd, int max, int budgetMs)
+        {
+            var list = new List<object>(); var secure = new List<object>(); var refs = new Dictionary<string, AutomationElement>();
+            bool cut = false; int gen = ++generation;
+            var sw = Stopwatch.StartNew();
+            var bounds = Windows.Rect(hwnd);
+            var queue = new Queue<AutomationElement>();
+            using (Cache().Activate())
+            {
+                AutomationElement root;
+                try { root = AutomationElement.FromHandle(hwnd); } catch (Exception) { throw new HelperException("no_window", "That window has closed."); }
+                queue.Enqueue(root);
+                // Breadth first by level: a deep tree that runs out of time still yields the window's main controls.
+                while (queue.Count > 0)
+                {
+                    if (sw.ElapsedMilliseconds > budgetMs || list.Count >= max) { cut = true; break; }
+                    AutomationElementCollection kids;
+                    try { kids = queue.Dequeue().FindAll(TreeScope.Children, Condition.TrueCondition); } catch (Exception) { continue; }
+                    foreach (AutomationElement e in kids)
+                    {
+                        try
+                        {
+                            var info = e.Cached; var r = info.BoundingRectangle;
+                            if (info.IsPassword && !r.IsEmpty)
+                                secure.Add(new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height });
+                            if (info.IsOffscreen && info.ControlType != ControlType.Pane && info.ControlType != ControlType.Group) continue;
+                            if (!info.IsPassword) queue.Enqueue(e);
+                            if (r.IsEmpty || r.Width < 2 || r.Height < 2) continue;
+                            if (r.Right <= bounds.Left || r.Bottom <= bounds.Top || r.Left >= bounds.Right || r.Top >= bounds.Bottom) continue;
+                            var type = info.ControlType;
+                            bool useful = Useful.Contains(type) || info.IsPassword;
+                            object pat;
+                            if (!useful && (type == ControlType.Group || type == ControlType.Custom || type == ControlType.Pane || type == ControlType.Image) && info.Name.Length > 0
+                                && e.TryGetCachedPattern(InvokePattern.Pattern, out pat)) useful = true;
+                            if (!useful) continue;
+                            if (type == ControlType.Text && info.Name.Trim().Length == 0) continue;
+                            string id = gen + "." + list.Count; refs[id] = e;
+                            var d = new Dictionary<string, object> {
+                                {"id", id}, {"role", type.ProgrammaticName.Replace("ControlType.", "")}, {"name", Cut(info.Name, 120)},
+                                {"rect", new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height }}, {"enabled", info.IsEnabled} };
+                            if (info.AutomationId.Length > 0 && info.AutomationId.Length < 60) d["automationId"] = info.AutomationId;
+                            if (info.HasKeyboardFocus) d["focused"] = true;
+                            if (info.IsPassword) d["password"] = true;
+                            else if ((type == ControlType.Edit || type == ControlType.ComboBox || type == ControlType.Document || type == ControlType.Spinner) && e.TryGetCachedPattern(ValuePattern.Pattern, out pat))
+                                try { d["value"] = Cut(((ValuePattern)e.GetCurrentPattern(ValuePattern.Pattern)).Current.Value, 300); } catch { }
+                            if (e.TryGetCachedPattern(TogglePattern.Pattern, out pat)) try { d["state"] = ((TogglePattern)e.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState.ToString(); } catch { }
+                            else if (e.TryGetCachedPattern(SelectionItemPattern.Pattern, out pat)) try { if (((SelectionItemPattern)e.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected) d["state"] = "Selected"; } catch { }
+                            list.Add(d);
+                        }
+                        catch (ElementNotAvailableException) { }
+                        catch (COMException) { }
+                        catch (InvalidOperationException) { }
+                    }
+                }
+            }
+            lock (known) { known.Clear(); foreach (var kv in refs) known[kv.Key] = kv.Value; }
+            return new Dictionary<string, object> { { "elements", list }, { "secure", secure }, { "truncated", cut }, { "ms", sw.ElapsedMilliseconds } };
+        }
+
+        static string Cut(string s, int n) { if (s == null) return ""; s = s.Replace("\r", " ").Replace("\n", " "); return s.Length > n ? s.Substring(0, n) + "\u2026" : s; }
+
+        static AutomationElement Get(string id)
+        {
+            AutomationElement e; lock (known) if (!known.TryGetValue(id, out e)) throw new HelperException("stale_target", "That control is from an older view of the screen.");
+            try { var _ = e.Current.ControlType; } catch (ElementNotAvailableException) { throw new HelperException("stale_target", "That control is no longer there."); }
+            return e;
+        }
+        public static int[] Rect(string id) { var r = Get(id).Current.BoundingRectangle; if (r.IsEmpty) throw new HelperException("stale_target", "That control is not on screen."); return new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height }; }
+
+        public static string Invoke(string id)
+        {
+            var e = Get(id); object p;
+            if (!e.Current.IsEnabled) throw new HelperException("disabled", "That control is disabled.");
+            if (e.Current.IsPassword) throw new HelperException("secure_field", "That is a password field. Please fill it in yourself.");
+            if (e.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { ((InvokePattern)p).Invoke(); return "invoke"; }
+            if (e.TryGetCurrentPattern(TogglePattern.Pattern, out p)) { ((TogglePattern)p).Toggle(); return "toggle"; }
+            if (e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) { ((SelectionItemPattern)p).Select(); return "select"; }
+            if (e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out p))
+            {
+                var x = (ExpandCollapsePattern)p; if (x.Current.ExpandCollapseState == ExpandCollapseState.Expanded) x.Collapse(); else x.Expand(); return "expand";
+            }
+            throw new HelperException("no_pattern", "That control has no accessible action.");
+        }
+        public static string SetValue(string id, string text)
+        {
+            var e = Get(id); object p;
+            if (e.Current.IsPassword) throw new HelperException("secure_field", "That is a password field. Please fill it in yourself.");
+            if (!e.TryGetCurrentPattern(ValuePattern.Pattern, out p) || ((ValuePattern)p).Current.IsReadOnly) throw new HelperException("no_pattern", "That control does not accept text directly.");
+            ((ValuePattern)p).SetValue(text);
+            return ((ValuePattern)p).Current.Value;
+        }
+        public static void Focus(string id) { try { Get(id).SetFocus(); } catch (InvalidOperationException) { throw new HelperException("no_pattern", "That control cannot take the keyboard."); } }
+
+        // The focused element, asked for right before typing. A password field, or one we cannot classify quickly, is reported as such.
+        public static Dictionary<string, object> Focused()
+        {
+            Dictionary<string, object> res = null;
+            var t = new Thread(delegate()
+            {
+                try
+                {
+                    var e = AutomationElement.FocusedElement; if (e == null) return; var c = e.Current; var r = c.BoundingRectangle; object p; string v = null;
+                    if (!c.IsPassword && e.TryGetCurrentPattern(ValuePattern.Pattern, out p)) v = ((ValuePattern)p).Current.Value;
+                    res = new Dictionary<string, object> { { "role", c.ControlType.ProgrammaticName.Replace("ControlType.", "") }, { "name", Cut(c.Name, 120) }, { "password", c.IsPassword }, { "value", v == null ? null : Cut(v, 2000) },
+                        { "rect", r.IsEmpty ? null : new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height } } };
+                }
+                catch (Exception) { }
+            });
+            t.IsBackground = true; t.Start(); t.Join(900);
+            return res ?? new Dictionary<string, object> { { "role", "Unknown" }, { "name", "" }, { "password", false }, { "unknown", true } };
+        }
+    }
+
+    static class Vault
+    {
+        const string Prefix = "Slipstream/";
+        public static void Set(string name, string secret)
+        {
+            byte[] b = Encoding.Unicode.GetBytes(secret); if (b.Length > 2560) throw new HelperException("too_long", "That key is too long to store.");
+            IntPtr p = Marshal.AllocHGlobal(b.Length);
+            try
+            {
+                Marshal.Copy(b, 0, p, b.Length);
+                var c = new Native.CREDENTIAL { Type = 1, TargetName = Prefix + name, UserName = "Slipstream", CredentialBlob = p, CredentialBlobSize = (uint)b.Length, Persist = 2 };
+                if (!Native.CredWrite(ref c, 0)) throw new HelperException("vault", "Windows Credential Manager refused the key (error " + Marshal.GetLastWin32Error() + ").");
+            }
+            finally { for (int i = 0; i < b.Length; i++) Marshal.WriteByte(p, i, 0); Marshal.FreeHGlobal(p); }
+        }
+        public static string Get(string name)
+        {
+            IntPtr p; if (!Native.CredRead(Prefix + name, 1, 0, out p)) return null;
+            try { var c = (Native.CREDENTIAL)Marshal.PtrToStructure(p, typeof(Native.CREDENTIAL)); return c.CredentialBlobSize == 0 ? "" : Marshal.PtrToStringUni(c.CredentialBlob, (int)c.CredentialBlobSize / 2); }
+            finally { Native.CredFree(p); }
+        }
+        public static bool Delete(string name) { return Native.CredDelete(Prefix + name, 1, 0); }
+    }
+
+    // Offline speech: PCM (16 kHz mono 16-bit) is pushed in by the app, which owns the microphone.
+    class AudioPipe : Stream
+    {
+        readonly BlockingCollection<byte[]> q = new BlockingCollection<byte[]>(); byte[] cur; int at; long pos;
+        public void Push(byte[] b) { if (!q.IsAddingCompleted) q.Add(b); }
+        public void Finish() { q.CompleteAdding(); }
+        public override int Read(byte[] buf, int off, int n)
+        {
+            int got = 0;
+            while (got < n)
+            {
+                if (cur == null || at >= cur.Length) { at = 0; if (!q.TryTake(out cur, Timeout.Infinite)) { cur = null; break; } }
+                int c = Math.Min(n - got, cur.Length - at); Buffer.BlockCopy(cur, at, buf, off + got, c); at += c; got += c;
+            }
+            pos += got; return got;
+        }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { return -1; } }
+        public override long Position { get { return pos; } set { } }
+        public override void Flush() { }
+        public override long Seek(long o, SeekOrigin s) { return pos; }
+        public override void SetLength(long v) { }
+        public override void Write(byte[] b, int o, int c) { }
+    }
+
+    static class Speech
+    {
+        static SpeechRecognitionEngine engine; static AudioPipe pipe;
+        public static List<object> Languages() { return SpeechRecognitionEngine.InstalledRecognizers().Select(r => (object)new Dictionary<string, object> { { "culture", r.Culture.Name }, { "name", r.Description } }).ToList(); }
+        public static void Start(string culture)
+        {
+            Stop();
+            var all = SpeechRecognitionEngine.InstalledRecognizers();
+            var pick = all.FirstOrDefault(r => r.Culture.Name == culture) ?? all.FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName == "en");
+            if (pick == null) throw new HelperException("no_recognizer", "Windows has no offline speech recogniser installed for this language.");
+            engine = new SpeechRecognitionEngine(pick); pipe = new AudioPipe();
+            engine.LoadGrammar(new DictationGrammar());
+            engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(450); engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(650);
+            engine.SpeechHypothesized += (s, e) => Say(e.Result, false);
+            engine.SpeechRecognized += (s, e) => Say(e.Result, true);
+            engine.RecognizeCompleted += (s, e) => Program.EventAsync("speech_end", null);
+            engine.SetInputToAudioStream(pipe, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+            engine.RecognizeAsync(RecognizeMode.Multiple);
+        }
+        static void Say(RecognitionResult r, bool final) { Program.EventAsync("speech", new Dictionary<string, object> { { "text", r.Text }, { "final", final }, { "confidence", Math.Round(r.Confidence, 3) } }); }
+        public static void Push(string b64) { var p = pipe; if (p != null) p.Push(Convert.FromBase64String(b64)); }
+        public static void Finish() { if (pipe != null) pipe.Finish(); }
+        public static void Stop() { if (engine != null) { var e = engine; engine = null; pipe.Finish(); try { e.RecognizeAsyncCancel(); } catch { } e.Dispose(); } pipe = null; }
+    }
+
+    static class Program
+    {
+        static readonly BlockingCollection<string> outbox = new BlockingCollection<string>();
+        static readonly BlockingCollection<Dictionary<string, object>> actions = new BlockingCollection<Dictionary<string, object>>(), reads = new BlockingCollection<Dictionary<string, object>>();
+        static readonly bool testMode = Environment.GetEnvironmentVariable("SLIPSTREAM_TEST_INPUT") == "1";
+        [ThreadStatic] static JavaScriptSerializer js;
+        static JavaScriptSerializer Json { get { if (js == null) { js = new JavaScriptSerializer(); js.MaxJsonLength = int.MaxValue; js.RecursionLimit = 200; } return js; } }
+
+        public static void Event(string name, Dictionary<string, object> data)
+        {
+            var d = data ?? new Dictionary<string, object>(); d["event"] = name; d["epoch"] = Control.Epoch; outbox.Add(Json.Serialize(d));
+        }
+        // From a hook, serialising must not delay the person's own input.
+        public static void EventAsync(string name, Dictionary<string, object> data) { ThreadPool.QueueUserWorkItem(delegate { Event(name, data); }); }
+
+        [MTAThread]
+        static int Main(string[] args)
+        {
+            Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
+            Console.OutputEncoding = new UTF8Encoding(false);
+            var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+            var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)); stdout.AutoFlush = true; stdout.NewLine = "\n";
+            var writer = new Thread(delegate() { foreach (var s in outbox.GetConsumingEnumerable()) try { stdout.WriteLine(s); } catch (IOException) { return; } }); writer.IsBackground = true; writer.Start();
+            bool hooks = Hooks.Start();
+            // Actions run strictly one after another; reads (UIA, windows) have their own lane so observing never waits for an action.
+            Worker(actions); Worker(reads);
+            Event("ready", new Dictionary<string, object> { { "hooks", hooks }, { "version", 1 } });
+            string line;
+            while ((line = stdin.ReadLine()) != null)
+            {
+                Dictionary<string, object> req;
+                try { req = Json.Deserialize<Dictionary<string, object>>(line); } catch (Exception) { continue; }
+                string m = Str(req, "method");
+                if (m == "cancel" || m == "speech.push" || m == "takeover") Run(req); // never queued
+                else if (m.StartsWith("act.")) actions.Add(req);
+                else reads.Add(req);
+            }
+            Control.Cancel("the app closed"); Control.ReleaseAll(); Speech.Stop();
+            return 0;
+        }
+        static void Worker(BlockingCollection<Dictionary<string, object>> q)
+        {
+            var t = new Thread(delegate() { foreach (var r in q.GetConsumingEnumerable()) Run(r); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.MTA); t.Start();
+        }
+        static void Run(Dictionary<string, object> req)
+        {
+            object id; req.TryGetValue("id", out id);
+            var reply = new Dictionary<string, object> { { "id", id } };
+            try { object po; req.TryGetValue("params", out po); reply["result"] = Handle(Str(req, "method"), po as Dictionary<string, object> ?? new Dictionary<string, object>()); reply["ok"] = true; }
+            catch (HelperException e) { reply["ok"] = false; reply["error"] = new Dictionary<string, object> { { "code", e.Code }, { "message", e.Message } }; }
+            catch (ElementNotAvailableException) { reply["ok"] = false; reply["error"] = new Dictionary<string, object> { { "code", "stale_target" }, { "message", "That control is no longer there." } }; }
+            catch (Exception e) { reply["ok"] = false; reply["error"] = new Dictionary<string, object> { { "code", "failed" }, { "message", e.GetType().Name + ": " + e.Message } }; }
+            reply["epoch"] = Control.Epoch;
+            if (id != null) outbox.Add(Json.Serialize(reply));
+        }
+
+        static string Str(Dictionary<string, object> p, string k) { object v; return p.TryGetValue(k, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : ""; }
+        static int Int(Dictionary<string, object> p, string k, int d) { object v; return p.TryGetValue(k, out v) && v != null ? (int)Math.Round(Convert.ToDouble(v, CultureInfo.InvariantCulture)) : d; }
+        static long Long(Dictionary<string, object> p, string k) { object v; return p.TryGetValue(k, out v) && v != null ? Convert.ToInt64(v, CultureInfo.InvariantCulture) : 0; }
+        static double Dbl(Dictionary<string, object> p, string k, double d) { object v; return p.TryGetValue(k, out v) && v != null ? Convert.ToDouble(v, CultureInfo.InvariantCulture) : d; }
+
+        // When an action is bound to a window, nothing may land anywhere else.
+        static void RequirePoint(long hwnd, int x, int y)
+        {
+            if (hwnd == 0) return;
+            IntPtr at = Windows.Root(Native.WindowFromPoint(new Native.POINT { X = x, Y = y })), want = new IntPtr(hwnd);
+            if (at == want) return;
+            uint a, b; Native.GetWindowThreadProcessId(at, out a); Native.GetWindowThreadProcessId(want, out b);
+            if (a != b) throw new HelperException("off_target", "\"" + Windows.Title(at) + "\" is covering that spot, so nothing was clicked.");
+        }
+        static bool InFront(long hwnd)
+        {
+            if (hwnd == 0) return true;
+            uint a, b; Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out a); Native.GetWindowThreadProcessId(new IntPtr(hwnd), out b); return a == b;
+        }
+
+        static object Handle(string method, Dictionary<string, object> p)
+        {
+            switch (method)
+            {
+                case "ping": return Control.Epoch;
+                case "cancel": { long e = Control.Cancel(Str(p, "reason")); return new Dictionary<string, object> { { "epoch", e }, { "released", Control.ReleaseAll() } }; }
+                case "takeover": Control.Takeover = Str(p, "enabled") != "False"; return Control.Takeover;
+                case "windows":
+                    {
+                        object s; var skip = new HashSet<int>(); if (p.TryGetValue("skipPids", out s) && s is System.Collections.IEnumerable) foreach (var x in (System.Collections.IEnumerable)s) skip.Add(Convert.ToInt32(x));
+                        return Windows.List(skip);
+                    }
+                case "cursor": { Native.POINT q; Native.GetCursorPos(out q); return new int[] { q.X, q.Y }; }
+                case "apps": return Windows.Apps();
+                case "elements": return Uia.Snapshot(new IntPtr(Long(p, "hwnd")), Int(p, "max", 220), Int(p, "budgetMs", 1500));
+                case "elementRect": return Uia.Rect(Str(p, "element"));
+                case "focused": return Uia.Focused();
+                case "vault.set": Vault.Set(Str(p, "name"), Str(p, "secret")); return true;
+                case "vault.get": return Vault.Get(Str(p, "name"));
+                case "vault.has": return Vault.Get(Str(p, "name")) != null;
+                case "vault.delete": return Vault.Delete(Str(p, "name"));
+                case "speech.languages": return Speech.Languages();
+                case "speech.start": Speech.Start(Str(p, "culture")); return true;
+                case "speech.push": Speech.Push(Str(p, "pcm")); return true;
+                case "speech.finish": Speech.Finish(); return true;
+                case "speech.stop": Speech.Stop(); return true;
+                case "test.person":
+                    if (!testMode) throw new HelperException("refused", "Only available in tests.");
+                    if (Str(p, "kind") == "move") { Native.POINT q; Native.GetCursorPos(out q); for (int i = 1; i <= 6; i++) { Input.MoveTo(q.X + i * 5, q.Y, true); Thread.Sleep(8); } }
+                    else if (Str(p, "kind") == "holdKey") { var vk = Input.Parse(Str(p, "keys")); for (int i = 0; i < 6; i++) { Input.Key(vk, true, true); Thread.Sleep(90); } Input.Key(vk, false, true); }
+                    else Input.Press(0, Str(p, "keys").Split('+'), true);
+                    return true;
+            }
+            if (method.StartsWith("act."))
+            {
+                long epoch = Long(p, "epoch"); Control.Check(epoch);
+                Control.Acting = true;
+                try { return Act(method.Substring(4), epoch, p); }
+                catch (HelperException) { Control.ReleaseAll(); throw; }
+                finally { Control.Acting = false; }
+            }
+            throw new HelperException("unknown_method", method);
+        }
+
+        static object Act(string kind, long epoch, Dictionary<string, object> p)
+        {
+            long bound = Long(p, "bound"); double speed = Dbl(p, "speed", 1.0);
+            int x = Int(p, "x", 0), y = Int(p, "y", 0);
+            switch (kind)
+            {
+                case "move": Input.Glide(epoch, x, y, speed); return true;
+                case "click":
+                    RequirePoint(bound, x, y); Input.Glide(epoch, x, y, speed); Control.Sleep(epoch, 25); RequirePoint(bound, x, y);
+                    Input.Click(epoch, Str(p, "button") == "" ? "left" : Str(p, "button"), Int(p, "count", 1)); return true;
+                case "drag":
+                    RequirePoint(bound, x, y); RequirePoint(bound, Int(p, "x2", 0), Int(p, "y2", 0));
+                    Input.Drag(epoch, x, y, Int(p, "x2", 0), Int(p, "y2", 0), speed); return true;
+                case "scroll": RequirePoint(bound, x, y); Input.Glide(epoch, x, y, speed); Input.Scroll(epoch, Int(p, "dx", 0), Int(p, "dy", 0)); return true;
+                case "type":
+                    {
+                        if (!InFront(bound)) throw new HelperException("focus_changed", "The target window is not in front, so nothing was typed.");
+                        var f = Uia.Focused(); if ((bool)f["password"]) throw new HelperException("secure_field", "The cursor is in a password field. Please type it yourself.");
+                        IntPtr front = Windows.Root(Native.GetForegroundWindow());
+                        int n = Input.Type(epoch, Str(p, "text"), Int(p, "delayMs", 14), () => Windows.Root(Native.GetForegroundWindow()) == front);
+                        return new Dictionary<string, object> { { "typed", n } };
+                    }
+                case "press":
+                    if (!InFront(bound)) throw new HelperException("focus_changed", "The target window is not in front, so no key was pressed.");
+                    Input.Press(epoch, Str(p, "keys").Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries), false); return true;
+                case "hold":
+                    if (Str(p, "key") == "mouse") { RequirePoint(bound, Cursor().X, Cursor().Y); Control.Hold("left"); Input.Button("left", true); }
+                    else { ushort vk = Input.Parse(Str(p, "key")); Control.Hold(vk); Input.Key(vk, true, false); } return true;
+                case "release": return Control.ReleaseAll();
+                case "invoke": return Uia.Invoke(Str(p, "element"));
+                case "setValue": return Uia.SetValue(Str(p, "element"), Str(p, "text"));
+                case "focusElement": Uia.Focus(Str(p, "element")); return true;
+                case "focusWindow": return Windows.Focus(new IntPtr(Long(p, "hwnd")));
+                case "launch":
+                    {
+                        // Only an installed app's id from shell:AppsFolder, or a web/mail/settings address. Never a command line.
+                        string app = Str(p, "appId"), url = Str(p, "url");
+                        if (url != "")
+                        {
+                            Uri u; if (!Uri.TryCreate(url, UriKind.Absolute, out u) || !new[] { "http", "https", "mailto", "ms-settings" }.Contains(u.Scheme)) throw new HelperException("refused", "Only web, mail and Windows Settings addresses can be opened.");
+                            Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
+                        }
+                        else
+                        {
+                            if (app == "" || app.IndexOf('"') >= 0) throw new HelperException("refused", "No such app.");
+                            Process.Start(new ProcessStartInfo("explorer.exe", "\"shell:AppsFolder\\" + app + "\"") { UseShellExecute = false });
+                        }
+                        return true;
+                    }
+            }
+            throw new HelperException("unknown_method", kind);
+        }
+        static Native.POINT Cursor() { Native.POINT q; Native.GetCursorPos(out q); return q; }
+    }
+}
