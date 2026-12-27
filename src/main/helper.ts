@@ -47,7 +47,9 @@ export class Helper extends EventEmitter {
       child.stdin.on('error', () => {});
       createInterface({ input: child.stdout }).on('line', (line) => {
         let m: any; try { m = JSON.parse(line); } catch { return; }
-        if (typeof m.epoch === 'number') this.epoch = Math.max(this.epoch, m.epoch);
+        // A restarted helper counts epochs from its own start, so its ready event resets ours; otherwise every action would be refused.
+        if (m.event === 'ready' && typeof m.epoch === 'number') this.epoch = m.epoch;
+        else if (typeof m.epoch === 'number') this.epoch = Math.max(this.epoch, m.epoch);
         if (m.event) { if (m.event === 'ready') resolve({ hooks: m.hooks }); this.emit(m.event, m); return; }
         const p = this.pending.get(m.id); if (!p) return; this.pending.delete(m.id);
         if (m.ok) p.resolve(m.result); else p.reject(new HelperError(m.error.code, m.error.message));
