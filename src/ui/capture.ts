@@ -1,7 +1,7 @@
-// Hidden window: holds the live screen stream and the microphone. Nothing here is written to disk.
-declare const cap: { on(n: string, cb: (id: string, p: any) => void): void; reply(id: string, r: unknown): void; pcm(b: ArrayBuffer): void; lost(w: string): void };
+// Hidden window: holds the live screen stream. The microphone belongs to the SPIDY speech engine. Nothing here is written to disk.
+declare const cap: { on(n: string, cb: (id: string, p: any) => void): void; reply(id: string, r: unknown): void; lost(w: string): void };
 export function startCapture() {
-  let stream: MediaStream | null = null, mic: { stream: MediaStream; ctx: AudioContext } | null = null; const video = document.createElement('video'); video.muted = true;
+  let stream: MediaStream | null = null; const video = document.createElement('video'); video.muted = true;
   const canvas = document.createElement('canvas'), small = document.createElement('canvas'); small.width = 96; small.height = 54; const sctx = small.getContext('2d', { willReadFrequently: true })!;
   const handle = (name: string, f: (p: any) => unknown) => cap.on(name, async (id, p) => { try { cap.reply(id, { ok: true, value: await f(p) }); } catch (e) { cap.reply(id, { ok: false, error: (e as Error).message }); } });
   const stop = () => { stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); stream = null; video.srcObject = null; };
@@ -20,13 +20,5 @@ export function startCapture() {
     const blob = await new Promise<Blob>((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error('No picture'))), 'image/jpeg', 0.82)); const b = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
     return { jpeg: btoa(s), width, height, at, signature: sig };
   });
-  const stopMic = () => { mic?.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); void mic?.ctx.close(); mic = null; };
-  handle('micStart', async ({ deviceId }) => {
-    stopMic(); const s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: deviceId && deviceId !== 'default' ? { exact: deviceId } : undefined, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    const ctx = new AudioContext({ sampleRate: 16000 }); await ctx.audioWorklet.addModule('mic-worklet.js'); const node = new AudioWorkletNode(ctx, 'pcm'); node.port.onmessage = (e) => cap.pcm(e.data); ctx.createMediaStreamSource(s).connect(node); node.connect(ctx.destination);
-    s.getAudioTracks()[0].onended = () => { stopMic(); cap.lost('microphone'); }; mic = { stream: s, ctx }; return s.getAudioTracks()[0].label;
-  });
-  handle('micStop', stopMic);
-  handle('mics', async () => (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications').map((d) => ({ id: d.deviceId, label: d.label || 'Microphone' })));
   cap.reply('ready', { ok: true });
 }

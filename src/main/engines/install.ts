@@ -35,7 +35,7 @@ export class Engines {
   private async craftAi(...args: string[]): Promise<any> { const r = await run(this.craftCli, ['ai', ...args], { env: this.craftEnv, windowsHide: true, timeout: 30_000, maxBuffer: 1e7 }); try { return JSON.parse(r.stdout); } catch { return null; } }
   /**
    * Craft Anything builds with a coding agent already on the computer. Its own detection finds one, and it is registered
-   * in Slipstream's private Craft settings, never in the person's own. Paid API services are never picked by themselves.
+   * in SPIDY COMPUTER's private Craft settings, never in the person's own. Paid API services are never picked by themselves.
    */
   async ensureBuilder(): Promise<string | null> {
     const have = ((await this.craftAi('list')) ?? []).find((b: any) => b.enabled !== false && b.kind === 'agent_cli'); if (have) return have.name;

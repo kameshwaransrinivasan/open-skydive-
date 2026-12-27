@@ -9,7 +9,7 @@ import type { Rect, UiElement, WindowInfo } from '../../src/shared/types';
 
 // REAL mouse and keyboard, against our own fixture window only. Leave the mouse alone while this runs (about 30 seconds).
 const bin = (n: string) => resolve('resources/bin', n), file = join(mkdtempSync(join(tmpdir(), 'slip-fx-')), 'state.json');
-const h = new Helper(bin('slipstream-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo, els: UiElement[], secure: Rect[];
+const h = new Helper(bin('spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo, els: UiElement[], secure: Rect[];
 const state = () => JSON.parse(readFileSync(file, 'utf8')); const until = (f: (s: any) => void) => vi.waitFor(() => f(state()), { timeout: 4000, interval: 60 });
 const look = async () => { const r = await h.call('elements', { hwnd: win.hwnd }); els = r.elements; secure = r.secure; return r; };
 const find = (name: string, role?: string) => { const e = els.find((x) => x.name === name && (!role || x.role === role)); if (!e) throw new Error(`no ${name} in ${els.map((x) => `${x.role}:${x.name}`).join(', ')}`); return e; };
@@ -17,8 +17,8 @@ const mid = (r: Rect) => ({ x: Math.round(r[0] + r[2] / 2), y: Math.round(r[1] +
 
 beforeAll(async () => {
   requireIdle();
-  expect((await h.start()).hooks).toBe(true); fx = spawn(bin('slipstream-fixture.exe'), [file, 'Slipstream test window']);
-  win = await vi.waitFor(async () => { const w = (await h.call<WindowInfo[]>('windows')).find((x) => x.title === 'Slipstream test window'); if (!w) throw new Error('not yet'); return w; }, { timeout: 8000 });
+  expect((await h.start()).hooks).toBe(true); fx = spawn(bin('spidy-fixture.exe'), [file, 'SPIDY test window']);
+  win = await vi.waitFor(async () => { const w = (await h.call<WindowInfo[]>('windows')).find((x) => x.title === 'SPIDY test window'); if (!w) throw new Error('not yet'); return w; }, { timeout: 8000 });
   await vi.waitFor(() => state(), { timeout: 5000 }); await h.act('focusWindow', h.epoch, { hwnd: win.hwnd }); await look();
 }, 80_000);
 afterAll(() => { fx?.kill(); h.stop(); });
@@ -41,5 +41,13 @@ test('refuses to type into or change a password field', async () => { const p = 
 test('a click outside the allowed window is refused', async () => { const [x, y, w] = win.rect; await expect(act('click', { x: x + w + 120, y: y + 40 })).rejects.toMatchObject({ code: 'off_target' }); });
 test('an action planned before a stop never runs', async () => { const old = h.epoch, n = state().applied; await h.cancel('test'); await expect(h.act('click', old, { ...mid(find('Apply').rect), bound: win.hwnd })).rejects.toMatchObject({ code: 'cancelled' }); await new Promise((r) => setTimeout(r, 200)); expect(state().applied).toBe(n); });
 test('the person moving the mouse takes over within a moment', async () => { const seen = vi.fn(); h.on('user_input', seen); const [x, y, w, t] = win.rect; await h.act('move', h.epoch, { x: x + 20, y: y + 20, speed: 4 }); const before = h.epoch, at = Date.now(), run = act('move', { x: x + w - 20, y: y + t - 20, speed: 0.15 }).then(() => 'finished', (e) => e.code); await new Promise((r) => setTimeout(r, 120)); await h.call('test.person', { kind: 'move' }); expect(await run).toBe('cancelled'); expect(Date.now() - at).toBeLessThan(700); expect(h.epoch).toBeGreaterThan(before); expect(seen).toHaveBeenCalled(); });
+test('Keep Focus: typing into SPIDY\'s own window is not a takeover; typing anywhere else still is', async () => {
+  const [x, y, w, t] = win.rect, slow = () => act('move', { x: x + w - 30, y: y + t - 30, speed: 0.2 }).then(() => 'finished', (e) => e.code);
+  await h.act('focusWindow', h.epoch, { hwnd: win.hwnd }); await h.act('move', h.epoch, { x: x + 30, y: y + 30, speed: 4 });
+  await h.call('input.keepFocus', { on: true, pids: [fx.pid] }); // the fixture plays the part of the SPIDY panel
+  let run = slow(); await new Promise((r) => setTimeout(r, 120)); await h.call('test.person', { kind: 'keys', keys: 'shift' }); expect(await run).toBe('finished');
+  await h.call('input.keepFocus', { on: false, pids: [] }); await h.act('move', h.epoch, { x: x + 30, y: y + 30, speed: 4 });
+  run = slow(); await new Promise((r) => setTimeout(r, 120)); await h.call('test.person', { kind: 'keys', keys: 'shift' }); expect(await run).toBe('cancelled');
+});
 test('a held mouse button is let go on stop', async () => { const [x, y] = win.rect; await h.act('move', h.epoch, { x: x + 300, y: y + 300, speed: 4 }); await act('hold', { key: 'mouse' }); const r = await h.call('cancel', { reason: 'test' }); expect(r.released).toContain('mouse left'); await until((s) => expect(s.mouseDown).toBeFalsy()); });
 test('Esc twice is noticed; once is not', async () => { const esc = vi.fn(); h.on('esc_esc', esc); await h.call('test.person', { kind: 'keys', keys: 'esc' }); await new Promise((r) => setTimeout(r, 1200)); expect(esc).not.toHaveBeenCalled(); await h.call('test.person', { kind: 'holdKey', keys: 'esc' }); await new Promise((r) => setTimeout(r, 1200)); expect(esc).not.toHaveBeenCalled(); await h.call('test.person', { kind: 'keys', keys: 'esc' }); await new Promise((r) => setTimeout(r, 150)); await h.call('test.person', { kind: 'keys', keys: 'esc' }); await vi.waitFor(() => expect(esc).toHaveBeenCalledTimes(1), { timeout: 1000 }); });

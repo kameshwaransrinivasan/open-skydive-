@@ -14,7 +14,7 @@ export type Command =
   | { op: 'box' | 'circle'; at: { el: number } | { x: number; y: number; w: number; h: number }; label?: string }
   | { op: 'arrow'; from: { x: number; y: number } | null; at: Target; label?: string }
   | { op: 'label'; at: Target; text: string } | { op: 'step'; n: number; at: Target; label?: string } | { op: 'clear' }
-  | { op: 'say' | 'answer' | 'ask' | 'note' | 'done' | 'fail'; text: string }
+  | { op: 'say' | 'answer' | 'ask' | 'note' | 'remember' | 'done' | 'fail'; text: string }
   | { op: 'investigate'; target: string; question: string } | { op: 'rebuild'; target: string; request: string };
 
 type Tok = { s: string } | { n: number } | { id: number } | { w: string };
@@ -70,7 +70,7 @@ export function parseLine(raw: string): Command | null {
     case 'label': { const at = pt(); return at && strs.length ? { op, at, text: strs[0] } : null; }
     case 'step': { const at = ids.length ? { el: ids[0] } : nums.length >= 3 ? { x: nums[1], y: nums[2] } : null; return at ? { op, n: nums[0] ?? 1, at, label } : null; }
     case 'clear': return { op };
-    case 'say': case 'answer': case 'ask': case 'note': case 'done': case 'fail': return { op, text };
+    case 'say': case 'answer': case 'ask': case 'note': case 'remember': case 'done': case 'fail': return { op, text };
     case 'investigate': return strs.length >= 2 ? { op, target: strs[0], question: strs[1] } : null;
     case 'rebuild': return strs.length >= 2 ? { op, target: strs[0], request: strs[1] } : null;
   }
@@ -82,11 +82,11 @@ export class LineParser {
   private buf = ''; rejected: string[] = [];
   push(chunk: string): Command[] { this.buf += chunk; const parts = this.buf.split('\n'); this.buf = parts.pop()!; return parts.flatMap((l) => this.one(l)); }
   end(): Command[] { const l = this.buf; this.buf = ''; return this.one(l); }
-  private one(l: string): Command[] { const s = l.trim(); if (!s || /^```\w*$/.test(s)) return []; const c = parseLine(s); if (!c) this.rejected.push(s.slice(0, 120)); return c ? [c] : []; }
+  private one(l: string): Command[] { const s = l.trim(); if (!s || /^```\w*$/.test(s)) return []; const c = parseLine(s); if (!c) this.rejected.push(s.slice(0, 400)); return c ? [c] : []; }
 }
 
 export const DRAWS = new Set(['box', 'circle', 'arrow', 'label', 'step', 'clear']);
-export const TALKS = new Set(['say', 'answer', 'ask', 'note', 'done', 'fail']);
+export const TALKS = new Set(['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail']);
 export const isAction = (c: Command) => !DRAWS.has(c.op) && !TALKS.has(c.op) && c.op !== 'wait';
 export function describe(c: Command, name?: (el: number) => string): string {
   const at = (t: Target | null) => (!t ? '' : 'el' in t ? `“${name?.(t.el) || `#${t.el}`}”` : `(${Math.round(t.x)}, ${Math.round(t.y)})`), short = (s: string) => (s.length > 60 ? s.slice(0, 60) + '…' : s).replace(/\n/g, ' ⏎ ');

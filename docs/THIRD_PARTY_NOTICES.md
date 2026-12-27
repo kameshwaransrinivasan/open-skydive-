@@ -1,17 +1,21 @@
 # Third-party notices
 
-## Included in Slipstream
+## Included in SPIDY COMPUTER
 
 | Component | Version | Licence |
 |---|---|---|
 | Electron (with Chromium and Node.js; their notices are in `LICENSES.chromium.html` beside the program) | 45.8.2 | MIT and others |
 | React, React DOM | 19.3.1 | MIT, © Meta Platforms, Inc. and affiliates |
 | scheduler | 0.28.0 | MIT, © Meta Platforms, Inc. and affiliates |
-| Anthropic TypeScript SDK (`@anthropic-ai/sdk`) | 1.24.0 | Apache-2.0, © Anthropic |
-| OpenTelemetry API (`@opentelemetry/api`; Slipstream sends no telemetry) | 1.10.0 | Apache-2.0, © The OpenTelemetry Authors |
-| standardwebhooks | 1.3.0 | MIT |
-| @stablelib/base64 | 1.0.1 | MIT |
-| fast-sha256 | 1.3.0 | Unlicense |
+
+The Anthropic SDK and its dependencies (OpenTelemetry API, standardwebhooks, @stablelib/base64, fast-sha256) were removed in 0.2.0.
+
+## Used from the owner's existing SPIDY folders (not bundled, not modified)
+
+| Component | Location | Notes |
+|---|---|---|
+| SPIDY-STT: Parakeet Tamil Kili INT8 ONNX, SPIDY normalizer, DeepFilterNet3 tools, and its Python environment (onnxruntime, numpy, scipy, soundfile, sounddevice) | `C:\SPIDY-STT` | Licences as given in that folder |
+| SPIDY-WakeWord: spidy_v1/v2 models, `spidy_wakeword` package, its Python environment (onnxruntime, PyAudio) | `C:\SPIDY-WakeWord` | Licences as given in that folder |
 
 ## Installed on request, unmodified, from their own releases
 
@@ -21,13 +25,18 @@
 
 **Node.js** 24.24.0, https://nodejs.org. MIT License, © Node.js contributors. A private copy used only to run REA.
 
-## Ideas used, no code copied
+## Development tools (not shipped)
 
-**Freefall**, https://github.com/walidboulanouar/freefall. MIT License, Copyright (c) 2026 Freefall contributors. Its line-per-command planner, local decision step, safety gate and tagged input shaped this design. See `INTEGRATION_REPORT.md`.
+**Graphify** 0.9.132, https://github.com/Graphify-Labs/graphify. Used only to analyse this source code.
+
+## History
+
+Slipstream 0.1.x took the idea of a line-per-command planner from **Freefall** (https://github.com/walidboulanouar/freefall, MIT License, Copyright (c) 2026 Freefall contributors). No Freefall code was copied, and nothing from it is installed or depended on. It was not cloned, installed or consulted for SPIDY COMPUTER 0.2.0. The credit is kept because the idea is still there.
 
 ## Trademarks
 
-Skydive and OpenAI are names of OpenAI. Slipstream is not made or endorsed by OpenAI and contains no OpenAI code, logos or artwork.
+Skydive and OpenAI are names of OpenAI. SPIDY COMPUTER is not made or endorsed by OpenAI, and contains no OpenAI code, logos or artwork. Gemini is a name of Google. Ollama and LM Studio are names of their makers.
+
 
 ## MIT License text
 

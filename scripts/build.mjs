@@ -7,4 +7,4 @@ await Promise.all([
   build({ ...common, entryPoints: { ui: 'src/ui/index.tsx' }, outdir: 'dist', platform: 'browser', format: 'iife', target: 'chrome140', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' } }),
   build({ ...common, entryPoints: ['src/ui/ui.css'], outdir: 'dist', sourcemap: false }),
 ]);
-for (const f of ['index.html', 'mic-worklet.js']) copyFileSync(`src/ui/${f}`, `dist/${f}`); if (!existsSync('resources/icon.png')) icon('resources/icon.png'); copyFileSync('resources/icon.png', 'dist/icon.png'); console.log('built');
+for (const f of ['index.html']) copyFileSync(`src/ui/${f}`, `dist/${f}`); if (!existsSync('resources/icon.png')) icon('resources/icon.png'); copyFileSync('resources/icon.png', 'dist/icon.png'); console.log('built');

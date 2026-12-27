@@ -23,7 +23,7 @@ export class McpClient extends EventEmitter {
       if (m.method) { this.emit('notification', m); return; }
       const p = this.pending.get(m.id); if (!p) return; this.pending.delete(m.id); clearTimeout(p.timer); m.error ? p.no(new Error(m.error.message)) : p.ok(m.result);
     });
-    const r = await this.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'slipstream', version: '0.1.0' } }, 60_000);
+    const r = await this.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'spidy-computer', version: '0.1.0' } }, 60_000);
     this.info = r.serverInfo; this.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
     let cursor: string | undefined; do { const t = await this.rpc('tools/list', cursor ? { cursor } : {}, 60_000); this.tools.push(...t.tools); cursor = t.nextCursor; } while (cursor);
     return this;

@@ -1,4 +1,4 @@
-// Slipstream native helper. Compiled with the C# 5 compiler that ships with Windows (csc.exe).
+// SPIDY COMPUTER native helper (first written for Slipstream). Compiled with the C# 5 compiler that ships with Windows (csc.exe).
 // Protocol: one JSON object per line. Request {id, method, params}; reply {id, ok, result|error}; event {event, ...}.
 //
 // Safety properties held here, below the planner, so no model output can bypass them:
@@ -15,8 +15,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Speech.AudioFormat;
-using System.Speech.Recognition;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -65,6 +63,7 @@ namespace Slipstream
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScan(char c);
         [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
+        [DllImport("user32.dll")] public static extern short GetKeyState(int vk);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -162,6 +161,9 @@ namespace Slipstream
             if (now - lastReport > 120) { lastReport = now; Program.EventAsync("user_input", new Dictionary<string, object> { { "kind", kind } }); }
         }
 
+        // Keep Focus: keys typed into SPIDY's own panel are instructions for SPIDY, not a takeover. Esc twice still stops.
+        public static volatile bool KeepFocus; public static HashSet<uint> Own = new HashSet<uint>();
+        static bool OwnForeground() { uint pid; Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out pid); lock (Own) return Own.Contains(pid); }
         static bool escDown;
         static IntPtr Keyboard(int code, IntPtr w, IntPtr l)
         {
@@ -186,7 +188,7 @@ namespace Slipstream
                         else lastEsc = now;
                     }
                     else lastEsc = -10000;
-                    Person("key");
+                    if (!(KeepFocus && OwnForeground())) Person("key");
                 }
             }
             return Native.CallNextHookEx(IntPtr.Zero, code, w, l);
@@ -326,13 +328,29 @@ namespace Slipstream
                     char d = text[++i];
                     Send(K(0, c, 4, false), K(0, d, 4, false), K(0, c, 6, false), K(0, d, 6, false));
                 }
-                else Send(K(0, c, 4, false), K(0, c, 6, false));
+                else TypeChar(c);
                 n++;
                 Control.Sleep(epoch, delay);
             }
             return n;
         }
         static void Tap(ushort vk) { Key(vk, true, false); Key(vk, false, false); }
+        // A character the keyboard layout has is sent as real key presses (with Shift when needed). Unicode packets
+        // (VK_PACKET) are read by some apps (Windows 11 Notepad, WinUI) only when they process the message, so when the
+        // app falls behind, later characters replace earlier ones ("Hello World" became "Hello rrrld"). A key press carries
+        // its own key, and Shift state is checked in order with the messages, so it types the same however slow the app is.
+        // Characters the layout lacks (Tamil, emoji, AltGr-only) still go as Unicode packets.
+        static void TypeChar(char c)
+        {
+            short s = Native.VkKeyScan(c); int vk = s & 0xFF, mods = (s >> 8) & 0xFF;
+            if (s == -1 || vk == 0xFF || (mods & ~1) != 0) { Send(K(0, c, 4, false), K(0, c, 6, false)); return; }
+            bool shift = (mods & 1) != 0;
+            if (char.IsLetter(c) && (Native.GetKeyState(0x14) & 1) != 0) shift = !shift; // Caps Lock is on: Shift gives the other case
+            ushort v = (ushort)vk, sc = (ushort)Native.MapVirtualKey(v, 0), ss = (ushort)Native.MapVirtualKey(0x10, 0);
+            // Shift gets its own moment before and after the key: sent in one batch, WinUI apps sometimes read the key before Shift.
+            if (shift) { Send(K(0x10, ss, 0, false)); Thread.Sleep(8); Send(K(v, sc, 0, false), K(v, sc, 2, false)); Thread.Sleep(8); Send(K(0x10, ss, 2, false)); }
+            else Send(K(v, sc, 0, false), K(v, sc, 2, false));
+        }
         public static ushort Parse(string name)
         {
             ushort vk;
@@ -567,7 +585,7 @@ namespace Slipstream
 
     static class Vault
     {
-        const string Prefix = "Slipstream/";
+        const string Prefix = "SPIDY COMPUTER/", OldPrefix = "Slipstream/";
         public static void Set(string name, string secret)
         {
             byte[] b = Encoding.Unicode.GetBytes(secret); if (b.Length > 2560) throw new HelperException("too_long", "That key is too long to store.");
@@ -575,70 +593,18 @@ namespace Slipstream
             try
             {
                 Marshal.Copy(b, 0, p, b.Length);
-                var c = new Native.CREDENTIAL { Type = 1, TargetName = Prefix + name, UserName = "Slipstream", CredentialBlob = p, CredentialBlobSize = (uint)b.Length, Persist = 2 };
+                var c = new Native.CREDENTIAL { Type = 1, TargetName = Prefix + name, UserName = "SPIDY COMPUTER", CredentialBlob = p, CredentialBlobSize = (uint)b.Length, Persist = 2 };
                 if (!Native.CredWrite(ref c, 0)) throw new HelperException("vault", "Windows Credential Manager refused the key (error " + Marshal.GetLastWin32Error() + ").");
             }
             finally { for (int i = 0; i < b.Length; i++) Marshal.WriteByte(p, i, 0); Marshal.FreeHGlobal(p); }
         }
         public static string Get(string name)
         {
-            IntPtr p; if (!Native.CredRead(Prefix + name, 1, 0, out p)) return null;
+            IntPtr p; if (!Native.CredRead(Prefix + name, 1, 0, out p) && !Native.CredRead(OldPrefix + name, 1, 0, out p)) return null; // keys saved by Slipstream 0.1.x still work
             try { var c = (Native.CREDENTIAL)Marshal.PtrToStructure(p, typeof(Native.CREDENTIAL)); return c.CredentialBlobSize == 0 ? "" : Marshal.PtrToStringUni(c.CredentialBlob, (int)c.CredentialBlobSize / 2); }
             finally { Native.CredFree(p); }
         }
-        public static bool Delete(string name) { return Native.CredDelete(Prefix + name, 1, 0); }
-    }
-
-    // Offline speech: PCM (16 kHz mono 16-bit) is pushed in by the app, which owns the microphone.
-    class AudioPipe : Stream
-    {
-        readonly BlockingCollection<byte[]> q = new BlockingCollection<byte[]>(); byte[] cur; int at; long pos;
-        public void Push(byte[] b) { if (!q.IsAddingCompleted) q.Add(b); }
-        public void Finish() { q.CompleteAdding(); }
-        public override int Read(byte[] buf, int off, int n)
-        {
-            int got = 0;
-            while (got < n)
-            {
-                if (cur == null || at >= cur.Length) { at = 0; if (!q.TryTake(out cur, Timeout.Infinite)) { cur = null; break; } }
-                int c = Math.Min(n - got, cur.Length - at); Buffer.BlockCopy(cur, at, buf, off + got, c); at += c; got += c;
-            }
-            pos += got; return got;
-        }
-        public override bool CanRead { get { return true; } }
-        public override bool CanSeek { get { return false; } }
-        public override bool CanWrite { get { return false; } }
-        public override long Length { get { return -1; } }
-        public override long Position { get { return pos; } set { } }
-        public override void Flush() { }
-        public override long Seek(long o, SeekOrigin s) { return pos; }
-        public override void SetLength(long v) { }
-        public override void Write(byte[] b, int o, int c) { }
-    }
-
-    static class Speech
-    {
-        static SpeechRecognitionEngine engine; static AudioPipe pipe;
-        public static List<object> Languages() { return SpeechRecognitionEngine.InstalledRecognizers().Select(r => (object)new Dictionary<string, object> { { "culture", r.Culture.Name }, { "name", r.Description } }).ToList(); }
-        public static void Start(string culture)
-        {
-            Stop();
-            var all = SpeechRecognitionEngine.InstalledRecognizers();
-            var pick = all.FirstOrDefault(r => r.Culture.Name == culture) ?? all.FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName == "en");
-            if (pick == null) throw new HelperException("no_recognizer", "Windows has no offline speech recogniser installed for this language.");
-            engine = new SpeechRecognitionEngine(pick); pipe = new AudioPipe();
-            engine.LoadGrammar(new DictationGrammar());
-            engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(450); engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(650);
-            engine.SpeechHypothesized += (s, e) => Say(e.Result, false);
-            engine.SpeechRecognized += (s, e) => Say(e.Result, true);
-            engine.RecognizeCompleted += (s, e) => Program.EventAsync("speech_end", null);
-            engine.SetInputToAudioStream(pipe, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
-            engine.RecognizeAsync(RecognizeMode.Multiple);
-        }
-        static void Say(RecognitionResult r, bool final) { Program.EventAsync("speech", new Dictionary<string, object> { { "text", r.Text }, { "final", final }, { "confidence", Math.Round(r.Confidence, 3) } }); }
-        public static void Push(string b64) { var p = pipe; if (p != null) p.Push(Convert.FromBase64String(b64)); }
-        public static void Finish() { if (pipe != null) pipe.Finish(); }
-        public static void Stop() { if (engine != null) { var e = engine; engine = null; pipe.Finish(); try { e.RecognizeAsyncCancel(); } catch { } e.Dispose(); } pipe = null; }
+        public static bool Delete(string name) { bool a = Native.CredDelete(Prefix + name, 1, 0), b = Native.CredDelete(OldPrefix + name, 1, 0); return a || b; }
     }
 
     static class Program
@@ -674,11 +640,11 @@ namespace Slipstream
                 Dictionary<string, object> req;
                 try { req = Json.Deserialize<Dictionary<string, object>>(line); } catch (Exception) { continue; }
                 string m = Str(req, "method");
-                if (m == "cancel" || m == "speech.push" || m == "takeover") Run(req); // never queued
+                if (m == "cancel" || m == "takeover" || m == "input.keepFocus") Run(req); // never queued
                 else if (m.StartsWith("act.")) actions.Add(req);
                 else reads.Add(req);
             }
-            Control.Cancel("the app closed"); Control.ReleaseAll(); Speech.Stop();
+            Control.Cancel("the app closed"); Control.ReleaseAll();
             return 0;
         }
         static void Worker(BlockingCollection<Dictionary<string, object>> q)
@@ -723,6 +689,7 @@ namespace Slipstream
             {
                 case "ping": return Control.Epoch;
                 case "cancel": { long e = Control.Cancel(Str(p, "reason")); return new Dictionary<string, object> { { "epoch", e }, { "released", Control.ReleaseAll() } }; }
+                case "input.keepFocus": { var list = p.ContainsKey("pids") ? ((System.Collections.ArrayList)p["pids"]).Cast<object>().Select(o => Convert.ToUInt32(o)).ToList() : new List<uint>(); lock (Hooks.Own) { Hooks.Own.Clear(); foreach (var x in list) Hooks.Own.Add(x); } Hooks.KeepFocus = Str(p, "on") == "True"; return Hooks.KeepFocus; }
                 case "takeover": Control.Takeover = Str(p, "enabled") != "False"; return Control.Takeover;
                 case "windows":
                     {
@@ -738,11 +705,6 @@ namespace Slipstream
                 case "vault.get": return Vault.Get(Str(p, "name"));
                 case "vault.has": return Vault.Get(Str(p, "name")) != null;
                 case "vault.delete": return Vault.Delete(Str(p, "name"));
-                case "speech.languages": return Speech.Languages();
-                case "speech.start": Speech.Start(Str(p, "culture")); return true;
-                case "speech.push": Speech.Push(Str(p, "pcm")); return true;
-                case "speech.finish": Speech.Finish(); return true;
-                case "speech.stop": Speech.Stop(); return true;
                 case "test.person":
                     if (!testMode) throw new HelperException("refused", "Only available in tests.");
                     if (Str(p, "kind") == "move") { Native.POINT q; Native.GetCursorPos(out q); for (int i = 1; i <= 6; i++) { Input.MoveTo(q.X + i * 5, q.Y, true); Thread.Sleep(8); } }

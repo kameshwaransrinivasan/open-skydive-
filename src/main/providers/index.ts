@@ -1,20 +1,22 @@
-import type { ModelConfig } from '../../shared/types';
-import { AnthropicAdapter } from './anthropic';
+import type { ModelConfig, ProviderKind } from '../../shared/types';
 import { GeminiAdapter } from './gemini';
 import { OllamaAdapter } from './ollama';
-import { OpenAIAdapter } from './openai';
+import { LmStudioAdapter } from './lmstudio';
 import { ProviderError, type Adapter, type ChatChunk, type ChatRequest } from './types';
 export * from './types';
+export const PROVIDERS: ProviderKind[] = ['gemini', 'ollama', 'lmstudio'];
+export const isLocal = (k: ProviderKind) => k !== 'gemini';
 
 export function createAdapter(config: ModelConfig, key: string | null): Adapter {
-  if (!key && ['openai', 'anthropic', 'gemini', 'openrouter'].includes(config.kind)) throw new ProviderError('auth', 'Add an API key for this model in Settings.');
+  // Exactly three providers: Google Gemini in the cloud, Ollama and LM Studio on this computer. Nothing else is accepted.
+  if (!PROVIDERS.includes(config.kind)) throw new ProviderError('bad_request', `"${config.kind}" is not a supported provider. SPIDY COMPUTER uses Google Gemini, Ollama or LM Studio.`);
+  if (!key && config.kind === 'gemini') throw new ProviderError('auth', 'Add a Gemini API key in Settings → Models.');
   // A key must never travel in the clear to another machine.
   if (config.baseUrl) { const u = new URL(config.baseUrl), local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname); if (!['http:', 'https:'].includes(u.protocol)) throw new ProviderError('bad_request', 'The base URL must start with http or https.'); if (u.protocol === 'http:' && !local && key) throw new ProviderError('bad_request', 'An API key is only sent over https, or to this computer.'); }
   switch (config.kind) {
-    case 'anthropic': return new AnthropicAdapter(config, key!);
     case 'gemini': return new GeminiAdapter(config, key!);
     case 'ollama': return new OllamaAdapter(config);
-    default: return new OpenAIAdapter(config, key ?? '');
+    case 'lmstudio': return new LmStudioAdapter(config);
   }
 }
 

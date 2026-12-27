@@ -72,7 +72,7 @@ export class Rea {
   stop(id: string) { this.stops.get(id)?.abort(); }
 
   start(target: string, question: string, model: Adapter | null, projectId?: string): { investigation: Investigation; finished: Promise<Investigation> } {
-    if (!existsSync(this.engines.reaEntry)) throw new Error('REA is not installed yet. Install it in Settings → Engines.');
+    if (!existsSync(this.engines.reaEntry)) throw new Error('REA is not installed yet. Install it in Settings → Integrations.');
     const t = parseTarget(target), id = `rea-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`, folder = join(this.dir, id); mkdirSync(folder, { recursive: true });
     const inv: Investigation = { id, target: t.path, question, createdAt: Date.now(), status: 'running', steps: [], findings: [], folder, projectId, engine: '' }, stop = new AbortController(); this.stops.set(id, stop);
     const save = () => { writeJson(join(folder, 'investigation.json'), inv); this.changed(inv); }; save();
@@ -94,7 +94,11 @@ export class Rea {
       await rea.connect(); inv.engine = `REA ${rea.info?.version}`; save();
       if (t.kind === 'web') {
         const target_id = await browser.open(t.path), cdp = { cdp_endpoint: browser.endpoint, target_id };
-        await call('inspect_web_page', { ...cdp, observation_ms: 1500, include_script_sources: true, include_accessibility_text: true, include_storage_keys: true, detail: 'complete' }); await call('analyze_web_bundle', { ...cdp, detail: 'complete' });
+        // Heavy pages (video sites) overflow REA's 10 MB stdio budget or its time limit at full detail: try once more lighter, and say so.
+        const heavy = (s: Step | null) => !!s && !s.ok && /response budget|too long|timed? ?out/i.test(s.result.text + JSON.stringify(s.result.data ?? ''));
+        if (heavy(await call('inspect_web_page', { ...cdp, observation_ms: 1500, include_script_sources: true, include_accessibility_text: true, include_storage_keys: true, detail: 'complete' }))) await call('inspect_web_page', { ...cdp, observation_ms: 1500, include_script_sources: false, include_accessibility_text: true, include_storage_keys: false, detail: 'summary' });
+        // A bundle analysis that timed out still holds REA's reservation for this page, so only a budget overflow is retried.
+        const bundle = await call('analyze_web_bundle', { ...cdp, detail: 'complete' }); if (heavy(bundle) && /response budget/i.test(bundle!.result.text)) await call('analyze_web_bundle', { ...cdp, detail: 'summary' });
         const shot = await call('capture_web_screenshot', cdp); const png = shot?.ok ? norm(shot.result).artifact?.data_base64 : null; if (png) writeFileSync(join(inv.folder, 'target.png'), Buffer.from(png, 'base64'));
       } else if (t.kind === 'pe') {
         await call('inspect_binary_hardening', { path: t.path }); await call('inspect_pe_imports', { path: t.path, detail: 'complete' });
@@ -163,6 +167,12 @@ function baseline(steps: Step[], want: string[]): Finding[] {
   }
   if (!out.length) out.push({ title: 'Nothing matched the question', detail: 'REA read the target, but none of what it found mentions the feature you asked about. Try naming the feature differently.', confidence: 'unknown', evidence: steps.flatMap((s) => (s.evidenceId ? [s.evidenceId] : [])) });
   return out;
+}
+/** What an investigation found, for the task's answer on the Work page: REA's evidence ids stay with each finding, and the full report's path is given. */
+export function investigationText(i: Investigation): string {
+  if (i.status !== 'done') return `REA ${i.status === 'stopped' ? 'was stopped' : 'failed'}${i.error ? `: ${i.error}` : ''}. ${i.steps.length} tools had finished.`;
+  const f = i.findings.slice(0, 6).map((x) => `• ${x.title} [${x.confidence}]: ${x.detail.replace(/\s+/g, ' ').slice(0, 300)}${x.evidence.length ? ` (evidence ${x.evidence.map((e) => e.slice(0, 15)).join(', ')})` : ''}`);
+  return [i.answer || `REA finished ${i.steps.filter((s) => s.ok).length} of ${i.steps.length} tools.`, ...f, `Full report and evidence: ${join(i.folder, 'report.md')}`].join('\n');
 }
 export function report(i: Investigation): string {
   return `# Investigation: ${basename(i.target) || i.target}\n\n- Target: \`${i.target}\`\n- SHA-256: ${i.targetHash ? `\`${i.targetHash}\`` : 'not applicable'}\n- Question: ${i.question}\n- Engine: ${i.engine}\n- Date: ${new Date(i.createdAt).toISOString()}\n${i.answer ? `\n## Answer\n\n${i.answer}\n` : ''}\n## Findings\n\n${i.findings.map((f) => `### ${f.title}\n\nConfidence: **${f.confidence}**\n\n${f.detail}\n\n${f.evidence.map((e) => `- \`${e}\``).join('\n')}`).join('\n\n')}\n\n## Tools run\n\n| Tool | Result | Time | Evidence |\n|---|---|---|---|\n${i.steps.map((s) => `| ${s.tool} | ${s.ok ? 'ok' : 'failed'}: ${s.summary.replace(/[|\n]/g, ' ')} | ${s.ms} ms | ${s.evidenceId?.slice(0, 18) ?? ''} |`).join('\n')}\n`;

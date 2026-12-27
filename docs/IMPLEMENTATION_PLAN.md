@@ -1,27 +1,39 @@
-# Implementation plan and outcome
+# Implementation plan and record
 
-| Phase | Outcome |
-|---|---|
-| 0 Audit | The folder was empty, so nothing existing had to be preserved. Tools found: Node, Python, the Windows C# compiler. Not present: Rust, MSVC, .NET SDK. |
-| 1 Skydive | Official page, help article, documentation and interactive demo studied; visuals measured from the demo |
-| 2 Freefall, REA, Craft Anything | Source read; REA and Craft Anything installed and called for real before any code was designed around them |
-| 3 Architecture | `ARCHITECTURE.md` |
-| 4 Foundation | Electron, TypeScript, native helper, settings, sessions, tray, shortcut |
-| 5 Interface | Panel, overlay, workspace, settings |
-| 6 Voice and screen | Offline speech with live words, provider transcription, live capture with masking |
-| 7 Providers | OpenAI, Anthropic, Gemini, OpenRouter, compatible servers, Ollama |
-| 8 Computer use | Streaming line protocol, controls first, verification, recovery |
-| 9 Safety | Gate, confirmation, takeover, epochs, Esc twice |
-| 10 REA | Investigations with evidence and export |
-| 11 Craft Anything | Full project control through its own server |
-| 12 Combined workflow | REA → Craft → check → refine → REA |
-| 13 Tests | `TEST_REPORT.md` |
-| 14 Packaging | NSIS installer |
+How the master requirements (24 phases) were carried out on top of Slipstream 0.1.2. This was a change of the existing code, not a rewrite. `git status` was checked first, and the work started from a clean tree.
 
-## Next, in order of value
+| Phase | Work | State |
+|---|---|---|
+| 0 Audit | Repo, external folders, models, hardware, existing data | Done. Found: SPIDY Brain missing, Ollama uninstalled, LM Studio absent, no Gemini key; STT and WakeWord models real (not LFS pointers) |
+| 1 Graphify | Graph before and after; cycle removed | Done (GRAPHIFY_ARCHITECTURE_ANALYSIS.md) |
+| 2 Skydive reference | Official pages read | Done (SKYDIVE_REFERENCE_AUDIT.md) |
+| 3 Rename | SPIDY COMPUTER everywhere; data copied from Slipstream | Done |
+| 4 Providers | Gemini, Ollama, LM Studio only; others removed; no silent switching | Done; live tests BLOCKED |
+| 5 Gemini security | Credential Manager, delete key, no logs or pages | Done; `I-ui` |
+| 6 STT | Parakeet sidecar, partial and final, raw and normalized, DeepFilterNet switch | Done; `I-spidy-voice` |
+| 7 Wake word | Spidy / Hey Spidy host; not authentication | Done |
+| 8 Language | Tamil, Tanglish and English stop, show-me, open and risk | Done; `U-spidy` |
+| 9 Screen | Existing capture kept; sampled frames documented | Done; live video BLOCKED |
+| 10 Control | Existing helper; Keep Focus added | Done; `I-desktop` |
+| 11 Overlay | Separate clears; colours | Done; `I-ui` |
+| 12 Collaboration and resume | Manual resume, voice "continue" | Done; `U-orchestrator` |
+| 13 Settings | Stop shortcut, model speed, Keep Focus, resume, voice | Done |
+| 14 Memory | Text preferences with a secret filter | Done |
+| 15 Safety | Multilingual risk, wake ≠ auth | Done |
+| 16 Privacy | No frames or audio stored | Done |
+| 17 SPIDY Brain | Named-pipe link; Brain itself not found | Link done; Brain BLOCKED |
+| 18 REA | Kept; tested | Done |
+| 19 Craft Anything | Kept, with its builder requirement | Done |
+| 20 Resources | Measured | Done |
+| 21 Matrix | 82 rows | Done |
+| 22 Testing | 25 kinds | Done, except where BLOCKED |
+| 23 Docs | 18 documents | Done |
+| 24 Packaging | Installer built and checked | Done |
 
-1. Check each cloud provider with a real key (`BUILD_AND_INSTALL.md`).
-2. Try a second display with different scaling.
-3. Add live audio and video for providers that offer it. Adapters report the ability today, but the app sends sampled frames.
-4. Sign the installer.
-5. Risk words in more languages.
+## What would come next
+
+1. With a model available (Ollama + qwen3-vl:2b, LM Studio, or a Gemini key): run `I-agent`, and repeat the hands-on tasks.
+2. Live microphone and physical-input tests by the owner (TEST_REPORT, "Tests for you").
+3. Gemini Live for continuous screen and audio, if a key is provided. It needs the gate applied to streamed tool calls.
+4. Move the voice wiring out of `main.ts` `start()` (Graphify's biggest node).
+5. Connect to SPIDY Brain once its location and interface are known.

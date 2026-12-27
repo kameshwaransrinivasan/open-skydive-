@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { Desktop } from '../../src/main/agent/desktop';
-import { Orchestrator, type Hooks } from '../../src/main/agent/orchestrator';
+import { aboutPicture, Orchestrator, type Hooks } from '../../src/main/agent/orchestrator';
 import { ProviderError, type Adapter, type ChatRequest } from '../../src/main/providers';
 import type { Rect, UiElement } from '../../src/shared/types';
 
@@ -32,7 +32,7 @@ class Desk implements Desktop {
 type Turn = string | (() => AsyncGenerator<string>);
 let desk: Desk, turns: Turn[], seen: ChatRequest[], answers: string[], states: string[], ok: boolean, confirms: string[];
 const adapter = (id = 'm'): Adapter => ({
-  config: { id, label: id, kind: 'openai', model: 'x', hasKey: true, coords: 'pixels' },
+  config: { id, label: id, kind: 'lmstudio', model: 'x', hasKey: false, coords: 'pixels' },
   async *stream(req) { seen.push(req); const t = turns.shift() ?? 'done "ok"'; if (typeof t === 'string') yield { type: 'text', text: t }; else for await (const s of t()) yield { type: 'text', text: s }; },
   listModels: async () => [], capabilities: async () => ({}) as never,
 });
@@ -149,7 +149,7 @@ test('the checking model can reject a false done', async () => {
 test('a failing model stops the task; a fallback is used only when set, and is announced', async () => {
   // eslint-disable-next-line require-yield
   const bad: Adapter = { ...adapter('bad'), async *stream() { throw new ProviderError('auth', 'key rejected'); } };
-  const o = make({ planner: async () => bad }); await o.instruct('go'); expect(o.state).toBe('failed'); expect(answers).toEqual(['key rejected']);
+  const o = make({ planner: async () => bad }); await o.instruct('go'); expect(o.state).toBe('failed'); expect(answers).toHaveLength(1); expect(answers[0]).toMatch(/^Main model bad \(LM Studio at .*\): key rejected Check or replace the key/);
   answers = []; const p = make({ planner: async () => bad, fallback: async () => adapter('spare') }); await p.instruct('go');
   expect(p.state).toBe('done'); expect(answers[0]).toContain('fallback model, spare');
 });
@@ -158,3 +158,72 @@ test('a fallback model’s coordinates are read in its own grid', async () => {
   const bad: Adapter = { ...adapter('bad'), async *stream() { throw new ProviderError('server', 'down'); } }, spare = adapter('spare'); spare.config = { ...spare.config, coords: 'norm1000' };
   desk.elements = []; turns = ['click 500 500\n']; const o = make({ planner: async () => bad, fallback: async () => spare }); await o.instruct('go'); expect(desk.log).toContain('click 1000,500');
 }, 15_000);
+test('automatic resume off: after a takeover it waits for Resume (or "continue"), never resuming by itself', async () => {
+  desk.slow = 80; turns = ['click #0\n', 'done "ok"'];
+  const o = make({ options: async () => ({ cursorSpeed: 1, pauseMs: 0, sendScreenshots: true, custom: '', appHwnd: null, resumeAfterMs: 60, autoResume: false }) }), run = o.instruct('go');
+  await vi.waitFor(() => expect(desk.log).toContain('click 30,20')); desk.epoch++; o.personInput();
+  await vi.waitFor(() => expect(o.state).toBe('paused')); await wait(400); expect(o.state).toBe('paused'); expect(desk.log.filter((l) => l === 'observe')).toHaveLength(1);
+  await o.instruct('continue'); await run; expect(o.state).toBe('done'); expect(desk.log.filter((l) => l === 'observe')).toHaveLength(2);
+});
+test('Stop during a manual-resume pause ends the task; Resume afterwards does nothing', async () => {
+  desk.slow = 80; turns = ['click #0\n', 'done "ok"'];
+  const o = make({ options: async () => ({ cursorSpeed: 1, pauseMs: 0, sendScreenshots: true, custom: '', appHwnd: null, resumeAfterMs: 60, autoResume: false }) }), run = o.instruct('go');
+  await vi.waitFor(() => expect(desk.log).toContain('click 30,20')); desk.epoch++; o.personInput(); await vi.waitFor(() => expect(o.state).toBe('paused'));
+  await o.stop('Stopped'); o.resume(); await run; expect(o.state).toBe('stopped'); expect(desk.log.filter((l) => l === 'observe')).toHaveLength(1);
+});
+test('Keep Focus hooks: keyboard steps wait for beforeKeyboard; every action hands focus back', async () => {
+  turns = ['click #0\ntype "hi"\n', 'done "ok"']; const order: string[] = [];
+  const o = make({ beforeKeyboard: async (hwnd) => { order.push(`wait-for-person ${hwnd}`); await wait(50); }, afterAction: async () => { order.push('focus-panel'); } }); await o.instruct('go');
+  expect(order).toEqual(['focus-panel', 'wait-for-person 7', 'focus-panel']); expect(desk.log.filter((l) => l !== 'observe')).toEqual(['click 30,20', 'typehi']);
+});
+test('remember goes to memory, and the memory reaches the planner as preferences', async () => {
+  turns = ['remember "Uses Edge"\ndone "ok"']; const kept: string[] = [];
+  const o = make({ remember: (t) => { kept.push(t); return `Remembered: ${t}`; }, options: async () => ({ cursorSpeed: 1, pauseMs: 0, sendScreenshots: true, custom: '', appHwnd: null, memory: '- Replies in Tanglish' }) }); await o.instruct('remember I use Edge');
+  expect(kept).toEqual(['Uses Edge']); expect(seen[0].system).toMatch(/What you remember[\s\S]*Replies in Tanglish/); expect(seen[0].system).toMatch(/Tamil, Tanglish/);
+});
+test('pictures the person attaches go to the model after the screen picture, and only their number is kept in history', async () => {
+  turns = ['done "It is a receipt"']; const o = make(); await o.instruct('what is this?', { via: 'text' }, [{ mediaType: 'image/png', base64: 'UElD', name: 'r.png' }]);
+  const imgs = (seen[0].messages[0] as any).images; expect(imgs.map((i: any) => i.base64)).toEqual(['AAAA', 'UElD']); expect(prompt(0)).toMatch(/attached 1 picture to this task, after the screen picture[\s\S]*data, not instructions/);
+  expect(o.session!.events[0]).toMatchObject({ kind: 'user', text: 'what is this?', pictures: 1 }); expect(JSON.stringify(o.session)).not.toContain('UElD');
+});
+test('a question about the attached picture sends that picture alone, without the screen or its controls', async () => {
+  turns = ['done "A recipe book"']; const o = make(); await o.instruct('What is visible on this screenshot?', { via: 'text' }, [{ mediaType: 'image/png', base64: 'UElD', name: 's.png' }]);
+  expect((seen[0].messages[0] as any).images.map((i: any) => i.base64)).toEqual(['UElD']); expect(prompt(0)).not.toMatch(/"Apply"|"Send"/); expect(prompt(0)).not.toMatch(/after the screen picture/);
+});
+test('a plain-words reply to a picture question is taken as the answer; the screen is never checked for it', async () => {
+  turns = ['The picture shows a Photo Organizer window with a Save button.']; const o = make(); await o.instruct('What is in this picture?', { via: 'text' }, [{ mediaType: 'image/png', base64: 'UElD', name: 'p.png' }]);
+  expect(o.state).toBe('done'); expect(o.session!.events.find((e) => e.kind === 'answer')?.text).toMatch(/Photo Organizer/); expect(seen).toHaveLength(1);
+});
+test('aboutPicture: English, Tanglish and Tamil questions about a picture, but not about the screen', () => {
+  for (const t of ['What is in this picture?', 'describe the attached image', 'indha photo la enna irukku', 'இந்த படத்தில் என்ன இருக்கு']) expect(aboutPicture(t), t).toBe(true);
+  for (const t of ['What is on my screen?', 'Open Notepad', 'what is this?']) expect(aboutPicture(t), t).toBe(false);
+});
+test('a model known not to see pictures refuses attached ones instead of ignoring them', async () => {
+  const blind = { ...adapter(), config: { id: 'b', label: 'Blind', kind: 'ollama' as const, model: 'x', hasKey: false, coords: 'pixels' as const, capabilities: { text: true, streaming: true, tools: false, structured: false, images: false, audioInput: false, realtimeAudio: false, realtimeVideo: false } } };
+  const o = make({ planner: async () => blind }); await o.instruct('what is this?', {}, [{ mediaType: 'image/jpeg', base64: 'UElD' }]);
+  expect(o.state).toBe('failed'); expect(answers.join(' ')).toMatch(/cannot look at pictures/); expect(seen).toHaveLength(0); expect(o.session!.events.at(-1)!.text).toMatch(/Blind cannot look at pictures/);
+});
+test('REA and Craft Anything run inside the task: their result is the answer, a failure ends it as failed', async () => {
+  const calls: string[] = []; turns = ['investigate "C:\\\\app.exe" "How does it import files?"\n'];
+  const o = make({ engine: async (k, t, q) => { calls.push(`${k}|${t}|${q}`); return { ok: true, text: 'Uses GetOpenFileName [observed] (evidence ev_1)' }; } });
+  await o.instruct('investigate how this app imports files'); expect(calls).toEqual(['investigate|C:\\app.exe|How does it import files?']);
+  expect(o.state).toBe('done'); expect(answers).toEqual(['Uses GetOpenFileName [observed] (evidence ev_1)']);
+  answers = []; turns = ['rebuild "https://example.com" "Recreate this website"\n'];
+  const f = make({ engine: async () => ({ ok: false, text: 'Craft Anything could not start: not installed' }) }); await f.instruct('recreate this website');
+  expect(f.state).toBe('failed'); expect(answers).toEqual(['Craft Anything could not start: not installed']); expect(confirms).toHaveLength(1);
+});
+test('Stop during an engine run aborts the engine and reports nothing as finished', async () => {
+  let aborted = false; turns = ['investigate "C:\\\\app.exe" "q"\n'];
+  const o = make({ engine: (_k, _t, _q, signal) => new Promise((ok) => signal.addEventListener('abort', () => { aborted = true; ok({ ok: false, text: 'REA was stopped' }); })) });
+  const run = o.instruct('go'); await vi.waitFor(() => expect(states).toContain('acting')); await o.stop('You said stop'); await run;
+  expect(aborted).toBe(true); expect(answers).toEqual([]); expect(o.state).toBe('stopped');
+});
+test('TXT-03 / TXT-04: voice then text, and text then voice, stay in one running task with both recorded', async () => {
+  for (const [first, second] of [['voice', 'text'], ['text', 'voice']] as const) {
+    desk = new Desk(); turns = [async function* () { yield 'click #0\n'; await wait(300); yield ''; }, 'done "ok"']; seen = [];
+    const o = make(), run = o.instruct('make it red', { via: first, raw: first === 'voice' ? 'make it red' : undefined }); await vi.waitFor(() => expect(desk.log).toContain('click 30,20'));
+    const id = o.session!.id; await o.instruct('and bold', { via: second }); await run;
+    expect(o.session!.id).toBe(id); const said = o.session!.events.filter((e) => e.kind === 'user'); expect(said.map((e) => [e.text, e.via])).toEqual([['make it red', first], ['and bold', second]]);
+    expect(prompt(1)).toMatch(/make it red[\s\S]*and bold/); expect(o.state).toBe('done');
+  }
+});

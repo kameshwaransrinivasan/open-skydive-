@@ -6,7 +6,7 @@ import type { Helper } from '../helper';
 import { difference, type Desktop, type Frame, type Observation } from './desktop';
 import { isWindowOf } from './orchestrator';
 
-const OWN_TITLE = /^Slipstream (?:panel|overlay|capture)$/;
+const OWN_TITLE = /^(?:SPIDY COMPUTER|Slipstream) (?:panel|overlay|capture)$/;
 
 /**
  * Screen frames come from a live Chromium capture stream (Windows Graphics Capture / Desktop Duplication underneath)
@@ -94,6 +94,9 @@ export class LiveDesktop implements Desktop {
       if (fresh) { await new Promise((r) => setTimeout(r, 350)); if (!fresh.foreground) await this.helper.act('focusWindow', epoch, { hwnd: fresh.hwnd }); return { ok: true, detail: `"${fresh.title}" opened` }; }
       if (front && front.hwnd !== fg) return { ok: true, detail: `"${front.title}" is in front` };
       if (url && front && front.title !== before.find((w) => w.hwnd === front.hwnd)?.title) return { ok: true, detail: `the browser shows "${front.title}"` };
+      // The address opened as a new tab in a browser window that stayed behind: its title changes, but nothing new appears.
+      const retitled = url ? now.find((w) => { const b = before.find((x) => x.hwnd === w.hwnd); return b && b.title !== w.title && !w.minimized && /^(?:chrome|msedge|firefox|brave|opera|vivaldi)$/i.test(w.process); }) : undefined;
+      if (retitled) { await this.helper.act('focusWindow', epoch, { hwnd: retitled.hwnd }).catch(() => {}); return { ok: true, detail: `the browser shows "${retitled.title}"` }; }
     }
     return { ok: false, detail: `asked Windows to open ${app?.name ?? url}, but no window appeared within 12 seconds` };
   }

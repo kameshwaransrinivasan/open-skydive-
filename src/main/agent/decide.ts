@@ -1,17 +1,19 @@
 import type { UiElement } from '../../shared/types';
 import type { Command } from './commands';
+import { isGuidePhrase, isStopPhrase, openTanglish, riskMulti } from '../spidy/language';
 
 /** Fast local decisions. No network, no model: these must answer before the next injected event. */
 
-const STOP = /^(?:(?:ok(?:ay)?|no|hey|please|slipstream)[,\s]+)*(?:stop|cancel|abort|halt|quit it|stop it|stop that|stop now|never ?mind)(?:\s+(?:that|it|now|please|everything|right there))?[.!\s]*$/i;
+const STOP = /^(?:(?:ok(?:ay)?|no|hey|please|spidy|hey spidy)[,\s]+)*(?:stop|cancel|abort|halt|quit it|stop it|stop that|stop now|never ?mind)(?:\s+(?:that|it|now|please|everything|right there))?[.!\s]*$/i;
 const FILLER = /^(?:u+h+|u+m+|h+m+|ah+|oh+|ok(?:ay)?|yeah|yep|right|so|well|like|thanks?(?: you)?|uh[ -]?huh|the|a|and|but|huh)?[.,!?\s]*$/i;
-export const isStop = (t: string) => STOP.test(t.trim());
+/** English, Tanglish and Tamil: "stop", "Stop Spidy", "niruthu", "நிறுத்து", "podhum"… */
+export const isStop = (t: string) => STOP.test(t.trim()) || isStopPhrase(t);
 export const isForAgent = (t: string) => t.trim().length > 1 && !FILLER.test(t.trim());
 
 const GUIDE = /^(?:(?:can|could|would) you |please |hey )*(?:show me|point (?:to|at|out)|where(?:'s| is| are| do| can)|how (?:do|can|would|should) (?:i|you|we)|what(?:'s| is| are| does)|which|why|explain|teach me|tell me|highlight|circle|walk me through|guide me|help me find)\b/i;
 const DO = /\b(?:for me|and (?:then )?(?:click|open|change|turn|set|do|press|type|send|run|enable|disable|switch|save)|go ahead|do it|just do)\b/i;
 /** Asked to show or explain rather than to act. In guide mode the gate refuses every action. */
-export const isGuide = (t: string) => GUIDE.test(t.trim()) && !DO.test(t) && !/^\s*(?:show me|find me)\s+(?:the )?(?:latest|news|results|videos?|pictures?|photos?|flights?)\b/i.test(t);
+export const isGuide = (t: string) => (GUIDE.test(t.trim()) || isGuidePhrase(t)) && !DO.test(t) && !/^\s*(?:show me|find me)\s+(?:the )?(?:latest|news|results|videos?|pictures?|photos?|flights?)\b/i.test(t);
 
 const RISK: [RegExp, string][] = [
   [/\b(?:send|sent|submit|reply(?: all)?|forward|post|publish|tweet|share|invite|comment)\b/i, 'sends or publishes something other people can see'],
@@ -20,7 +22,8 @@ const RISK: [RegExp, string][] = [
   [/\b(?:sign in|log ?in|sign up|password|passcode|authori[sz]e|grant access|allow access|accept (?:the )?terms|i agree|unsubscribe|cancel (?:my |your )?(?:subscription|membership|account|order)|close account|sign out)\b/i, 'changes account access or an agreement'],
   [/\b(?:shut ?down|restart|run as administrator|disable (?:antivirus|firewall|protection))\b/i, 'changes how the computer runs'],
 ];
-export const riskOf = (text: string): string | null => RISK.find(([r]) => r.test(text))?.[1] ?? null;
+/** Sensitive-action review in English, Tamil script and Tanglish. Labels on screen and typed text are both judged. */
+export const riskOf = (text: string): string | null => RISK.find(([r]) => r.test(text))?.[1] ?? riskMulti(text);
 const MESSAGING = /\b(?:whatsapp|slack|teams|discord|telegram|signal|messenger|outlook|gmail|mail|thunderbird|skype|zoom|messages|linkedin|twitter|instagram|facebook|reddit|chatgpt|claude|gemini)\b/i;
 const TERMINAL = /^(?:windowsterminal|cmd|powershell|pwsh|conhost|wsl|bash|mintty|alacritty|wezterm-gui)$/i;
 const SHELL_DANGER = /\b(?:rm\s+-\w*[rf]|rmdir|rd\s+\/s|del\s|erase\s|remove-item|format(?:-volume)?\s|diskpart|reg\s+(?:delete|add)|bcdedit|shutdown|stop-computer|restart-computer|takeown|icacls|cipher\s+\/w|vssadmin|invoke-expression|iex|curl[^|]*\|\s*(?:sh|bash|iex)|set-executionpolicy|net\s+user|git\s+push|npm\s+publish|clear-disk|mkfs|dd\s+if=)/i;
@@ -33,7 +36,7 @@ const NOT_A_FIELD = new Set(['Text', 'Button', 'CheckBox', 'RadioButton', 'Hyper
 const allow: Verdict = { kind: 'allow' };
 /** Every command passes here before it can reach the mouse or keyboard. Labels on screen can raise the risk, never lower it. */
 export function gate(c: Command, x: GateContext): Verdict {
-  if (['say', 'answer', 'ask', 'note', 'done', 'fail', 'box', 'circle', 'arrow', 'label', 'step', 'clear', 'wait', 'release'].includes(c.op)) return allow;
+  if (['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail', 'box', 'circle', 'arrow', 'label', 'step', 'clear', 'wait', 'release'].includes(c.op)) return allow;
   if (x.guide) return { kind: 'refuse', why: 'The person asked to be shown, not to have it done. Draw and explain instead.' };
   const el = (n: number | undefined) => (n === undefined ? undefined : x.elements[n]);
   const missing = (n: number): Verdict => ({ kind: 'refuse', why: `There is no control #${n} in the current list.` });
@@ -93,7 +96,8 @@ export function gate(c: Command, x: GateContext): Verdict {
 }
 /** "Open Notepad" and nothing more: the app's name. Such a request needs no planning. */
 export function plainOpen(task: string): string | null {
-  const m = /^(?:please |can you |could you |hey )*(?:open|launch|start)(?: up)? (?:the )?([\p{L}\p{N}][\p{L}\p{N} .+&-]{1,40}?)(?: app| application)?(?: for me)?(?:,? please)?[.!?]*$/iu.exec(task.trim());
+  task = task.replace(/\s+/g, ' ').trim();
+  const m = /^(?:(?:hey )?spidy[, ]+)?(?:(?:hey|hi|ok|okay)[,.!]? )?(?:please |can you |could you |hey )*(?:open|launch|start)(?: up)? (?:the )?([\p{L}\p{N}][\p{L}\p{N} .+&-]{1,40}?)(?: app| application)?(?: for me)?(?:,? please)?[.!?]*$/iu.exec(task.trim()) ?? (() => { const n = openTanglish(task); return n ? [n, n] : null; })();
   if (!m || /\b(?:and|then|in|on|with|to|from|a|an|new|my|this|that|it|file|folder|tab|menu|link|button|page|window|settings?|preferences|options|email|message|website)\b/i.test(m[1])) return null;
   return m[1].trim();
 }

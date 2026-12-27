@@ -15,7 +15,7 @@ try {
   for (const p of [ws, pn]) { p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => m.type() === 'error' && errors.push(m.text())); }
   await ws.waitForSelector('h1'); await ws.evaluate((t) => window.slip.call('updateSettings', { theme: t }), theme);
   for (const t of ['Models', 'Privacy', 'Voice', 'Control', 'Look', 'Engines']) { await ws.getByRole('tab', { name: t }).click(); await ws.waitForTimeout(300); await ws.screenshot({ path: join(out, `${theme}-settings-${t}.png`) }); }
-  for (const t of ['Work', 'Reverse Engineer', 'Rebuild', 'Sessions']) { await ws.getByRole('button', { name: t, exact: true }).click(); await ws.waitForTimeout(300); await ws.screenshot({ path: join(out, `${theme}-${t.split(' ')[0]}.png`) }); }
+  for (const t of ['Work', 'Sessions']) { await ws.getByRole('button', { name: t, exact: true }).click(); await ws.waitForTimeout(300); await ws.screenshot({ path: join(out, `${theme}-${t.split(' ')[0]}.png`) }); }
   const state = (p) => app.evaluate(({ BrowserWindow }, s) => { const t = globalThis.slipstreamTest; Object.assign(t.state, s); BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('view=panel')).webContents.send('ev:panel', t.state); }, p);
   const base = { run: 'idle', status: '', listening: false, micLevel: 0, partial: '', confirmation: null, answer: '', error: '' };
   const shot = async (n, s) => { await state({ ...base, ...s }); await pn.waitForTimeout(600); await pn.screenshot({ path: join(out, `${theme}-panel-${n}.png`) }); };
