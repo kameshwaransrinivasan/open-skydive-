@@ -49,8 +49,11 @@ test('settings from an older version: every other model is removed at start-up, 
 test('requests go only to the configured Ollama address, as /api/chat with the Qwen3.5-2B tag and thinking off', async () => {
   await call('saveModel', { ...QWEN, baseUrl: ollama.url }); ollama.hits.length = 0; other.hits.length = 0;
   const said = await run('Click Apply');
-  const chats = ollama.hits.filter((h) => h.line === 'POST /api/chat'); expect(chats.length).toBeGreaterThan(0);
-  for (const c of chats) expect(JSON.parse(c.body)).toMatchObject({ model: 'qwen3.5:2b-q4_K_M', think: false, stream: true });
+  // The adapter first asks Ollama about the model (/api/show), then chats. The recorder answers every request with an error,
+  // so the task may end at either step; every model request must name the Qwen3.5-2B tag, and a chat must have thinking off.
+  const posts = ollama.hits.filter((h) => h.line.startsWith('POST ')); expect(posts.length).toBeGreaterThan(0);
+  for (const c of posts) { const body = JSON.parse(c.body); expect(body.model ?? body.name).toBe('qwen3.5:2b-q4_K_M'); if (c.line === 'POST /api/chat') expect(body).toMatchObject({ think: false, stream: true }); }
+  expect(ollama.hits.every((h) => /^(GET \/api\/(version|tags|ps)|POST \/api\/(show|chat))$/.test(h.line))).toBe(true);
   expect(other.hits).toEqual([]); // the old LM Studio and Qwen3-VL addresses are never called
   expect(said).toMatch(new RegExp(`^Qwen3\\.5-2B \\(Ollama at ${ollama.url.replace(/[.]/g, '\\.')}\\)`)); expect(said).toMatch(/recording server: no model here/);
 });

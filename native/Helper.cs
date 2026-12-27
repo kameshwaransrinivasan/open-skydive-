@@ -224,7 +224,9 @@ namespace Slipstream
         static void Person(string kind)
         {
             long now = clock.ElapsedMilliseconds;
-            if (Control.Takeover && (Control.Acting || Control.Holding)) Control.Cancel("you took over");
+            // A takeover always reports at once: the event carries the new epoch, and a client that missed it would have its
+            // next action refused as stale. Only plain input reports are throttled.
+            if (Control.Takeover && (Control.Acting || Control.Holding)) { Control.Cancel("you took over"); lastReport = now; Program.EventAsync("user_input", new Dictionary<string, object> { { "kind", kind }, { "takeover", true } }); return; }
             if (now - lastReport > 120) { lastReport = now; Program.EventAsync("user_input", new Dictionary<string, object> { { "kind", kind } }); }
         }
 

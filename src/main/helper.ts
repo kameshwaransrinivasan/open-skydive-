@@ -79,7 +79,8 @@ export class Helper extends EventEmitter {
     this.epoch = Math.max(this.epoch, r.epoch); return this.epoch;
   }
   /** Stop-latency readings, answered at once (never queued). */
-  timing(): Promise<HelperTiming> { return this.call<HelperTiming>('timing', {}, 5000); }
+  /** Stop timing. Also brings the epoch up to date, in case an event carrying it was missed. */
+  async timing(): Promise<HelperTiming> { const t = await this.call<HelperTiming>('timing', {}, 5000); this.epoch = Math.max(this.epoch, t.epoch); return t; }
   /**
    * Maps this process's `performance.now()` onto the helper clock: helper time ≈ local time + offset.
    * Uses the fastest of a few round trips; `rtt` bounds the error (± rtt / 2).
