@@ -3,27 +3,21 @@ import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Api, Events, Name } from '../shared/api';
-import { LOCAL_DEFAULTS, type Attachment, type Confirmation, type Drawing, type LocalLimits, type ModelConfig, type ModelInfo, type OllamaStatus, type OverlayUpdate, type PanelState, type Rebuild, type Rect, type Settings } from '../shared/types';
+import { LOCAL_DEFAULTS, type Attachment, type Confirmation, type Drawing, type LocalLimits, type ModelConfig, type OllamaStatus, type OverlayUpdate, type PanelState, type Rebuild, type Rect, type Settings } from '../shared/types';
 import { LiveDesktop } from './agent/desktop-live';
-import { isForAgent, isStop } from './agent/decide';
-import { modelError, Orchestrator, pick } from './agent/orchestrator';
+import { isStop } from './agent/decide';
+import { Orchestrator, pick } from './agent/orchestrator';
 import { Craft, missingFrom } from './engines/craft';
 import { Engines } from './engines/install';
 import { investigationText, Rea } from './engines/rea';
 import { Helper } from './helper';
-import { freemem } from 'node:os';
 import * as ollama from './providers/ollama';
-import { createAdapter, ProviderError, type Adapter } from './providers';
+import { assertQwen, createAdapter, ProviderError, QWEN_LABEL, type Adapter } from './providers';
 import { testModel } from './providers/check';
-import { evaluateLive } from './providers/live-eval';
-import { drawFrame } from './providers/live-frame';
-import { speak } from './providers/test-speech';
-import { adoptOld, Store } from './store';
+import { adoptOld, QWEN_MODEL, Store } from './store';
 import { SpidyBridge } from './spidy/bridge';
-import { stripWake } from './spidy/language';
 import { MemoryStore } from './spidy/memory';
-import { SpidyStt, SpidyWakeWord, type Partial as SttPartial, type Transcript } from './spidy/voice';
-import { earlyOpen } from './spidy/early';
+import { SpidyWakeWord } from './spidy/voice';
 
 const env = (k: string) => process.env[`SPIDY_${k}`] ?? process.env[`SLIPSTREAM_${k}`];
 const TEST = env('TEST') === '1' && !app.isPackaged;
@@ -44,9 +38,9 @@ async function start() {
   const roles = new Map<number, Role>(); const overlays = new Map<number, BrowserWindow>(); let panel: BrowserWindow, capture: BrowserWindow, workspace: BrowserWindow | null = null, tray: Tray, quitting = false, tab = 'work';
   let drawings: Drawing[] = [], cursor: OverlayUpdate['cursor'], draftTimer: NodeJS.Timeout | null = null, idleCapture: NodeJS.Timeout | null = null, panelAnswerTimer: NodeJS.Timeout | null = null;
   const pending = new Map<string, (ok: boolean) => void>();
-  const state: PanelState = { run: 'idle', status: '', listening: false, micLevel: 0, partial: '', captureActive: false, confirmation: null, answer: '', error: '', sessionId: null, modelLabel: '', modelLocal: false, ready: { model: false, consent: false }, shortcut: store.settings.shortcut, theme: store.settings.theme, raw: '', stable: '', muted: store.settings.micMuted, wake: 'OFF', speech: 'off' };
+  const state: PanelState = { run: 'idle', status: '', captureActive: false, confirmation: null, answer: '', error: '', sessionId: null, modelLabel: '', modelLocal: true, ready: { model: false, consent: false }, shortcut: store.settings.shortcut, theme: store.settings.theme, muted: store.settings.micMuted, wake: 'OFF' };
   const memory = new MemoryStore(store.dir);
-  if (store.removed.length) setTimeout(() => push({ answer: `SPIDY COMPUTER uses Google Gemini, Ollama and LM Studio only, so these model settings were not carried over: ${store.removed.map((m) => `${m.label} (${m.kind})`).join(', ')}. Any API keys saved for them are still in Windows Credential Manager under “Slipstream/”; delete them there if you no longer need them.` }), 3000);
+  if (store.removed.length) setTimeout(() => push({ answer: `SPIDY COMPUTER now runs only ${QWEN_LABEL} on this computer, so these model settings were removed: ${store.removed.map((m) => `${m.label} (${m.kind}, ${m.model})`).join(', ')}. Any API keys saved for them are still in Windows Credential Manager; delete them there if you no longer need them.` }), 3000);
 
   // ---- windows
   const make = (role: Role, o: Electron.BrowserWindowConstructorOptions) => {
@@ -58,14 +52,14 @@ async function start() {
   const float = { frame: false, transparent: true, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false, backgroundColor: '#00000000' } as const;
   const send = <K extends keyof Events>(name: K, value: Events[K], ...to: (BrowserWindow | null)[]) => { for (const w of to.length ? to : [panel, workspace]) if (w && !w.isDestroyed()) w.webContents.send(`ev:${name}`, value); };
   let pushTimer: NodeJS.Timeout | null = null; const push = (patch: Partial<PanelState>) => { Object.assign(state, patch); pushTimer ??= setTimeout(() => { pushTimer = null; send('panel', state); tray?.setToolTip(`${NAME}${state.status ? ` — ${state.status}` : ''}`); }, 30); };
-  const refreshReady = () => { const s = store.settings, m = s.models.find((x) => x.id === s.plannerId); push({ ready: { model: !!m, consent: s.consent.screen && s.consent.control }, modelLabel: m ? `${m.label} · ${m.kind === 'gemini' ? 'Gemini (cloud)' : m.kind === 'ollama' ? 'Ollama (this computer)' : 'LM Studio (this computer)'}` : '', modelLocal: !!m && m.kind !== 'gemini', shortcut: s.shortcut, theme: s.theme }); };
+  const refreshReady = () => { const s = store.settings, m = s.models.find((x) => x.id === s.plannerId); push({ ready: { model: !!m, consent: s.consent.screen && s.consent.control }, modelLabel: m ? `${m.label} · Ollama on this computer` : '', modelLocal: true, shortcut: s.shortcut, theme: s.theme }); };
 
   const panelHome = (d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())) => { const a = d.workArea, p = store.settings.panelPosition; return { x: Math.round(p === 'left' ? a.x + 12 : p === 'right' ? a.x + a.width - PANEL.width - 12 : a.x + (a.width - PANEL.width) / 2), y: a.y }; };
   panel = make('panel', { ...float, ...PANEL, title: `${NAME} panel` }); panel.setAlwaysOnTop(true, 'screen-saver'); panel.setContentProtection(true); panel.setIgnoreMouseEvents(true, { forward: true });
   panel.on('close', (e) => { if (!quitting) { e.preventDefault(); panel.hide(); } });
-  const showPanel = () => { if (!panel.isVisible()) panel.setPosition(panelHome().x, panelHome().y); panel.show(); panel.focus(); send('focusInput', null, panel); if (store.settings.listenOnOpen && store.settings.consent.microphone && !state.listening) void voiceOn().catch(showError); };
+  const showPanel = () => { if (!panel.isVisible()) panel.setPosition(panelHome().x, panelHome().y); panel.show(); panel.focus(); send('focusInput', null, panel); };
   const togglePanel = () => { if (panel.isVisible()) hidePanel(); else showPanel(); };
-  const hidePanel = () => { void voiceOff(); panel.hide(); };
+  const hidePanel = () => { panel.hide(); };
   capture = make('capture', { title: `${NAME} capture`, width: 320, height: 200, skipTaskbar: true, focusable: false });
   const captureReady = new Promise<void>((ok) => ipcMain.once('capture:ready', () => ok()));
 
@@ -94,32 +88,28 @@ async function start() {
   // ---- core
   const live = new LiveDesktop(helper, () => (capture.isDestroyed() ? null : capture), paint, () => [process.pid, ...app.getAppMetrics().map((m) => m.pid)]);
   live.onCapture = (on) => push({ captureActive: on });
-  const keyName = (id: string) => `model-${id}`;
-  const adapterFor = async (id: string): Promise<Adapter | null> => { const m = store.settings.models.find((x) => x.id === id); return m ? createAdapter(m, m.hasKey ? await helper.call<string | null>('vault.get', { name: keyName(m.id) }) : null) : null; };
-  /**
-   * Said once at start, so a dead main model is not discovered only after the first instruction. A local main model gets one
-   * quick request to its own server; a Gemini main model gets none (the first task shows Gemini's own answer, including a key problem).
-   */
+    const adapterFor = async (id: string): Promise<Adapter | null> => { const m = store.settings.models.find((x) => x.id === id); return m ? createAdapter(m) : null; };
+  /** Said once at start, so a missing server or model is not discovered only after the first instruction. */
   const checkMainModel = async () => {
     const m = store.settings.models.find((x) => x.id === store.settings.plannerId);
-    if (!m) { push({ error: store.settings.models.length ? 'No main model is chosen. Pick one in Settings › Models.' : 'Add a model in Settings › Models: Gemini, or Ollama or LM Studio on this computer.' }); return; }
-    if (m.kind === 'gemini') { if (!m.hasKey) push({ error: `Main model ${m.label} (Gemini) has no API key. Enter it in Settings › Models.` }); return; }
-    try { await (await adapterFor(m.id))!.listModels(AbortSignal.timeout(2500)); }
-    catch (e) { push({ error: modelError(m, e instanceof ProviderError ? e : new ProviderError('network', (e as Error).message)) }); }
+    if (!m) { push({ error: `${QWEN_LABEL} is not set up. Open Settings › Model.` }); return; }
+    const st = await ollama.status(m).catch((e) => ({ running: false, error: (e as Error).message, downloaded: false }) as Partial<OllamaStatus>);
+    if (!st.running) push({ error: `The local model server is not running (${st.error ?? 'Ollama'}). Start Ollama; ${QWEN_LABEL} runs in it.` });
+    else if (!st.downloaded) push({ error: `${QWEN_LABEL} (${m.model}) is not downloaded yet. Download it in Settings › Model.` });
   };
-  const requirePlanner = async () => { const a = await adapterFor(store.settings.plannerId); if (!a) throw new ProviderError('bad_request', 'Choose a model in Settings → Models first.'); return a; };
-  const releaseCapture = () => { if (idleCapture) clearTimeout(idleCapture); idleCapture = setTimeout(() => { if (!agent.active && !state.listening) void live.endCapture(); }, 4000); };
+  const requirePlanner = async () => { const a = await adapterFor(store.settings.plannerId); if (!a) throw new ProviderError('bad_request', `${QWEN_LABEL} is not set up. Open Settings › Model.`); return a; };
+  const releaseCapture = () => { if (idleCapture) clearTimeout(idleCapture); idleCapture = setTimeout(() => { if (!agent.active) void live.endCapture(); }, 4000); };
   const confirm = (c: Confirmation, signal?: AbortSignal) => new Promise<boolean>((resolve) => {
     if (!panel.isVisible()) panel.showInactive(); push({ confirmation: c }); const t = setTimeout(() => end(false), 60_000), stop = () => end(false);
     const end = (ok: boolean) => { if (!pending.delete(c.id)) return; clearTimeout(t); signal?.removeEventListener('abort', stop); push({ confirmation: null }); resolve(ok); }; pending.set(c.id, end); signal?.addEventListener('abort', stop, { once: true });
   });
   const agent: Orchestrator = new Orchestrator(live, {
-    planner: requirePlanner, decider: () => adapterFor(store.settings.deciderId), fallback: () => (store.settings.fallbackId ? adapterFor(store.settings.fallbackId) : Promise.resolve(null)),
+    planner: requirePlanner,
     options: async () => {
       const s = store.settings; let appHwnd: number | null = null;
       if (s.capture === 'app') { const w = pick(await live.windows(), s.captureApp); if (!s.captureApp || !w) throw new ProviderError('bad_request', `SPIDY COMPUTER is limited to “${s.captureApp || 'one app'}”, which is not open. Open it, or change this in Settings → Privacy.`); appHwnd = w.hwnd; }
-      live.maxEdge = s.models.find((m) => m.id === s.plannerId)?.kind === 'ollama' ? 1024 : 1366; // encoding a large picture takes a small local model most of its time
-      return { cursorSpeed: s.cursorSpeed, pauseMs: s.pace === 'deliberate' ? 600 : s.pace === 'fast' ? 0 : 120, sendScreenshots: s.sendScreenshots, custom: s.customInstructions, appHwnd, autoResume: s.autoResume, resumeAfterMs: s.resumeAfterMs, speed: s.modelSpeed, memory: s.memory.enabled ? memory.forPrompt() : '' };
+      live.maxEdge = 1024; // encoding a large picture takes the small local model most of its time (measured: docs/MODEL_COMPATIBILITY_REPORT.md)
+      return { cursorSpeed: s.cursorSpeed, pauseMs: s.pace === 'deliberate' ? 600 : s.pace === 'fast' ? 0 : 120, sendScreenshots: s.sendScreenshots, custom: s.customInstructions, appHwnd, displayId: s.displayId, autoResume: s.autoResume, resumeAfterMs: s.resumeAfterMs, memory: s.memory.enabled ? memory.forPrompt() : '' };
     },
     state: (run, status) => { push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); },
     answer: (text) => { push({ answer: text }); if (panelAnswerTimer) clearTimeout(panelAnswerTimer); if (!panel.isVisible()) panel.showInactive(); }, saved: (s) => { store.saveSession(s); send('session', s); }, confirm,
@@ -155,7 +145,7 @@ async function start() {
   const instruct = async (text: string, from: { raw?: string; via?: 'voice' | 'text' | 'spidy' } = {}, attachments: Attachment[] = []) => {
     if (isStop(text) || (from.raw && isStop(from.raw))) { await stopAll('You said stop'); return; }
     const s = store.settings; if (!s.consent.screen || !s.consent.control) { push({ error: 'SPIDY COMPUTER needs your permission to see and control the screen.' }); openWorkspace('settings:privacy'); return; }
-    if (idleCapture) clearTimeout(idleCapture); push({ answer: '', error: '', partial: '' });
+    if (idleCapture) clearTimeout(idleCapture); push({ answer: '', error: '' });
     // Give the keyboard back to the app the person was in, so the first keystroke lands there and not in our panel.
     if (!agent.active) { const own = new Set(app.getAppMetrics().map((m) => m.pid)), top = (await live.windows()).find((w) => !w.minimized && !own.has(w.pid)); if (top && panel.isFocused()) { panel.blur(); await helper.act('focusWindow', helper.epoch, { hwnd: top.hwnd }).catch(() => {}); } }
     void agent.instruct(text, from, attachments).catch(showError);
@@ -164,57 +154,23 @@ async function start() {
   const checkAttachments = (a: unknown): Attachment[] => { if (a == null) return []; if (!Array.isArray(a) || a.length > 3) throw new Error('Attach up to 3 pictures.'); return a.map((x: any) => { if (!['image/jpeg', 'image/png'].includes(x?.mediaType) || typeof x.base64 !== 'string' || x.base64.length > 8_000_000 || !/^[A-Za-z0-9+/=]+$/.test(x.base64.slice(0, 200))) throw new Error('That picture could not be used. Use a JPEG or PNG under 6 MB.'); return { mediaType: x.mediaType, base64: x.base64, name: typeof x.name === 'string' ? x.name.slice(0, 80) : undefined }; }); };
   const stopAll = async (why: string) => { for (const f of [...pending.values()]) f(false); await agent.stop(why); };
 
-  // ---- SPIDY voice: WakeWord (C:\SPIDY-WakeWord) → Parakeet Tamil Kili INT8 + Tanglish Normalizer (C:\SPIDY-STT)
-  let drafting = false, voiceIdle: NodeJS.Timeout | null = null, byWake = false, early = new Set<number>();
+  // ---- Microphone: the SPIDY wake word only (C:\SPIDY-WakeWord). There is no speech-to-text in SPIDY COMPUTER: Qwen3.5-2B
+  // takes no audio and a separate recogniser is not allowed, so spoken commands are not understood. "Spidy" opens the panel
+  // with the text box focused; the person types the instruction.
+  let drafting = false;
   const panelHwnd = () => { const b = panel.getNativeWindowHandle(); return b.length >= 8 ? Number(b.readBigUInt64LE(0)) : b.readUInt32LE(0); };
-  const paths = () => ({ sttRoot: store.settings.spidy.sttRoot, wakeRoot: store.settings.spidy.wakeRoot, sidecars: sidecarDir() });
-  const stt = new SpidyStt(paths()), wake = new SpidyWakeWord(paths());
+  const wake = new SpidyWakeWord({ wakeRoot: store.settings.spidy.wakeRoot, sidecars: sidecarDir() });
   const sendMemory = () => send('memory', memory.list());
-  const armIdle = () => { if (voiceIdle) clearTimeout(voiceIdle); if (byWake) voiceIdle = setTimeout(() => { if (state.listening && !agent.active) void voiceOff(); }, 15_000); };
-  stt.on('level', (l: number) => push({ micLevel: state.muted ? 0 : l }));
-  stt.on('ready', () => push({ speech: 'ready' }));
-  // Work starts while the person is still speaking: the screen is captured at the first sound, "stop" acts on a partial
-  // result, and a safe first step (opening a named app) starts as soon as the words for it are stable.
-  stt.on('speaking', () => { if (voiceIdle) clearTimeout(voiceIdle); if (store.settings.consent.screen && !agent.active) void live.observe({ image: false, appHwnd: null }).catch(() => {}); });
-  stt.on('partial', (p: SttPartial) => {
-    push({ partial: p.normalized, raw: p.raw, stable: p.stableNormalized });
-    if (isStop(p.normalized) || isStop(p.raw) || isStop(stripWake(p.stableNormalized))) { if (agent.active) void stopAll('You said stop'); return; }
-    const name = earlyOpen(stripWake(p.stableNormalized)); const s = store.settings;
-    if (name && !agent.active && !early.has(p.id) && s.consent.control && s.consent.screen && s.capture === 'display') { early.add(p.id); void live.open(name, helper.epoch, AbortSignal.timeout(8000), true).then((r) => { if (r?.ok) push({ status: `Started early: opened ${name}` }); }).catch(() => {}); }
-  });
-  stt.on('final', async (t: Transcript) => {
-    push({ partial: '', raw: '', stable: '' }); armIdle(); const text = stripWake(t.normalized), raw = t.raw; if (!text) return;
-    if (isStop(text) || isStop(raw)) { void stopAll('You said stop'); return; }
-    if (!isForAgent(text)) return;
-    // The normalizer marks corrections it is not sure of: show the person what was understood before acting on it.
-    if (t.requiresConfirmation && !(await confirm({ id: randomUUID(), title: 'Did I hear that right?', detail: `“${text}”${raw !== t.normalized ? ` (heard: “${raw}”)` : ''}` }))) return;
-    void instruct(text, { raw, via: 'voice' });
-  });
-  stt.on('error', (m: string) => push({ error: m })); stt.on('stopped', () => { if (state.listening) push({ listening: false, micLevel: 0 }); });
   wake.on('state', (w: string) => push({ wake: w }));
-  wake.on('wake', () => { if (state.muted || !store.settings.consent.microphone) return; if (agent.active && state.listening) return; byWake = true; if (!panel.isVisible()) { panel.setPosition(panelHome().x, panelHome().y); panel.showInactive(); } if (!state.listening) void voiceOn().then(armIdle).catch(showError); else armIdle(); });
+  wake.on('wake', () => { if (state.muted || !store.settings.consent.microphone) return; showPanel(); push({ status: 'Wake word heard. Type what you want me to do.' }); });
   wake.on('error', (m: string) => push({ error: `Wake word: ${m}` }));
   const wakeSync = () => { const s = store.settings; if (s.wakeWord && s.consent.microphone && !s.micMuted) wake.start(); else void wake.stop(); };
-  // Speech comes first on an 8 GB machine: when voice starts while a local model sits in memory and free RAM is low,
-  // the local model is unloaded (it reloads on its next request, ~7 s). The wake word is never paused for it.
-  const roomForSpeech = async () => {
-    const m = store.settings.models.find((x) => x.id === store.settings.plannerId); if (m?.kind !== 'ollama' || freemem() > 900 * 1048576) return;
-    const st = await ollama.status(m).catch(() => null); if (!st?.loaded) return;
-    await ollama.unload(m).catch(() => {}); push({ status: `Memory was low (${Math.round(freemem() / 1048576)} MB free), so ${m.label} was unloaded to make room for speech. It loads again on its next request.` });
-  };
-  const voiceOn = async (manual = false) => {
-    await roomForSpeech().catch(() => {});
-    const s = store.settings; if (!s.consent.microphone) { push({ error: 'Turn on the microphone in Settings → Privacy first.' }); openWorkspace('settings:privacy'); return; }
-    if (manual) byWake = false; push({ speech: stt.alive ? 'ready' : 'loading', error: '' });
-    try { await stt.start(s.microphoneId, s.noiseCancel); } catch (e) { push({ speech: 'error' }); throw e; } stt.mute(state.muted); push({ listening: true, speech: 'ready', error: '' });
-  };
-  const voiceOff = async () => { if (voiceIdle) clearTimeout(voiceIdle); if (!state.listening) return; push({ listening: false, micLevel: 0, partial: '', raw: '', stable: '' }); await stt.stop(); releaseCapture(); };
-  const setMute = (on: boolean) => { push({ muted: on }); store.update({ micMuted: on }); stt.mute(on); if (on) wake.pause(); else wakeSync(); send('settings', store.settings); };
+  const setMute = (on: boolean) => { push({ muted: on }); store.update({ micMuted: on }); if (on) wake.pause(); else wakeSync(); send('settings', store.settings); };
   ipcMain.on('capture:lost', (e, what: string) => { if (roles.get(e.sender.id) !== 'capture') return; if (what === 'screen') live.captureLost(); });
 
   helper.on('user_input', () => agent.personInput());
   helper.on('esc_esc', () => { if (agent.active) void stopAll('Stopped with Esc Esc'); });
-  helper.on('hooks_lost', () => { if (agent.active) void stopAll('Windows turned off input monitoring, so SPIDY COMPUTER stopped to stay safe'); });
+  helper.on('hooks_lost', (e?: { reinstalling?: boolean }) => { if (agent.active) void stopAll('Windows turned off input monitoring, so SPIDY COMPUTER stopped to stay safe'); if (e?.reinstalling) push({ status: 'Input monitoring was lost and is being turned back on.' }); });
   helper.on('lost', () => { void stopAll('The desktop helper stopped').catch(() => {}); push({ error: 'The desktop helper stopped and is restarting.' }); setTimeout(() => void helper.start().then(() => push({ error: '' })).catch(showError), 800); });
 
   const engines = new Engines(env('ENGINES') ?? oldOr(join(process.env.LOCALAPPDATA ?? app.getPath('userData'), 'Slipstream', 'engines'), join(process.env.LOCALAPPDATA ?? app.getPath('userData'), NAME, 'engines')), () => void engines.status().then((s) => send('engines', s)));
@@ -224,72 +180,57 @@ async function start() {
   let lastMain = store.settings.plannerId;
   const saved = (s: Settings) => { send('settings', s); refreshReady(); paint({}); if (s.plannerId !== lastMain) { lastMain = s.plannerId; push({ error: '' }); void checkMainModel(); } return s; };
   const cleanLocal = (l: LocalLimits): LocalLimits => ({ contextTokens: Math.min(32768, Math.max(2048, Math.round(Number(l.contextTokens) || LOCAL_DEFAULTS.contextTokens))), maxOutput: Math.min(4096, Math.max(128, Math.round(Number(l.maxOutput) || LOCAL_DEFAULTS.maxOutput))), keepAliveMin: Math.min(60, Math.max(0, Number(l.keepAliveMin ?? LOCAL_DEFAULTS.keepAliveMin))) });
-  const cleanModel = (c: ModelConfig): ModelConfig => ({ id: /^[\w-]{1,40}$/.test(c.id) ? c.id : randomUUID().slice(0, 12), label: String(c.label || c.model).slice(0, 80), kind: c.kind, model: String(c.model).trim(), baseUrl: c.baseUrl?.trim() || undefined, hasKey: !!c.hasKey, coords: c.coords ?? 'auto', capabilities: c.capabilities, ...(c.kind === 'ollama' && c.local ? { local: cleanLocal(c.local) } : {}) });
-  const tempAdapter = async (c: ModelConfig, key: string | null) => { const m = cleanModel(c), old = store.settings.models.find((x) => x.id === m.id); if (!key && m.hasKey && old && (old.kind !== m.kind || old.baseUrl !== m.baseUrl)) throw new Error('Enter the key again: the provider or address changed.'); return createAdapter(m, key || (m.hasKey ? await helper.call<string | null>('vault.get', { name: keyName(m.id) }) : null)); };
+  /** Only Qwen3.5-2B on a local Ollama server passes; anything else is refused with the reason. */
+  const cleanModel = (c: ModelConfig): ModelConfig => { const m: ModelConfig = { id: QWEN_MODEL.id, label: QWEN_LABEL, kind: 'ollama', model: String(c?.model || QWEN_MODEL.model).trim(), baseUrl: c?.baseUrl?.trim() || undefined, hasKey: false, coords: c?.coords === 'pixels' || c?.coords === 'norm1000' ? c.coords : 'auto', capabilities: c?.capabilities, ...(c?.local ? { local: cleanLocal(c.local) } : {}) }; assertQwen(m); return m; };
   const registerShortcut = (accel: string) => { let ok = false; try { ok = globalShortcut.register(accel, togglePanel); } catch { /* not a valid combination */ } return ok; };
   const registerStop = (accel: string) => { let ok = false; try { ok = globalShortcut.register(accel, () => void stopAll('Stopped with the stop shortcut')); } catch { /* not valid */ } return ok; };
   const syncKeepFocus = () => void helper.call('input.keepFocus', { on: store.settings.keepFocus, pids: [process.pid, ...app.getAppMetrics().map((m) => m.pid)] }).catch(() => {});
   // The main SPIDY assistant reaches SPIDY COMPUTER through a local, token-protected named pipe; requests use the same
   // agent, safety gate and confirmations as the person's own instructions.
-  const bridge = new SpidyBridge(store.dir, { instruct: (t) => instruct(t, { via: 'spidy' }), stop: () => stopAll('Stopped by SPIDY'), status: () => ({ run: state.run, status: state.status, answer: state.answer, sessionId: state.sessionId, listening: state.listening, wake: state.wake, model: state.modelLabel }), show: showPanel });
+  const bridge = new SpidyBridge(store.dir, { instruct: (t) => instruct(t, { via: 'spidy' }), stop: () => stopAll('Stopped by SPIDY'), status: () => ({ run: state.run, status: state.status, answer: state.answer, sessionId: state.sessionId, wake: state.wake, model: state.modelLabel }), show: showPanel });
   let drag: { x: number; y: number; wx: number } | null = null;
   const api: { [K in Name]: (...a: Parameters<Api[K]>) => ReturnType<Api[K]> | Promise<ReturnType<Api[K]>> } = {
     boot: async () => ({ settings: store.settings, panel: state, engines: await engines.status(), version: app.getVersion(), tab }),
     updateSettings: (patch) => {
-      const allowed = new Set(['shortcut', 'stopShortcut', 'listenOnOpen', 'cursorSpeed', 'pace', 'modelSpeed', 'keepFocus', 'autoResume', 'resumeAfterMs', 'overlay', 'panelPosition', 'theme', 'microphoneId', 'noiseCancel', 'wakeWord', 'capture', 'captureApp', 'sendScreenshots', 'customInstructions', 'memory', 'plannerId', 'deciderId', 'fallbackId', 'projectsDir', 'spidy']);
+      const allowed = new Set(['shortcut', 'stopShortcut', 'cursorSpeed', 'pace', 'keepFocus', 'autoResume', 'resumeAfterMs', 'overlay', 'panelPosition', 'theme', 'wakeWord', 'capture', 'captureApp', 'displayId', 'sendScreenshots', 'keepHistory', 'customInstructions', 'memory', 'projectsDir', 'spidy']);
       const p = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.has(k))) as Partial<Settings>;
       if (p.shortcut && p.shortcut !== store.settings.shortcut) { const old = store.settings.shortcut; if (!registerShortcut(p.shortcut)) throw new Error('Another app already uses that shortcut, or it is not valid.'); globalShortcut.unregister(old); }
       if (p.stopShortcut && p.stopShortcut !== store.settings.stopShortcut) { const old = store.settings.stopShortcut; if (!registerStop(p.stopShortcut)) throw new Error('Another app already uses that shortcut, or it is not valid.'); globalShortcut.unregister(old); }
       if (p.cursorSpeed !== undefined) p.cursorSpeed = Math.min(4, Math.max(0.25, Number(p.cursorSpeed) || 1)); if (p.resumeAfterMs !== undefined) p.resumeAfterMs = Math.min(10_000, Math.max(500, Number(p.resumeAfterMs) || 1500));
-      if (p.memory) p.memory = { enabled: p.memory.enabled === true }; if (p.spidy) p.spidy = { ...store.settings.spidy, ...p.spidy };
+      if (p.memory) p.memory = { enabled: p.memory.enabled === true }; if (p.spidy) p.spidy = { ...store.settings.spidy, bridge: p.spidy.bridge === true }; // the wake-word folder is fixed: a setting must never choose which program runs
+      if (p.displayId !== undefined) p.displayId = Number.isInteger(p.displayId) && screen.getAllDisplays().some((d) => d.id === p.displayId) ? p.displayId : null; if (p.keepHistory !== undefined) p.keepHistory = p.keepHistory === true;
       const s = store.update(p); if (p.theme) nativeTheme.themeSource = p.theme; if (p.panelPosition && panel.isVisible()) panel.setPosition(panelHome().x, panelHome().y);
-      if (p.noiseCancel !== undefined) stt.noise(p.noiseCancel); if (p.wakeWord !== undefined) wakeSync(); if (p.keepFocus !== undefined) syncKeepFocus(); if (p.spidy?.bridge !== undefined) void (p.spidy.bridge ? bridge.start() : bridge.stop()); return saved(s);
+      if (p.wakeWord !== undefined) wakeSync(); if (p.keepFocus !== undefined) syncKeepFocus(); if (p.spidy?.bridge !== undefined) void (p.spidy.bridge ? bridge.start() : bridge.stop()); return saved(s);
     },
-    setConsent: async (kind, on) => { const s = store.update({ consent: { ...store.settings.consent, [kind]: on === true } }); if (!on) { if (kind === 'microphone') { await voiceOff(); await wake.stop(); } else await stopAll('Permission was turned off'); if (kind === 'screen') await live.endCapture(); } else if (kind === 'microphone') wakeSync(); return saved(s); },
-    saveModel: async (config, key, makeMain) => {
-      const m = cleanModel(config), old = store.settings.models.find((x) => x.id === m.id); if (!m.model) throw new Error('Enter a model name.');
-      // A stored key belongs to the address it was entered for. It is never sent to a different one.
-      if (old && !key && old.hasKey && (old.kind !== m.kind || old.baseUrl !== m.baseUrl)) { await helper.call('vault.delete', { name: keyName(m.id) }); m.hasKey = false; }
-      if (key) { await helper.call('vault.set', { name: keyName(m.id), secret: key }); m.hasKey = true; } const models = old ? store.settings.models.map((x) => (x.id === m.id ? m : x)) : [...store.settings.models, m]; return saved(store.update({ models, plannerId: makeMain === true ? m.id : store.settings.plannerId || m.id }));
-    },
-    removeModel: async (id) => { await helper.call('vault.delete', { name: keyName(id) }).catch(() => {}); const s = store.settings, models = s.models.filter((m) => m.id !== id), drop = (x: string) => (x === id ? '' : x); return saved(store.update({ models, plannerId: drop(s.plannerId), deciderId: drop(s.deciderId), fallbackId: drop(s.fallbackId) })); },
-    removeModelKey: async (id) => { await helper.call('vault.delete', { name: keyName(id) }).catch(() => {}); return saved(store.update({ models: store.settings.models.map((m) => (m.id === id ? { ...m, hasKey: false } : m)) })); },
-    testModel: async (c, key) => { try { return await testModel(await tempAdapter(c, key)); } catch (e) { return { ok: false, message: (e as Error).message }; } },
-    listModels: async (c, key) => (await tempAdapter(c, key)).listModels(),
+    setConsent: async (kind, on) => { const s = store.update({ consent: { ...store.settings.consent, [kind]: on === true } }); if (!on) { if (kind === 'microphone') await wake.stop(); else await stopAll('Permission was turned off'); if (kind === 'screen') await live.endCapture(); } else if (kind === 'microphone') wakeSync(); return saved(s); },
+    saveModel: async (config) => { const m = cleanModel(config); return saved(store.update({ models: [m], plannerId: m.id })); },
+    testModel: async (c) => { try { return await testModel(createAdapter(cleanModel(c))); } catch (e) { return { ok: false, message: (e as Error).message }; } },
+    displays: () => live.displays(),
     // Ollama: connection, download, loaded/unloaded and GPU state; unload now; download through Ollama (progress to Settings).
-    ollamaStatus: async (c): Promise<OllamaStatus> => { const m = cleanModel(c); if (m.kind !== 'ollama') throw new Error('Only for Ollama models.'); return ollama.status(m); },
-    ollamaUnload: async (c) => { const m = cleanModel(c); if (m.kind !== 'ollama') throw new Error('Only for Ollama models.'); await ollama.unload(m); return ollama.status(m); },
-    ollamaPull: async (c) => { const m = cleanModel(c); if (m.kind !== 'ollama' || !m.model) throw new Error('Choose an Ollama model name first.'); await ollama.pull(m, (p) => send('ollamaPull', { model: m.model, status: String(p.status ?? ''), completed: p.completed, total: p.total }, workspace)); return ollama.status(m); },
-    discoverModels: async (c, key): Promise<ModelInfo[]> => { const a = await tempAdapter(c, key); return a.describeModels ? a.describeModels() : (await a.listModels()).map((id) => ({ id, methods: [], chat: true, live: false })); },
-    // Gemini Live evaluation: real sessions with random test frames and synthetic speech (never the screen or the microphone).
-    // Investigation only: planning and speech recognition do not use the Live API. Models: those asked for, else the Live models this key lists.
-    probeLive: async (c, key, models) => {
-      if (c.kind !== 'gemini') throw new Error('The Live API is a Gemini feature.'); const a = await tempAdapter(c, key), k = key || (c.hasKey ? await helper.call<string | null>('vault.get', { name: keyName(c.id) }) : null); if (!k) throw new Error('Enter the Gemini key first.');
-      const names = (Array.isArray(models) && models.length ? models.map((m) => String(m).trim()).filter(Boolean) : (await a.describeModels!()).filter((m) => m.live).map((m) => m.id)).slice(0, 5); if (!names.length) throw new Error('This key lists no models that offer the Live API.');
-      const frame = async (t: Parameters<typeof drawFrame>[0]) => { const f = drawFrame(t); return nativeImage.createFromBitmap(f.bgra, { width: f.width, height: f.height }).toJPEG(85).toString('base64'); };
-      const out = []; for (const model of names) out.push(await evaluateLive(model, { base: c.baseUrl, key: k, frame, speak })); return out;
-    },
-    instruct: (t, att) => instruct(t, { via: 'text' }, checkAttachments(att)), stop: () => stopAll('Stopped'), resumeTask: () => agent.resume(), setMute: (on) => setMute(on === true), endSession: async () => { await stopAll('Session closed'); await voiceOff(); paint({ drawings: [] }); agent.newSession(); push({ answer: '', error: '', sessionId: null, run: 'idle', status: '' }); hidePanel(); },
-    minimizePanel: () => { void voiceOff(); panel.hide(); push({ status: '' }); },
+    ollamaStatus: async (c): Promise<OllamaStatus> => ollama.status(cleanModel(c)),
+    ollamaUnload: async (c) => { const m = cleanModel(c); await ollama.unload(m); return ollama.status(m); },
+    ollamaPull: async (c) => { const m = cleanModel(c); await ollama.pull(m, (p) => send('ollamaPull', { model: m.model, status: String(p.status ?? ''), completed: p.completed, total: p.total }, workspace)); return ollama.status(m); },
+    instruct: (t, att) => instruct(t, { via: 'text' }, checkAttachments(att)), stop: () => stopAll('Stopped'), resumeTask: () => agent.resume(), setMute: (on) => setMute(on === true), endSession: async () => { await stopAll('Session closed'); paint({ drawings: [] }); agent.newSession(); push({ answer: '', error: '', sessionId: null, run: 'idle', status: '' }); hidePanel(); },
+    minimizePanel: () => { panel.hide(); push({ status: '' }); },
     clearOverlay: (what) => paint({ drawings: drawings.filter((d) => (what === 'all' ? false : what === 'drawings' ? !['box', 'circle', 'line'].includes(d.kind) : what === 'pointers' ? d.kind !== 'arrow' : !['label', 'step'].includes(d.kind))), ...(what === 'pointers' || what === 'all' ? { cursor: { x: 0, y: 0, ms: 0, visible: false } } : {}) }),
     memoryList: () => memory.list(), memoryAdd: (t) => { const l = memory.add(t, 'person'); sendMemory(); return l; }, memoryEdit: (id, t) => { const l = memory.edit(id, t); sendMemory(); return l; }, memoryDelete: (id) => { const l = memory.remove(id); sendMemory(); return l; }, memoryReset: () => { const l = memory.reset(); sendMemory(); return l; },
-    voiceStatus: async () => ({ stt: { alive: stt.alive, listening: stt.listening, ...stt.info }, wake: { state: wake.state, phrases: wake.phrases, wakes: wake.wakes, lastScore: wake.lastScore }, devices: store.settings.consent.microphone ? await stt.devices().catch(() => []) : [] }),
+    voiceStatus: async () => ({ wake: { state: wake.state, phrases: wake.phrases, wakes: wake.wakes, lastScore: wake.lastScore, engineFound: wake.engineFound, root: wake.root } }),
     bridgeInfo: () => bridge.info(), newSession: () => { agent.newSession(); push({ answer: '', error: '', sessionId: null, run: 'idle', status: '' }); }, answerConfirmation: (id, ok) => pending.get(id)?.(ok === true),
     // While the person is writing to SPIDY COMPUTER it waits, exactly as when they use another app.
     // While the person is writing to SPIDY it waits, exactly as when they use another app, unless Keep Focus is on:
     // then mouse work goes on and only keyboard steps wait for the person to finish (see beforeKeyboard).
     draft: (typing) => { drafting = typing === true; if (draftTimer) clearInterval(draftTimer); draftTimer = null; if (typing && agent.active && !store.settings.keepFocus) { const hold = () => agent.personInput(); hold(); draftTimer = setInterval(hold, 400); } },
-    toggleVoice: (on) => (on ? voiceOn(true).catch(showError) : voiceOff()), hidePanel, panelHit: (over) => panel.setIgnoreMouseEvents(!over, { forward: true }),
+    hidePanel, panelHit: (over) => panel.setIgnoreMouseEvents(!over, { forward: true }),
     dragPanel: (phase) => { const c = screen.getCursorScreenPoint(); if (phase === 'start') drag = { x: c.x, y: c.y, wx: panel.getPosition()[0] }; else if (drag && phase === 'move') panel.setPosition(drag.wx + c.x - drag.x, panel.getPosition()[1]); else if (drag) { drag = null; const a = screen.getDisplayNearestPoint(c).workArea, r = (c.x - a.x) / a.width; saved(store.update({ panelPosition: r < 0.33 ? 'left' : r > 0.67 ? 'right' : 'center' })); const h = panelHome(screen.getDisplayNearestPoint(c)); panel.setPosition(h.x, h.y); } },
     openWorkspace: (t) => openWorkspace(String(t)), openPanel: showPanel, dismissAnswer: () => push({ answer: '', error: '' }),
     sessions: () => store.sessions(), deleteSession: (id) => { if (agent.session?.id === id) { if (agent.active) throw new Error('Stop this session first.'); agent.newSession(); } store.deleteSession(id); return store.sessions(); }, continueSession: (id) => { const s = store.session(id); if (s) { if (agent.active) throw new Error('Stop the current task first.'); agent.resumeSession(s); push({ sessionId: s.id, answer: '', error: '' }); showPanel(); } },
-    openApps: async () => { const own = new Set(app.getAppMetrics().map((m) => m.pid)); return (await live.windows()).filter((w) => !own.has(w.pid)); }, microphones: async () => (store.settings.consent.microphone ? (await stt.devices()).map((d) => ({ id: d.name, label: d.name })) : []),
+    openApps: async () => { const own = new Set(app.getAppMetrics().map((m) => m.pid)); return (await live.windows()).filter((w) => !own.has(w.pid)); },
     installEngine: async (w) => { await engines.install(w === 'craft' ? 'craft' : 'rea'); return engines.status(); }, engineStatus: () => engines.status(),
     pickTarget: async (folder) => { const o: Electron.OpenDialogOptions = { properties: [folder ? 'openDirectory' : 'openFile'] }, r = workspace ? await dialog.showOpenDialog(workspace, o) : await dialog.showOpenDialog(o); return r.filePaths[0] ?? null; },
     investigations: () => rea.list(), startInvestigation: async (t, q) => rea.start(t, q, await requirePlanner().catch(() => null)).investigation, stopInvestigation: (id) => rea.stop(id),
     exportInvestigation: async (id) => { const i = rea.get(id); if (!i) return null; const r = await dialog.showOpenDialog({ title: 'Export the report and evidence to…', properties: ['openDirectory', 'createDirectory'] }); if (!r.filePaths[0]) return null; const out = join(r.filePaths[0], i.id); cpSync(i.folder, out, { recursive: true, errorOnExist: false }); return out; },
     rebuilds: () => craft.list(),
-    startRebuild: async (o) => { const from = o.investigationId ? rea.get(o.investigationId) ?? undefined : undefined; if (!(await confirm({ id: randomUUID(), title: 'Start this rebuild?', detail: `Craft Anything will run your coding agent on ${o.target === '-' ? 'a new project' : o.target}. It writes and builds code in ${store.settings.projectsDir} and uses your coding agent's plan or credits.` }))) return null; return craft.start({ target: o.target, request: o.request, rounds: Math.min(10, Math.max(0, o.rounds | 0)), from }); },
+    startRebuild: async (o) => { const from = o.investigationId ? rea.get(o.investigationId) ?? undefined : undefined; if (!(await confirm({ id: randomUUID(), title: 'Start this rebuild?', detail: `Craft Anything will build ${o.target === '-' ? 'a new project' : `from ${o.target}`} with ${QWEN_LABEL} on this computer. It writes and builds code in ${store.settings.projectsDir}.` }))) return null; return craft.start({ target: o.target, request: o.request, rounds: Math.min(10, Math.max(0, o.rounds | 0)), from }); },
     controlRebuild: async (id, action) => {
       const r = craft.get(id); switch (action) {
         case 'pause': await craft.pause(id); return null; case 'stop': await craft.pause(id, true); return null; case 'resume': await craft.resume(id); return null; case 'recheck': await craft.recheck(id); return null;
@@ -302,7 +243,7 @@ async function start() {
     refineRebuild: async (id, text) => { await craft.refine(id, String(text)); }, answerRebuild: async (id, q, a) => { await craft.answer(id, q, a); },
     removeDrawing: (id) => paint({ drawings: drawings.filter((d) => d.id !== id) }), overlayHit: () => {},
   };
-  const PANEL_API = new Set<Name>(['boot', 'instruct', 'stop', 'newSession', 'answerConfirmation', 'draft', 'toggleVoice', 'hidePanel', 'panelHit', 'dragPanel', 'openWorkspace', 'dismissAnswer', 'resumeTask', 'setMute', 'endSession', 'minimizePanel', 'clearOverlay']), OVERLAY_API = new Set<Name>(['removeDrawing', 'overlayHit']);
+  const PANEL_API = new Set<Name>(['boot', 'instruct', 'stop', 'newSession', 'answerConfirmation', 'draft', 'hidePanel', 'panelHit', 'dragPanel', 'openWorkspace', 'dismissAnswer', 'resumeTask', 'setMute', 'endSession', 'minimizePanel', 'clearOverlay']), OVERLAY_API = new Set<Name>(['removeDrawing', 'overlayHit']);
   ipcMain.handle('api', async (e, name: Name, args: unknown[]) => {
     const role = roles.get(e.sender.id); if (!Object.hasOwn(api, name) || !role || role === 'capture' || (role === 'panel' && !PANEL_API.has(name)) || (role === 'overlay' && !OVERLAY_API.has(name))) return { ok: false, error: 'Not allowed' };
     if (name === 'overlayHit') { BrowserWindow.fromWebContents(e.sender)?.setIgnoreMouseEvents(args[0] !== true, { forward: true }); return { ok: true }; }
@@ -320,9 +261,8 @@ async function start() {
   if (app.isPackaged) app.setUserTasks([{ program: process.execPath, arguments: '--settings', iconPath: process.execPath, iconIndex: 0, title: 'Settings', description: `${NAME} settings` }]);
   // A test copy never takes the SPIDY link unless a test asks: it would receive the owner's real SPIDY voice commands.
   syncKeepFocus(); wakeSync(); if (store.settings.spidy.bridge && (!TEST || env('TEST_BRIDGE') === '1')) void bridge.start().catch((e) => push({ error: `SPIDY link: ${(e as Error).message}` }));
-  if (store.settings.consent.microphone) void stt.load().then(() => push({ speech: 'ready' })).catch((e) => push({ speech: 'error', error: `Speech engine: ${(e as Error).message}` }));
   const route = (argv: string[]) => (argv.includes('--settings') ? openWorkspace('settings') : showPanel()); app.on('second-instance', (_e, argv) => route(argv));
   if (!store.settings.consent.screen || !store.settings.models.length) openWorkspace('settings:privacy'); else route(process.argv);
-  app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(`${NAME} closed`); craft.close(); void stt.close(); void wake.stop(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
-  if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, stt, wake, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, rea, craft, engines, api, setMute };
+  app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(`${NAME} closed`); craft.close(); void wake.stop(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
+  if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, wake, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, rea, craft, engines, api, setMute };
 }

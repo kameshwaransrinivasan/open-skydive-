@@ -1,7 +1,7 @@
 {
   "name": "spidy-computer",
   "productName": "SPIDY COMPUTER",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "SPIDY COMPUTER: talk or type, and it works on your Windows desktop",
   "author": "SPIDY",
@@ -30,8 +30,7 @@
     "test": "vitest run tests/unit",
     "test:desktop": "vitest run tests/integration --no-file-parallelism",
     "dist": "node scripts/build-native.mjs --release && node scripts/build.mjs --release && electron-builder --win nsis",
-    "test:sidecars": "node scripts/test-sidecars.mjs",
-    "test:live": "vitest run tests/integration/gemini-live.test.ts"
+    "test:stop": "vitest run tests/integration/stop-latency.test.ts --no-file-parallelism"
   },
   "build": {
     "appId": "app.spidy.computer",

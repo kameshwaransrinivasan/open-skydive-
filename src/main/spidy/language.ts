@@ -1,6 +1,6 @@
 /**
  * Tamil, Tanglish (romanised Tamil) and English phrases for the fast local decisions: stop, show-me, open, and the
- * sensitive-action review. Parakeet writes Tamil words in Tamil script and English words in Latin script, often in the
+ * sensitive-action review. Typed text often has Tamil words in Tamil script and English words in Latin script, often in the
  * same sentence ("mail check பண்ணி"), so every rule accepts both scripts. JavaScript's \b only knows ASCII letters, so
  * Tamil-script stems are matched with explicit (?<![\u0B80-\u0BFF]) boundaries instead.
  */
@@ -38,6 +38,6 @@ export const riskMulti = (text: string): string | null => RISK_MULTI.find(([r]) 
 
 // ---------------------------------------------------------------- wake phrase at the start of an instruction
 // "Hey Spidy, open Chrome" said in one breath: the wake word engine has already fired, so the phrase is dropped from the
-// instruction. Parakeet spells "Spidy" many ways in both scripts; only those spellings are removed, never other words.
+// instruction. "Spidy" is written many ways in both scripts; only those spellings are removed, never other words.
 const WAKE_PREFIX = /^\s*(?:(?:hey|hi|hai|ஹே|ஹேய்|ஹாய்)[,\s]*)?(?:spidy|spidey|spidi|spydy|spadey|spady|spadi|ஸ்பைடி|ஸ்பைடீ|ஸ்பிடி|ஸ்வரிடி|ஸ்விடி|ஸ்பாடி)(?![\p{L}\p{N}])[,.!\s]*/iu;
 export const stripWake = (t: string) => t.replace(WAKE_PREFIX, '').trim();

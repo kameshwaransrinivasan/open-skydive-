@@ -10,22 +10,28 @@ const page = (v: string) => vi.waitFor(() => { const p = app.windows().find((w) 
 const inApp = <T,>(f: (t: any) => T | Promise<T>) => app.evaluate(async (_e, src) => (0, eval)(`(${src})`)((globalThis as any).slipstreamTest), f.toString()) as Promise<T>;
 const launch = async () => { app = await _electron.launch({ args: ['.'], env: { ...process.env, SLIPSTREAM_TEST: '1', SLIPSTREAM_TEST_BRIDGE: '1', SLIPSTREAM_DATA: profile } as Record<string, string> }); panel = await page('panel'); await vi.waitFor(async () => { if (!(await inApp((t) => !!t))) throw new Error('not up'); }, { timeout: 15_000 }); await inApp((t) => t.openWorkspace('settings')); ws = await page('workspace'); await ws.waitForSelector('h1'); for (const p of [ws, panel]) p.on('pageerror', (e) => errors.push(e.message)); };
 const files = (d: string): string => readdirSync(d, { withFileTypes: true, recursive: true }).filter((f) => f.isFile() && /\.(json|log|txt)$/.test(f.name)).map((f) => readFileSync(join(f.parentPath, f.name), 'utf8')).join('\n');
-const KEY = 'AIzaTestNotARealKey55512xyz';
 beforeAll(launch, 60_000); afterAll(() => app?.close(), 20_000);
 
 test('starts with nothing allowed, and refuses to work until it is', async () => { expect(await inApp((t) => t.store.settings.consent)).toEqual({ screen: false, microphone: false, control: false }); await panel.evaluate(() => (window as any).slip.call('instruct', 'open notepad')); await vi.waitFor(async () => expect(await inApp((t) => t.state.error)).toMatch(/permission/)); expect(await inApp((t) => t.agent.session)).toBeNull(); await expect(inApp((t) => t.live.observe({ image: true, appHwnd: null }))).rejects.toThrow(/denied/i); });
-test('adds a model; the key goes to Credential Manager and nowhere else', async () => {
-  await ws.getByRole('tab', { name: 'Models' }).click(); await ws.getByRole('combobox', { name: /^Provider/ }).selectOption('gemini'); await ws.getByLabel(/^API key/).fill(KEY); await ws.getByRole('combobox', { name: /^Model/ }).fill('some-model'); await ws.getByRole('textbox', { name: 'Name' }).fill('My model'); await ws.getByRole('button', { name: 'Save' }).click(); await ws.getByText('My model').first().waitFor();
-  expect(await inApp((t) => t.helper.call('vault.get', { name: `model-${t.store.settings.models[0].id}` }))).toBe(KEY); expect(files(profile)).not.toContain(KEY); expect(await ws.content()).not.toContain(KEY); expect(JSON.stringify(await ws.evaluate(() => (window as any).slip.call('boot')))).not.toContain(KEY);
+test('the one model is Qwen3.5-2B in Ollama on this computer; there is no key, provider or second model to choose', async () => {
+  expect(await inApp((t) => [t.store.settings.models, t.store.settings.plannerId])).toEqual([[{ id: 'qwen35-2b', label: 'Qwen3.5-2B', kind: 'ollama', model: 'qwen3.5:2b-q4_K_M', hasKey: false, coords: 'auto' }], 'qwen35-2b']);
+  await ws.getByRole('tab', { name: 'Model' }).click(); await ws.getByText('Qwen3.5-2B', { exact: false }).first().waitFor();
+  expect(await ws.getByLabel(/^API key/).count()).toBe(0); expect(await ws.getByRole('combobox', { name: /^Provider/ }).count()).toBe(0);
+  for (const o of await ws.getByRole('combobox', { name: /^Ollama tag/ }).locator('option').allTextContents()) expect(o).toMatch(/^qwen3\.5:2b(-[\w.]+)?$/);
 });
-test('changing the address drops the stored key instead of sending it somewhere new', async () => { const m = await inApp((t) => t.store.settings.models[0]); await expect(ws.evaluate((c) => (window as any).slip.call('listModels', { ...c, baseUrl: 'https://elsewhere.example' }, null), m)).rejects.toThrow(/again/); await ws.evaluate((c) => (window as any).slip.call('saveModel', { ...c, baseUrl: 'https://elsewhere.example/v1' }, null), m); expect(await inApp((t) => t.store.settings.models[0].hasKey)).toBe(false); expect(await inApp((t) => t.helper.call('vault.has', { name: `model-${t.store.settings.models[0].id}` }))).toBe(false); });
-test('a connection test tells the truth about a server that is not there', async () => { const r = await ws.evaluate(() => (window as any).slip.call('testModel', { id: 'z', label: 'z', kind: 'lmstudio', model: 'm', baseUrl: 'http://127.0.0.1:9/v1', hasKey: false, coords: 'auto' }, null)); expect(r).toMatchObject({ ok: false }); expect(r.message).toMatch(/listening|reach/i); });
-test('each window can only call what it needs', async () => { await expect(panel.evaluate(() => (window as any).slip.call('setConsent', 'screen', true))).rejects.toThrow(/Not allowed/); await expect(panel.evaluate(() => (window as any).slip.call('saveModel', {}, 'x'))).rejects.toThrow(/Not allowed/); await expect(ws.evaluate(() => (window as any).slip.call('constructor'))).rejects.toThrow(/Not allowed/); expect(await ws.evaluate(() => [typeof (window as any).require, typeof (window as any).process, typeof (window as any).cap])).toEqual(['undefined', 'undefined', 'undefined']); });
+test('another model, another provider or an address off this computer is refused, and nothing is saved', async () => {
+  const m = await inApp((t) => t.store.settings.models[0]);
+  for (const bad of [{ baseUrl: 'https://elsewhere.example' }, { baseUrl: 'http://192.168.1.9:11434' }, { model: 'qwen3-vl:2b-instruct' }, { model: 'gemini-2.5-flash' }])
+    await expect(ws.evaluate((c) => (window as any).slip.call('saveModel', c), { ...m, ...bad })).rejects.toThrow(/this computer|not Qwen3\.5-2B/);
+  await expect(ws.evaluate((c) => (window as any).slip.call('saveModel', c), { ...m, kind: 'gemini' })).resolves.toBeTruthy(); // the kind is not taken from the page: it is always Ollama
+  expect(await inApp((t) => t.store.settings.models)).toEqual([m]);
+});
+test('a connection test tells the truth about a server that is not there', async () => { const r = await ws.evaluate(() => (window as any).slip.call('testModel', { id: 'z', label: 'z', kind: 'ollama', model: 'qwen3.5:2b-q4_K_M', baseUrl: 'http://127.0.0.1:9', hasKey: false, coords: 'auto' })); expect(r).toMatchObject({ ok: false }); expect(r.message).toMatch(/listening|reach/i); });
+test('each window can only call what it needs', async () => { await expect(panel.evaluate(() => (window as any).slip.call('setConsent', 'screen', true))).rejects.toThrow(/Not allowed/); await expect(panel.evaluate(() => (window as any).slip.call('saveModel', {}))).rejects.toThrow(/Not allowed/); await expect(ws.evaluate(() => (window as any).slip.call('constructor'))).rejects.toThrow(/Not allowed/); expect(await ws.evaluate(() => [typeof (window as any).require, typeof (window as any).process, typeof (window as any).cap])).toEqual(['undefined', 'undefined', 'undefined']); });
 test('settings apply at once and survive a restart', async () => {
   await ws.getByRole('tab', { name: 'Control' }).click(); await ws.getByRole('combobox', { name: /^Pace/ }).selectOption('fast'); await ws.getByLabel('Custom instructions').fill('Use Edge'); await ws.getByRole('combobox', { name: /^Pace/ }).focus(); await ws.locator('.keys').click(); await ws.keyboard.press('Control+Alt+F9'); await ws.getByText('Ctrl+Alt+F9').waitFor();
   expect(await app.evaluate(({ globalShortcut }) => [globalShortcut.isRegistered('Control+Alt+F9'), globalShortcut.isRegistered('Control+Shift+Space')])).toEqual([true, false]); await app.close(); await launch(); expect(await inApp((t) => { const s = t.store.settings; return [s.pace, s.customInstructions, s.shortcut]; })).toEqual(['fast', 'Use Edge', 'Control+Alt+F9']);
 }, 60_000);
-test('removing a model removes its key', async () => { await ws.evaluate((k) => (window as any).slip.call('saveModel', { id: 'gone', label: 'Gone', kind: 'gemini', model: 'g', hasKey: false, coords: 'auto' }, k), KEY); expect(await inApp((t) => t.helper.call('vault.has', { name: 'model-gone' }))).toBe(true); const ids = await inApp((t) => t.store.settings.models.map((m: any) => m.id)); for (const id of ids) await ws.evaluate((i) => (window as any).slip.call('removeModel', i), id); expect(await inApp((t) => t.helper.call('vault.has', { name: 'model-gone' }))).toBe(false); expect(await inApp((t) => t.store.settings.models)).toEqual([]); });
 test('overlay on the real desktop windows: each kind drawn, custom colours, and drawings, pointers and notes cleared separately', async () => {
   const [x, y] = await app.evaluate(({ screen }) => { const b = screen.dipToScreenRect(null, screen.getPrimaryDisplay().bounds); return [b.x + 200, b.y + 200]; });
   await inApp((t) => t.paint({ drawings: [] })); const ov = await page('overlay');
@@ -40,11 +46,10 @@ test('overlay on the real desktop windows: each kind drawn, custom colours, and 
   await panel.evaluate(() => (window as any).slip.call('clearOverlay', 'pointers')); await vi.waitFor(async () => expect(await count()).toEqual({ box: 0, circle: 0, arrow: 0, label: 1, step: 1 }));
   await panel.evaluate(() => (window as any).slip.call('clearOverlay', 'notes')); await vi.waitFor(async () => expect(await count()).toEqual({ box: 0, circle: 0, arrow: 0, label: 0, step: 0 }));
 });
-test('SPIDY identity, three providers only, memory and microphone mute through the real app', async () => {
+test('SPIDY identity, Qwen3.5-2B only, memory and wake-word mute through the real app', async () => {
   expect(await app.evaluate(({ app }) => [app.getName(), app.getPath('userData').length > 0])).toEqual(['SPIDY COMPUTER', true]);
-  expect(await ws.title()).toBe('SPIDY COMPUTER'); await ws.getByRole('tab', { name: 'Models' }).click();
-  await ws.getByRole('button', { name: /^Add (Gemini|Ollama|LM Studio)/ }).first().waitFor().catch(() => {});
-  expect(await ws.content()).not.toMatch(/OpenAI|Anthropic|OpenRouter|DeepSeek/);
+  expect(await ws.title()).toBe('SPIDY COMPUTER'); await ws.getByRole('tab', { name: 'Model' }).click();
+  expect(await ws.content()).not.toMatch(/OpenAI|Anthropic|OpenRouter|DeepSeek|Gemini|LM Studio|Qwen3-VL|Parakeet|API key/);
   await ws.getByRole('tab', { name: 'Memory' }).click(); await ws.getByRole('textbox', { name: 'Remember' }).fill('I use Edge, not Chrome'); await ws.getByRole('button', { name: 'Remember', exact: true }).click();
   await vi.waitFor(async () => expect(await ws.getByText('I use Edge, not Chrome').count()).toBe(1)); await ws.getByRole('textbox', { name: 'Remember' }).fill('my password is hunter2'); await ws.getByRole('button', { name: 'Remember', exact: true }).click();
   await vi.waitFor(async () => expect(await ws.getByRole('alert').textContent()).toMatch(/password/)); expect(files(profile)).not.toContain('hunter2');
@@ -69,7 +74,7 @@ test('scope: Work, Sessions and Settings only; REA and Craft Anything have no pa
   await inApp((t) => t.openWorkspace('reverse')); await vi.waitFor(async () => expect(await ws.locator('h1').textContent()).toBe('Work'));
   await inApp((t) => t.openWorkspace('rebuild')); await vi.waitFor(async () => expect(await ws.locator('h1').textContent()).toBe('Work'));
   await inApp((t) => t.openWorkspace('settings:engines')); await vi.waitFor(async () => expect(await ws.getByRole('tab', { name: 'Integrations' }).getAttribute('aria-selected')).toBe('true'));
-  expect(await ws.getByRole('tab').allTextContents()).toEqual(['Models', 'Privacy', 'Voice', 'Control', 'Memory', 'Look', 'Integrations']);
+  expect(await ws.getByRole('tab').allTextContents()).toEqual(['Model', 'Privacy', 'Voice', 'Control', 'Memory', 'Look', 'Integrations']);
   expect(await ws.getByText('REA', { exact: false }).count()).toBeGreaterThan(0); expect(await ws.getByText('Craft Anything', { exact: false }).count()).toBeGreaterThan(0);
   await inApp((t) => t.openWorkspace('work'));
 });
@@ -77,13 +82,12 @@ const panelVisible = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.get
 test('CTRL-06 / CTRL-07: the panel × minimizes it; opening it again brings the same panel back', async () => {
   await inApp((t) => t.showPanel()); await vi.waitFor(async () => expect(await panelVisible()).toBe(true));
   await panel.getByRole('button', { name: 'Minimize SPIDY COMPUTER' }).dispatchEvent('click'); // the panel lets the mouse through outside its pill, so a synthetic pointer cannot aim at it await vi.waitFor(async () => expect(await panelVisible()).toBe(false));
-  expect(await inApp((t) => t.state.listening)).toBe(false);
   await inApp((t) => t.showPanel()); await vi.waitFor(async () => expect(await panelVisible()).toBe(true));
 });
-test('CTRL-09: ending the session stops, clears the screen, turns listening off, starts a fresh session and hides the panel', async () => {
+test('CTRL-09: ending the session stops, clears the screen, starts a fresh session and hides the panel', async () => {
   const ov = await page('overlay'); await inApp((t) => t.paint({ drawings: [{ id: 'e', kind: 'label', at: [300, 300], label: 'bye' }] })); await vi.waitFor(async () => expect(await ov.locator('.mark.tag').count()).toBe(1));
   await inApp((t) => t.showPanel()); await panel.evaluate(() => (window as any).slip.call('endSession'));
-  await vi.waitFor(async () => expect(await ov.locator('.mark').count()).toBe(0)); expect(await inApp((t) => [t.state.run, t.state.sessionId, t.state.listening, t.agent.active, t.agent.session])).toEqual(['idle', null, false, false, null]);
+  await vi.waitFor(async () => expect(await ov.locator('.mark').count()).toBe(0)); expect(await inApp((t) => [t.state.run, t.state.sessionId, t.agent.active, t.agent.session])).toEqual(['idle', null, false, null]);
   await vi.waitFor(async () => expect(await panelVisible()).toBe(false));
 });
 test('VIS-10: one drawing is removed with its own ×, the others stay', async () => {

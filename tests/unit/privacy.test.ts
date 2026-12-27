@@ -1,31 +1,46 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import { createAdapter } from '../../src/main/providers';
+import { QWEN_MODEL } from '../../src/main/store';
+import type { ModelConfig } from '../../src/shared/types';
 
-// PRI-03 / PRI-01 / PRI-02: SPIDY COMPUTER's own code can reach only the model the person chose (Gemini at Google, or a
-// local server), and the pinned engine downloads. No analytics, telemetry or upload host exists anywhere in the source.
+// PRI-01 / PRI-02 / PRI-03: SPIDY COMPUTER's own code reaches only Qwen3.5-2B on this computer and the pinned engine
+// downloads. There is no cloud model host, no analytics, telemetry or upload host anywhere in the source.
 const files = (d: string): string[] => readdirSync(d, { withFileTypes: true, recursive: true }).filter((f) => f.isFile() && /\.(ts|tsx|cs|py|mjs|js)$/.test(f.name)).map((f) => join(f.parentPath, f.name));
 const src = [...files('src'), ...files('native'), ...files('sidecars')];
-const ALLOWED = new Set(['127.0.0.1', 'localhost', 'generativelanguage.googleapis.com', 'nodejs.org', 'github.com', 'example.com' /* a sample address in the model's instructions */]);
+const ALLOWED = new Set(['127.0.0.1', 'localhost', 'nodejs.org', 'github.com', 'example.com' /* a sample address in the model's instructions */]);
+const CLOUD = /generativelanguage\.googleapis|aiplatform\.googleapis|api\.openai\.com|api\.anthropic\.com|openrouter\.ai|api\.deepseek\.com|dashscope|api\.groq\.com|api\.together|api\.mistral\.ai|ollama\.com|huggingface\.co\/api|inference\.|bedrock|azure\.com/i;
 
-test('PRI-03: every network host in the source is the chosen model, a local server or a pinned engine download', () => {
+test('PRI-03: every network host in the source is this computer or a pinned engine download; no cloud model host exists', () => {
   const hosts = new Map<string, string[]>();
   for (const f of src) for (const m of readFileSync(f, 'utf8').matchAll(/\b(?:https?|wss?):\/\/([a-z0-9.-]+)/gi)) hosts.set(m[1].toLowerCase(), [...(hosts.get(m[1].toLowerCase()) ?? []), f]);
-  const other = [...hosts].filter(([h]) => !ALLOWED.has(h)); expect(other).toEqual([]);
-  expect(hosts.has('generativelanguage.googleapis.com')).toBe(true);
+  expect([...hosts].filter(([h]) => !ALLOWED.has(h))).toEqual([]);
+  for (const f of src) expect(readFileSync(f, 'utf8'), f).not.toMatch(CLOUD);
+});
+test('PRI-03: no cloud model SDK or speech-to-text engine among the dependencies', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8')), deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+  expect(deps.filter((d) => /openai|anthropic|google\/(?:genai|generative-ai)|@ai-sdk|langchain|ollama-ai-provider|whisper|parakeet|vosk|deepgram|assemblyai|speech/i.test(d))).toEqual([]);
 });
 test('PRI-03: no telemetry, analytics or crash-report library or call', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8')), deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
   expect(deps.filter((d) => /sentry|analytics|telemetry|segment|mixpanel|amplitude|posthog|crashreport|bugsnag|datadog/i.test(d))).toEqual([]);
   for (const f of src) expect(readFileSync(f, 'utf8'), f).not.toMatch(/crashReporter\.start|\b(sentry|posthog|mixpanel|amplitude|appinsights)\b/i);
 });
-test('PRI-01 / PRI-02: no code path writes screen frames or microphone audio to disk', () => {
-  for (const f of src.filter((x) => /capture|desktop-live|orchestrator|voice|spidy_stt|wakeword/i.test(x))) {
+test('PRI-03: the only model that can be created is Qwen3.5-2B through Ollama on this computer', () => {
+  const m = (x: Partial<ModelConfig>): ModelConfig => ({ ...QWEN_MODEL, ...x });
+  expect(() => createAdapter(m({}))).not.toThrow();
+  expect(() => createAdapter(m({ baseUrl: 'http://192.168.1.20:11434' }))).toThrow(/must be on this computer/);
+  expect(() => createAdapter(m({ baseUrl: 'https://ollama.com' }))).toThrow(/must be on this computer/);
+  expect(() => createAdapter(m({ model: 'qwen3-vl:2b-instruct' }))).toThrow(/is not Qwen3\.5-2B/);
+  expect(() => createAdapter(m({ model: 'gpt-oss:120b-cloud' }))).toThrow(/is not Qwen3\.5-2B/);
+  for (const kind of ['gemini', 'lmstudio', 'openai']) expect(() => createAdapter(m({ kind: kind as never })), kind).toThrow(/through Ollama on this computer/);
+});
+test('PRI-01 / PRI-02: no code path writes screen frames or microphone audio to disk; there is no speech-to-text code', () => {
+  for (const f of src.filter((x) => /capture|desktop-live|orchestrator|voice|wakeword|main\.ts$/i.test(x))) {
     const t = readFileSync(f, 'utf8');
-    expect(t, f).not.toMatch(/writeFileSync\([^)]*(jpeg|frame|png|wav|audio|pcm)/i); expect(t, f).not.toMatch(/wavfile\.write|\.tofile\(/);
-    // The one allowed audio write: DeepFilterNet3 needs a file, so a finished phrase goes to a private temp folder that is removed in `finally`.
-    const writes = [...t.matchAll(/sf\.write\(/g)]; if (!writes.length) continue;
-    expect(writes.length, f).toBe(1); const fn = t.slice(t.lastIndexOf('def ', writes[0].index), t.indexOf('\n    def ', writes[0].index));
-    expect(fn).toMatch(/def denoise/); expect(fn).toMatch(/tempfile\.mkdtemp/); expect(fn).toMatch(/finally:\s*\n\s*shutil\.rmtree\(tmp/);
+    expect(t, f).not.toMatch(/writeFileSync\([^)]*(jpeg|frame|png|wav|audio|pcm)/i); expect(t, f).not.toMatch(/wavfile\.write|\.tofile\(|sf\.write\(/);
   }
+  expect(src.filter((f) => /stt|speech|whisper|parakeet/i.test(f))).toEqual([]); // no speech-to-text module
+  for (const f of src) expect(readFileSync(f, 'utf8'), f).not.toMatch(/SpidyStt|spidy_stt_service|DeepFilterNet|onnx_asr|faster_whisper/);
 });

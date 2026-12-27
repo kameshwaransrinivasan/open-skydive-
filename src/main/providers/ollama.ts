@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { freemem, totalmem } from 'node:os';
 import { LOCAL_DEFAULTS, type Capabilities, type ModelConfig, type OllamaStatus } from '../../shared/types';
+import { GUARD_DEFAULTS, StreamGuard } from './guard';
 import { lines, request, statusError } from './http';
 import { ProviderError, type Adapter, type ChatRequest } from './types';
 
@@ -24,6 +25,13 @@ async function lane<T>(base: string, signal: AbortSignal | undefined, f: () => P
 async function waitForMemory() { const start = freemem(); for (let i = 0; i < 12; i++) { await new Promise((r) => setTimeout(r, 500)); if (freemem() > start + 256 * 1048576) return; } }
 export const OOM = /out of memory|cudaMalloc failed|insufficient (system )?memory|requires more system memory|not enough memory|unable to allocate|memory layout cannot be allocated/i;
 const mb = (b: number) => Math.round(b / 1048576);
+/**
+ * Sampling for Qwen3.5-2B in non-thinking mode. Values from the model card's recommendation for non-thinking vision work
+ * (temperature 0.7, top_p 0.8, top_k 20, presence_penalty 1.5), which it gives to keep the 2B model out of loops. Ollama
+ * may ignore presence_penalty for this model (ollama#14493); the StreamGuard ends loops either way. Measured results:
+ * docs/MODEL_COMPATIBILITY_REPORT.md.
+ */
+export const SAMPLING = { temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5 };
 
 export class OllamaAdapter implements Adapter {
   private base: string; private caps: string[] | null = null;
@@ -36,33 +44,39 @@ export class OllamaAdapter implements Adapter {
   }
   async *stream(req: ChatRequest) {
     const caps = await this.show(req.signal), lim = this.limits;
-    // Some thinking models think even when told not to; without room for it the answer itself would be cut off.
-    const limit = Math.min(req.maxTokens ?? lim.maxOutput, lim.maxOutput) + (caps.includes('thinking') ? 1500 : 0);
+    // Thinking is always off (`think: false`): answers are bounded, and thinking text could otherwise carry commands.
+    const limit = Math.min(req.maxTokens ?? lim.maxOutput, lim.maxOutput);
     const messages: any[] = [{ role: 'system', content: req.system }];
     for (const m of req.messages) {
       if (m.role === 'user') messages.push({ role: 'user', content: m.text, ...(m.images?.length && caps.includes('vision') ? { images: m.images.map((i) => i.base64) } : {}) });
       else if (m.role === 'assistant') messages.push({ role: 'assistant', content: m.text, ...(m.calls?.length ? { tool_calls: m.calls.map((c) => ({ function: { name: c.name, arguments: c.args } })) } : {}) });
       else messages.push({ role: 'tool', content: m.text, tool_name: m.name });
     }
-    // Estimated need: text at ~3 characters a token, each picture ~1150 tokens (qwen3-vl:2b measured 1086–1116 per picture at
-    // 640×360 to 1280×720 on Ollama 0.40), plus the answer. The cap is the person's
+    // Estimated need: text at ~3 characters a token, each picture ~1150 tokens (an upper estimate; the measured figure for
+    // Qwen3.5-2B is in docs/MODEL_COMPATIBILITY_REPORT.md), plus the answer. The cap is the person's
     // setting; a request that cannot fit is refused with the numbers rather than silently cut (Ollama drops the start of
     // an over-long prompt, which would lose the instructions).
     const chars = JSON.stringify([req.messages.map((m) => m.text), req.tools ?? []]).length + req.system.length, pictures = req.messages.reduce((n, m) => n + (m.role === 'user' ? m.images?.length ?? 0 : 0), 0), need = Math.ceil(chars / 3 + pictures * 1150 + limit);
     if (need > lim.contextTokens) throw new ProviderError('bad_request', `This request needs about ${need} tokens, but this local model is limited to ${lim.contextTokens} (Settings › Models › context). Raise the limit if memory allows (on a 4 GB graphics card, above 4096 part of the model runs on the processor and is slower), or turn off Send pictures.`);
     const ctxFor = (cap: number) => [2048, 3072, 4096, 6144, 8192, 12288, 16384, 32768].find((n) => n >= need && n <= cap) ?? cap;
-    const body = (ctx: number) => JSON.stringify({ model: this.config.model, messages, stream: true, keep_alive: `${lim.keepAliveMin}m`, options: { num_ctx: ctx, num_predict: limit, temperature: 0.1 }, ...(caps.includes('thinking') ? { think: false } : {}),
+    const body = (ctx: number) => JSON.stringify({ model: this.config.model, messages, stream: true, keep_alive: `${lim.keepAliveMin}m`, options: { num_ctx: ctx, num_predict: limit, ...SAMPLING }, think: false,
       ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })) } : {}) });
     const self = this;
     async function* once(ctx: number) {
-      const r = await request(`${self.base}/api/chat`, { method: 'POST', body: body(ctx), signal: req.signal }, 180_000); // the first request loads the model
-      let n = 0;
-      for await (const l of lines(r, req.signal)) {
-        if (!l.trim()) continue; const j = JSON.parse(l); if (j.error) throw statusError(500, JSON.stringify(j), null);
-        if (j.message?.content) yield { type: 'text' as const, text: j.message.content as string };
-        for (const c of j.message?.tool_calls ?? []) yield { type: 'call' as const, call: { id: `o${n++}`, name: c.function.name, args: c.function.arguments ?? {} } };
-        if (j.done) yield { type: 'usage' as const, usage: { input: j.prompt_eval_count ?? 0, output: j.eval_count ?? 0, costUsd: 0 } };
-      }
+      // The guard's own controller ends the request the moment a loop is seen, so the GPU stops generating at once.
+      const loop = new AbortController(), signal = req.signal ? AbortSignal.any([req.signal, loop.signal]) : loop.signal;
+      const r = await request(`${self.base}/api/chat`, { method: 'POST', body: body(ctx), signal }, 180_000); // the first request loads the model
+      let n = 0; const guard = new StreamGuard(GUARD_DEFAULTS);
+      try {
+        for await (const l of lines(r, signal)) {
+          if (!l.trim()) continue; const j = JSON.parse(l); if (j.error) throw statusError(500, JSON.stringify(j), null);
+          // `message.thinking` is never read: thinking text must not reach the command parser.
+          if (j.message?.content) { const t = guard.push(j.message.content as string); if (t) yield { type: 'text' as const, text: t }; }
+          if (guard.stopped) { yield { type: 'raw' as const, raw: { guard: guard.stopped } }; loop.abort(); return; }
+          for (const c of j.message?.tool_calls ?? []) yield { type: 'call' as const, call: { id: `o${n++}`, name: c.function.name, args: c.function.arguments ?? {} } };
+          if (j.done) { const t = guard.end(); if (t) yield { type: 'text' as const, text: t }; yield { type: 'usage' as const, usage: { input: j.prompt_eval_count ?? 0, output: j.eval_count ?? 0, costUsd: 0 }, timing: { loadMs: ns(j.load_duration), promptMs: ns(j.prompt_eval_duration), evalMs: ns(j.eval_duration), totalMs: ns(j.total_duration) } }; }
+        }
+      } catch (e) { if (loop.signal.aborted && !req.signal?.aborted) return; throw e; }
     }
     // One request at a time on this server. Chunks are buffered per attempt only until the first arrives, so a retry never repeats output.
     const out: any[] = []; let done = false, fail: unknown = null, wake: (() => void) | null = null;
@@ -89,9 +103,10 @@ export class OllamaAdapter implements Adapter {
     return new ProviderError('resources', `The local model ran out of memory (${detail.replace(/^.*?"error":"?|"?\}$/g, '').slice(0, 160)}). Available RAM now: ${mb(freemem())} of ${mb(totalmem())} MB. Close other programs, lower the context in Settings › Models, or choose another model.`);
   }
   async listModels(signal?: AbortSignal) { const r = await request(`${this.base}/api/tags`, { signal }, 10_000); try { return ((await r.res.json()).models ?? []).map((m: any) => String(m.name)); } finally { r.end(); } }
-  async capabilities(signal?: AbortSignal): Promise<Capabilities> { const c = await this.show(signal); return { text: true, streaming: true, tools: c.includes('tools'), structured: true, images: c.includes('vision'), audioInput: c.includes('audio'), realtimeAudio: false, realtimeVideo: false, note: 'Reported by Ollama. Runs on this computer. The screen is sent as sampled frames.' }; }
+  async capabilities(signal?: AbortSignal): Promise<Capabilities> { const c = await this.show(signal); return { text: true, streaming: true, tools: c.includes('tools'), structured: true, images: c.includes('vision'), audioInput: c.includes('audio'), realtimeAudio: false, realtimeVideo: false, note: 'Reported by Ollama. Runs on this computer. The screen is sent as sampled frames (pictures), never as video.' }; }
 }
 
+const ns = (v: unknown) => (typeof v === 'number' ? Math.round(v / 1e6) : undefined);
 const baseOf = (c: ModelConfig) => (c.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '').replace(/\/v1$/, '');
 const getJson = async (url: string, init: RequestInit & { signal?: AbortSignal } = {}, ms = 8000) => { const r = await request(url, init, ms); try { return await r.res.json(); } finally { r.end(); } };
 /** Asks Ollama to drop a model from memory now (keep_alive 0). The download stays on disk. */

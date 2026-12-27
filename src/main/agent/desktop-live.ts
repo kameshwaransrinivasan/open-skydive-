@@ -41,12 +41,23 @@ export class LiveDesktop implements Desktop {
   async endCapture() { this.streamFor = ''; await this.ask('capture:stop', null).catch(() => {}); this.onCapture(false); }
   captureLost() { this.streamFor = ''; this.onCapture(false); }
 
+  /**
+   * A display's bounds in physical desktop pixels (the helper is Per-Monitor-V2 aware, so UIA rects and input use these too).
+   * Monitors left of / above the primary have negative x / y; the mapping below is a plain offset + scale, so that is fine.
+   * Rotation: Electron reports `bounds` as shown, i.e. already swapped for 90°/270°, and the capture stream delivers the
+   * picture as shown too, so picture (u, v) maps linearly onto this rect with no extra rotation.
+   */
   private physical(d: Electron.Display): Rect { const r = screen.dipToScreenRect(null, d.bounds); return [r.x, r.y, r.width, r.height]; }
   private displayOf(rect: Rect | null): Electron.Display {
     if (!rect) return screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const cx = rect[0] + rect[2] / 2, cy = rect[1] + rect[3] / 2; return screen.getAllDisplays().find((d) => { const [x, y, w, h] = this.physical(d); return cx >= x && cy >= y && cx < x + w && cy < y + h; }) ?? screen.getPrimaryDisplay();
   }
-  async observe(o: { image: boolean; appHwnd: number | null }): Promise<Observation> {
+  /** The displays that can be chosen for capture, in physical pixels. */
+  async displays(): Promise<{ id: number; label: string; rect: Rect; scale: number; rotation: number; primary: boolean }[]> {
+    const primary = screen.getPrimaryDisplay().id;
+    return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: d.label || `Display ${i + 1}`, rect: this.physical(d), scale: d.scaleFactor, rotation: d.rotation, primary: d.id === primary }));
+  }
+  async observe(o: { image: boolean; appHwnd: number | null; displayId?: number | null; mark?: (elements: UiElement[]) => number[] }): Promise<Observation> {
     const windows = await this.windows(), own = new Set(this.ownPids());
     // When our own panel has the focus, the window the person means is the topmost one that is not ours.
     const active = o.appHwnd ? windows.find((w) => w.hwnd === o.appHwnd) ?? null : windows.find((w) => w.foreground && !own.has(w.pid)) ?? windows.find((w) => !w.minimized && !own.has(w.pid)) ?? null;
@@ -55,14 +66,25 @@ export class LiveDesktop implements Desktop {
     let snap = active && !active.minimized ? await read() : null;
     // Chromium-based apps build their accessibility tree only once somebody asks, so the first answer can be empty.
     for (let i = 0; i < 2 && snap && snap.elements.length < 3; i++) { await new Promise((r) => setTimeout(r, 300)); snap = await read(); }
-    const display = this.displayOf(active?.minimized ? null : active?.rect ?? null), region = o.appHwnd ? active!.rect : this.physical(display);
+    const chosen = o.appHwnd || o.displayId == null ? undefined : screen.getAllDisplays().find((d) => d.id === o.displayId);
+    if (!o.appHwnd && o.displayId != null && !chosen) throw new Error('The display chosen for SPIDY is not connected. Choose another in Settings.');
+    const display = chosen ?? this.displayOf(active?.minimized ? null : active?.rect ?? null), region = o.appHwnd ? active!.rect : this.physical(display);
     // If the controls could not be read we cannot tell where password fields are, so no picture of that window is sent.
     const blind = !!active && !active.minimized && !snap, image = o.image && !blind;
     await this.ensure(o.appHwnd ? { hwnd: o.appHwnd } : { display });
-    const mask = (snap?.secure ?? []).map(([x, y, w, h]) => [(x - region[0]) / region[2], (y - region[1]) / region[3], w / region[2], h / region[3]]);
-    const g = await this.ask<{ jpeg: string | null; width: number; height: number; at: number; signature: number[] }>('capture:grab', { image, maxEdge: this.maxEdge, mask });
-    const frame: Frame = { ...g, region };
-    return { frame, windows: windows.filter((w) => !own.has(w.pid)), active, elements: snap?.elements ?? [], truncated: snap?.truncated ?? false };
+    const elements = snap?.elements ?? [], [rx, ry, rw, rh] = region;
+    const norm = ([x, y, w, h]: Rect) => [(x - rx) / rw, (y - ry) / rh, w / rw, h / rh];
+    const mask = (snap?.secure ?? []).map(norm);
+    // Set-of-marks: numbered outlines drawn only on the picture for the model. Rects are clipped to the region.
+    const marks: { n: number; r: number[] }[] = [];
+    if (image && o.mark) for (const n of new Set(o.mark(elements))) {
+      const e = elements[n]; if (!e || e.password || e.rect[2] < 2 || e.rect[3] < 2) continue;
+      const x1 = Math.max(e.rect[0], rx), y1 = Math.max(e.rect[1], ry), x2 = Math.min(e.rect[0] + e.rect[2], rx + rw), y2 = Math.min(e.rect[1] + e.rect[3], ry + rh);
+      if (x2 - x1 < 2 || y2 - y1 < 2) continue; marks.push({ n, r: norm([x1, y1, x2 - x1, y2 - y1]) });
+    }
+    const g = await this.ask<{ jpeg: string | null; width: number; height: number; at: number; signature: number[] }>('capture:grab', { image, maxEdge: this.maxEdge, mask, marks });
+    const frame: Frame = { ...g, region, marked: g.jpeg ? marks.map((m) => m.n) : [] };
+    return { frame, windows: windows.filter((w) => !own.has(w.pid)), active, elements, truncated: snap?.truncated ?? false };
   }
   async settle(since: number[], maxMs: number, signal?: AbortSignal) {
     const start = Date.now(); let last: number[] = [], sig: number[] = since, calm = 0;

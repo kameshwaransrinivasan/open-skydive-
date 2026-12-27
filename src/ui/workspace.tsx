@@ -14,7 +14,7 @@ export function Workspace() {
   if (!boot || !settings || !panel || !engines) return null; const [first, sub] = tab.split(':'), name = TABS.some(([id]) => id === first) ? first : 'work';
   return <div className="app" data-theme={settings.theme}>
     <nav><header className="brand">SPIDY COMPUTER</header>{TABS.map(([id, label]) => <button key={id} aria-current={name === id ? 'page' : undefined} onClick={() => setTab(id)}>{label}</button>)}
-      <footer>{panel.captureActive && <span className="live">Screen is being read</span>}{panel.listening && <span className="live">Microphone is on</span>}<small>{boot.version}</small></footer></nav>
+      <footer>{panel.captureActive && <span className="live">Screen is being read</span>}{(panel.wake === 'LISTENING' && !panel.muted) && <span className="live">Wake word is listening</span>}<small>{boot.version}</small></footer></nav>
     <main className="page"><div className="titlebar" />
       {name === 'work' && <Work panel={panel} settings={settings} go={setTab} />}
       {name === 'sessions' && <Sessions />}
@@ -22,7 +22,7 @@ export function Workspace() {
     </main></div>;
 }
 
-function Events({ s }: { s: Session }) { return <ol className="log">{s.events.map((e, i) => <li key={i} className={`${e.kind} ${e.ok === false ? 'bad' : ''}`}><time>{new Date(e.at).toLocaleTimeString()}</time><span>{e.text}{e.pictures ? <small className="dim"> · {e.pictures} {e.pictures === 1 ? 'picture' : 'pictures'} attached</small> : null}{e.raw && <small className="raw" title="Raw Parakeet transcript, before the SPIDY normalizer"> heard: {e.raw}</small>}{e.via === 'spidy' && <small className="raw"> from SPIDY</small>}</span></li>)}</ol>; }
+function Events({ s }: { s: Session }) { return <ol className="log">{s.events.map((e, i) => <li key={i} className={`${e.kind} ${e.ok === false ? 'bad' : ''}`}><time>{new Date(e.at).toLocaleTimeString()}</time><span>{e.text}{e.pictures ? <small className="dim"> · {e.pictures} {e.pictures === 1 ? 'picture' : 'pictures'} attached</small> : null}{e.raw && <small className="raw" title="Recorded by an earlier version, which had speech recognition"> heard: {e.raw}</small>}{e.via === 'spidy' && <small className="raw"> from SPIDY</small>}</span></li>)}</ol>; }
 const Usage = ({ s }: { s: Session }) => <small className="usage">{(s.usage.input + s.usage.output).toLocaleString()} tokens{s.usage.costUsd ? `, about $${s.usage.costUsd.toFixed(3)}` : s.usage.costUsd === null ? ', cost not reported by this provider' : ''}</small>;
 
 function Work({ panel, settings, go }: { panel: PanelState; settings: Settings; go(t: string): void }) {

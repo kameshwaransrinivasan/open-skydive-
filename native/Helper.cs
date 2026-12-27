@@ -52,6 +52,8 @@ namespace Slipstream
         public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr mod, uint thread);
+        [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint thread, uint msg, UIntPtr w, IntPtr l);
         [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
@@ -89,6 +91,23 @@ namespace Slipstream
         [DllImport("advapi32.dll")] public static extern void CredFree(IntPtr p);
     }
 
+    // One monotonic clock for the whole helper (QueryPerformanceCounter underneath), in milliseconds since the helper started.
+    // Stop latency is measured on it: when a cancel arrived, and when the last injected event went out.
+    static class Timing
+    {
+        static readonly Stopwatch clock = Stopwatch.StartNew();
+        public static double Now { get { return clock.ElapsedTicks * 1000.0 / Stopwatch.Frequency; } }
+        static long lastInject = -1, lastRelease = -1, lastCancel = -1, injected;
+        public static string CancelReason;
+        static double Ms(long ticks) { return ticks < 0 ? -1 : ticks * 1000.0 / Stopwatch.Frequency; }
+        public static void Injected(bool release) { long t = clock.ElapsedTicks; if (release) Interlocked.Exchange(ref lastRelease, t); else Interlocked.Exchange(ref lastInject, t); Interlocked.Increment(ref injected); }
+        public static double Cancelled(string why) { long t = clock.ElapsedTicks; Interlocked.Exchange(ref lastCancel, t); CancelReason = why; return Ms(t); }
+        public static double LastInjectAt { get { return Ms(Interlocked.Read(ref lastInject)); } }
+        public static double LastReleaseAt { get { return Ms(Interlocked.Read(ref lastRelease)); } }
+        public static double CancelAt { get { return Ms(Interlocked.Read(ref lastCancel)); } }
+        public static long Count { get { return Interlocked.Read(ref injected); } }
+    }
+
     // Shared cancellation state. The hook thread writes it; the action thread polls it between every injected event.
     static class Control
     {
@@ -101,7 +120,7 @@ namespace Slipstream
         public static readonly HashSet<ushort> HeldKeys = new HashSet<ushort>();
 
         public static long Epoch { get { lock (gate) return epoch; } }
-        public static long Cancel(string why) { lock (gate) { epoch++; reason = why; return epoch; } }
+        public static long Cancel(string why) { lock (gate) { epoch++; reason = why; Timing.Cancelled(why); return epoch; } }
         public static void Check(long planned)
         {
             lock (gate) if (planned != epoch) throw new HelperException("cancelled", "Stopped: " + (reason ?? "superseded"));
@@ -122,8 +141,14 @@ namespace Slipstream
             string[] buttons; ushort[] keys;
             lock (gate) { buttons = HeldButtons.ToArray(); keys = HeldKeys.ToArray(); HeldButtons.Clear(); HeldKeys.Clear(); }
             var names = new List<string>();
-            foreach (var b in buttons) { Input.Button(b, false); names.Add("mouse " + b); }
-            foreach (var k in keys) { Input.Key(k, false, false); names.Add("key " + k); }
+            // Letting go is part of stopping, not more work: it is timed apart from the action's own input.
+            Input.Releasing = true;
+            try
+            {
+                foreach (var b in buttons) { Input.Button(b, false); names.Add("mouse " + b); }
+                foreach (var k in keys) { Input.Key(k, false, false); names.Add("key " + k); }
+            }
+            finally { Input.Releasing = false; }
             return names;
         }
     }
@@ -135,23 +160,65 @@ namespace Slipstream
         static Native.POINT anchor; static long anchorAt = -10000;
         static readonly Stopwatch clock = Stopwatch.StartNew();
 
+        const uint ReinstallMsg = 0x8001; // WM_APP + 1, posted to the hook thread
+        static IntPtr hookKb, hookMs; static uint hookThread;
+        public static volatile bool Installed;
+
+        static bool Install()
+        {
+            IntPtr mod = Native.GetModuleHandle(null);
+            if (hookKb != IntPtr.Zero) Native.UnhookWindowsHookEx(hookKb);
+            if (hookMs != IntPtr.Zero) Native.UnhookWindowsHookEx(hookMs);
+            hookKb = Native.SetWindowsHookEx(13, kb, mod, 0); hookMs = Native.SetWindowsHookEx(14, ms, mod, 0);
+            return Installed = hookKb != IntPtr.Zero && hookMs != IntPtr.Zero;
+        }
+
         public static bool Start()
         {
             var ready = new ManualResetEvent(false); bool ok = false;
             var t = new Thread(delegate()
             {
-                kb = Keyboard; ms = Mouse;
-                IntPtr mod = Native.GetModuleHandle(null);
-                IntPtr a = Native.SetWindowsHookEx(13, kb, mod, 0), b = Native.SetWindowsHookEx(14, ms, mod, 0);
-                ok = a != IntPtr.Zero && b != IntPtr.Zero;
+                kb = Keyboard; ms = Mouse; hookThread = Native.GetCurrentThreadId();
+                ok = Install();
                 ready.Set();
-                Native.MSG m; while (Native.GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+                Native.MSG m;
+                while (Native.GetMessage(out m, IntPtr.Zero, 0, 0) > 0)
+                    if (m.hwnd == IntPtr.Zero && m.message == ReinstallMsg) Install();
+                Installed = false;
                 Control.Cancel("input hooks were lost");
-                Program.Event("hooks_lost", null);
+                Program.Event("hooks_lost", new Dictionary<string, object> { { "reason", "hook thread ended" } });
             });
             t.IsBackground = true; t.Priority = ThreadPriority.Highest; t.Start();
             ready.WaitOne(3000);
+            if (ok) StartWatchdog();
             return ok;
+        }
+
+        // Windows removes a low-level hook without telling anyone when it misses LowLevelHooksTimeout. Every event SPIDY
+        // injects passes through its own hooks, so an injected event the hooks never saw means they are gone. No extra
+        // input is ever sent for this check (that would keep the PC from locking): it only watches the action's own input.
+        static long unseenSince = -1; // Stopwatch ticks of the oldest injected event not yet seen by a hook, or -1
+        public static void BeforeInject() { Interlocked.CompareExchange(ref unseenSince, clock.ElapsedTicks, -1); }
+        public static void InjectFailed() { Interlocked.Exchange(ref unseenSince, -1); }
+        static void SeenOwn() { Interlocked.Exchange(ref unseenSince, -1); }
+        static void StartWatchdog()
+        {
+            var t = new Thread(delegate()
+            {
+                long limit = Stopwatch.Frequency * 3 / 2; // 1.5 s
+                while (true)
+                {
+                    Thread.Sleep(250);
+                    long since = Interlocked.Read(ref unseenSince);
+                    if (since < 0 || clock.ElapsedTicks - since < limit) continue;
+                    Interlocked.Exchange(ref unseenSince, -1);
+                    Installed = false;
+                    Control.Cancel("input hooks were lost");
+                    Program.Event("hooks_lost", new Dictionary<string, object> { { "reason", "injected input was not seen by the hooks" }, { "reinstalling", true } });
+                    Native.PostThreadMessage(hookThread, ReinstallMsg, UIntPtr.Zero, IntPtr.Zero);
+                }
+            });
+            t.IsBackground = true; t.Start();
         }
 
         static void Person(string kind)
@@ -171,6 +238,7 @@ namespace Slipstream
             {
                 var k = (Native.KBD)Marshal.PtrToStructure(l, typeof(Native.KBD));
                 int msg = w.ToInt32();
+                if (k.extra == Native.Tag) SeenOwn();
                 if (k.extra != Native.Tag && k.vk == 0x1B && (msg == 0x101 || msg == 0x105)) escDown = false;
                 if (k.extra != Native.Tag && (msg == 0x100 || msg == 0x104))
                 {
@@ -199,7 +267,8 @@ namespace Slipstream
             if (code >= 0)
             {
                 var m = (Native.MSLL)Marshal.PtrToStructure(l, typeof(Native.MSLL));
-                if (m.extra != Native.Tag)
+                if (m.extra == Native.Tag) SeenOwn();
+                else
                 {
                     int msg = w.ToInt32();
                     if (msg == 0x200)
@@ -227,10 +296,18 @@ namespace Slipstream
         static readonly HashSet<ushort> Extended = new HashSet<ushort> { 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B, 0x5D, 0x2C, 0xAF, 0xAE, 0xAD, 0xB3 };
         static readonly ushort[] Mods = { 0x10, 0x11, 0x12, 0x5B, 0x5C };
 
+        [ThreadStatic] public static bool Releasing;
+        static bool Ours(Native.INPUT i) { return (i.type == 0 ? i.u.mi.dwExtraInfo : i.u.ki.dwExtraInfo) == Native.Tag; }
         static void Send(params Native.INPUT[] list)
         {
+            bool ours = list.Length > 0 && Ours(list[0]);
+            if (ours) Hooks.BeforeInject();
             if (Native.SendInput((uint)list.Length, list, Marshal.SizeOf(typeof(Native.INPUT))) != list.Length)
+            {
+                if (ours) Hooks.InjectFailed();
                 throw new HelperException("input_blocked", "Windows refused the input. The window in front may be running as administrator, or the PC is locked.");
+            }
+            if (ours) Timing.Injected(Releasing);
         }
         static Native.INPUT M(uint flags, int dx, int dy, uint data, bool person)
         {
@@ -309,8 +386,7 @@ namespace Slipstream
             left = Math.Abs(dx); wheel = dx > 0 ? 120 : -120;
             while (left > 0) { Control.Check(epoch); int s = Math.Min(120, left); Send(M(0x1000, 0, 0, unchecked((uint)(Math.Sign(wheel) * s)), false)); left -= s; Control.Sleep(epoch, 18); }
         }
-        // Characters go one at a time with a pause: a single burst loses and repeats characters in Windows 11
-        // Notepad (finding recorded by the Freefall project, clients/windows/README.md).
+        // Characters go one at a time with a pause: a single burst loses and repeats characters in Windows 11 Notepad.
         public static int Type(long epoch, string text, int delay, Func<bool> stillThere)
         {
             NoPersonModifiers();
@@ -473,7 +549,7 @@ namespace Slipstream
         public static Dictionary<string, object> Snapshot(IntPtr hwnd, int max, int budgetMs)
         {
             var list = new List<object>(); var secure = new List<object>(); var refs = new Dictionary<string, AutomationElement>();
-            bool cut = false; int gen = ++generation;
+            bool cut = false; int gen = Interlocked.Increment(ref generation);
             var sw = Stopwatch.StartNew();
             var bounds = Windows.Rect(hwnd);
             var queue = new Queue<AutomationElement>();
@@ -525,7 +601,8 @@ namespace Slipstream
                     }
                 }
             }
-            lock (known) { known.Clear(); foreach (var kv in refs) known[kv.Key] = kv.Value; }
+            // A snapshot that ran past its time limit may finish after a newer one: it must not replace the newer controls.
+            lock (known) { if (gen == Volatile.Read(ref generation)) { known.Clear(); foreach (var kv in refs) known[kv.Key] = kv.Value; } }
             return new Dictionary<string, object> { { "elements", list }, { "secure", secure }, { "truncated", cut }, { "ms", sw.ElapsedMilliseconds } };
         }
 
@@ -640,7 +717,7 @@ namespace Slipstream
                 Dictionary<string, object> req;
                 try { req = Json.Deserialize<Dictionary<string, object>>(line); } catch (Exception) { continue; }
                 string m = Str(req, "method");
-                if (m == "cancel" || m == "takeover" || m == "input.keepFocus") Run(req); // never queued
+                if (m == "cancel" || m == "takeover" || m == "input.keepFocus" || m == "timing") Run(req); // never queued
                 else if (m.StartsWith("act.")) actions.Add(req);
                 else reads.Add(req);
             }
@@ -661,6 +738,32 @@ namespace Slipstream
             catch (Exception e) { reply["ok"] = false; reply["error"] = new Dictionary<string, object> { { "code", "failed" }, { "message", e.GetType().Name + ": " + e.Message } }; }
             reply["epoch"] = Control.Epoch;
             if (id != null) outbox.Add(Json.Serialize(reply));
+        }
+
+        // Runs accessibility or shell work that a hung app can block forever on its own thread, and gives up after `ms`
+        // with error "timeout", so neither lane can be held by one app. With an epoch, a stop ends the wait at once
+        // ("cancelled"). The call itself cannot be torn down: it is abandoned, and its result, if it ever comes, is dropped.
+        static T Bounded<T>(string what, int ms, long epoch, Func<T> f)
+        {
+            ms = Math.Min(60000, Math.Max(100, ms));
+            T result = default(T); Exception err = null; var done = new ManualResetEvent(false);
+            var t = new Thread(delegate() { try { result = f(); } catch (Exception e) { err = e; } finally { done.Set(); } });
+            t.IsBackground = true; t.SetApartmentState(ApartmentState.MTA); t.Start();
+            var sw = Stopwatch.StartNew();
+            while (!done.WaitOne(epoch > 0 ? 8 : Math.Max(1, ms - (int)sw.ElapsedMilliseconds)))
+            {
+                if (epoch > 0) Control.Check(epoch);
+                if (sw.ElapsedMilliseconds >= ms) throw new HelperException("timeout", "The app did not answer within " + ms + " ms (" + what + "), so SPIDY stopped waiting for it.");
+            }
+            if (err != null) throw err;
+            return result;
+        }
+        static Dictionary<string, object> TimingInfo()
+        {
+            return new Dictionary<string, object> {
+                { "now", Timing.Now }, { "lastInjectAt", Timing.LastInjectAt }, { "lastReleaseAt", Timing.LastReleaseAt },
+                { "cancelAt", Timing.CancelAt }, { "cancelReason", Timing.CancelReason }, { "injected", Timing.Count },
+                { "epoch", Control.Epoch }, { "acting", Control.Acting }, { "hooks", Hooks.Installed } };
         }
 
         static string Str(Dictionary<string, object> p, string k) { object v; return p.TryGetValue(k, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : ""; }
@@ -688,7 +791,14 @@ namespace Slipstream
             switch (method)
             {
                 case "ping": return Control.Epoch;
-                case "cancel": { long e = Control.Cancel(Str(p, "reason")); return new Dictionary<string, object> { { "epoch", e }, { "released", Control.ReleaseAll() } }; }
+                case "cancel":
+                    {
+                        long e = Control.Cancel(Str(p, "reason")); double at = Timing.CancelAt, last = Timing.LastInjectAt;
+                        var r = new Dictionary<string, object> { { "epoch", e }, { "released", Control.ReleaseAll() } };
+                        // Stop latency (helper clock, ms): when this cancel took effect, and the last injected event so far.
+                        r["cancelAt"] = at; r["lastInjectAt"] = last; r["now"] = Timing.Now; return r;
+                    }
+                case "timing": return TimingInfo();
                 case "input.keepFocus": { var list = p.ContainsKey("pids") ? ((System.Collections.ArrayList)p["pids"]).Cast<object>().Select(o => Convert.ToUInt32(o)).ToList() : new List<uint>(); lock (Hooks.Own) { Hooks.Own.Clear(); foreach (var x in list) Hooks.Own.Add(x); } Hooks.KeepFocus = Str(p, "on") == "True"; return Hooks.KeepFocus; }
                 case "takeover": Control.Takeover = Str(p, "enabled") != "False"; return Control.Takeover;
                 case "windows":
@@ -697,10 +807,10 @@ namespace Slipstream
                         return Windows.List(skip);
                     }
                 case "cursor": { Native.POINT q; Native.GetCursorPos(out q); return new int[] { q.X, q.Y }; }
-                case "apps": return Windows.Apps();
-                case "elements": return Uia.Snapshot(new IntPtr(Long(p, "hwnd")), Int(p, "max", 220), Int(p, "budgetMs", 1500));
-                case "elementRect": return Uia.Rect(Str(p, "element"));
-                case "focused": return Uia.Focused();
+                case "apps": return Bounded("apps", Int(p, "timeoutMs", 10000), 0, () => Windows.Apps());
+                case "elements": { int budget = Int(p, "budgetMs", 1500); return Bounded("elements", Int(p, "timeoutMs", Math.Max(2500, budget + 1000)), 0, () => Uia.Snapshot(new IntPtr(Long(p, "hwnd")), Int(p, "max", 220), budget)); }
+                case "elementRect": return Bounded("elementRect", Int(p, "timeoutMs", 1500), 0, () => Uia.Rect(Str(p, "element")));
+                case "focused": return Bounded("focused", Int(p, "timeoutMs", 1500), 0, () => Uia.Focused());
                 case "vault.set": Vault.Set(Str(p, "name"), Str(p, "secret")); return true;
                 case "vault.get": return Vault.Get(Str(p, "name"));
                 case "vault.has": return Vault.Get(Str(p, "name")) != null;
@@ -752,10 +862,10 @@ namespace Slipstream
                     if (Str(p, "key") == "mouse") { RequirePoint(bound, Cursor().X, Cursor().Y); Control.Hold("left"); Input.Button("left", true); }
                     else { ushort vk = Input.Parse(Str(p, "key")); Control.Hold(vk); Input.Key(vk, true, false); } return true;
                 case "release": return Control.ReleaseAll();
-                case "invoke": return Uia.Invoke(Str(p, "element"));
-                case "setValue": return Uia.SetValue(Str(p, "element"), Str(p, "text"));
-                case "focusElement": Uia.Focus(Str(p, "element")); return true;
-                case "focusWindow": return Windows.Focus(new IntPtr(Long(p, "hwnd")));
+                case "invoke": return Bounded("invoke", Int(p, "timeoutMs", 1500), epoch, () => Uia.Invoke(Str(p, "element")));
+                case "setValue": return Bounded("setValue", Int(p, "timeoutMs", 1500), epoch, () => Uia.SetValue(Str(p, "element"), Str(p, "text")));
+                case "focusElement": return Bounded("focusElement", Int(p, "timeoutMs", 1500), epoch, () => { Uia.Focus(Str(p, "element")); return true; });
+                case "focusWindow": return Bounded("focusWindow", Int(p, "timeoutMs", 3000), epoch, () => Windows.Focus(new IntPtr(Long(p, "hwnd"))));
                 case "launch":
                     {
                         // Only an installed app's id from shell:AppsFolder, or a web/mail/settings address. Never a command line.

@@ -34,18 +34,22 @@ export class Engines {
   get craftEnv() { mkdirSync(this.craftConfig, { recursive: true }); return { ...process.env, CRAFT_ANYTHING_CONFIG_DIR: this.craftConfig }; }
   private async craftAi(...args: string[]): Promise<any> { const r = await run(this.craftCli, ['ai', ...args], { env: this.craftEnv, windowsHide: true, timeout: 30_000, maxBuffer: 1e7 }); try { return JSON.parse(r.stdout); } catch { return null; } }
   /**
-   * Craft Anything builds with a coding agent already on the computer. Its own detection finds one, and it is registered
-   * in SPIDY COMPUTER's private Craft settings, never in the person's own. Paid API services are never picked by themselves.
+   * Craft Anything builds with Qwen3.5-2B on this computer, through Ollama's OpenAI-compatible endpoint: SPIDY COMPUTER has
+   * no other model. In SPIDY's private Craft settings (never the person's own) that backend is added and chosen as the
+   * builder, and every other backend (cloud agents such as Claude Code, Codex or Gemini) is turned off, not deleted.
    */
-  async ensureBuilder(): Promise<string | null> {
-    const have = ((await this.craftAi('list')) ?? []).find((b: any) => b.enabled !== false && b.kind === 'agent_cli'); if (have) return have.name;
-    const found = ((await this.craftAi('detect')) ?? []).map((d: any) => d.suggestion).filter((x: any) => x?.kind === 'agent_cli'), rank = ['claude-code', 'codex', 'gemini'];
-    const best = found.sort((x: any, y: any) => ((rank.indexOf(x.model) + 9) % 9) - ((rank.indexOf(y.model) + 9) % 9))[0]; if (!best) return null;
-    await this.craftAi('add', best.name, '--kind', 'agent_cli', '--model', best.model); return best.name;
+  static readonly BUILDER = 'SPIDY Qwen3.5-2B';
+  async ensureBuilder(model = 'qwen3.5:2b-q4_K_M', base = 'http://127.0.0.1:11434/v1'): Promise<string | null> {
+    const list: any[] = (await this.craftAi('list')) ?? [], name = Engines.BUILDER;
+    const mine = list.find((b) => b.name === name);
+    if (!mine || mine.model !== model || (mine.base_url ?? mine.baseUrl) !== base) { if (mine) await this.craftAi('remove', name); await this.craftAi('add', name, '--kind', 'openai_compatible', '--model', model, '--base-url', base); }
+    for (const b of list) if (b.name !== name && b.enabled !== false) await this.craftAi('off', b.name);
+    await this.craftAi('on', name); await this.craftAi('builder', name);
+    const now: any[] = (await this.craftAi('list')) ?? []; return now.some((b) => b.name === name && b.enabled !== false) ? name : null;
   }
   private async builder(): Promise<string> {
-    if (!existsSync(this.craftCli)) return ''; const none = 'No coding agent found. Install one, such as Claude Code, and sign in to it.';
-    try { const n = await this.ensureBuilder(); if (!n) return none; if (n !== 'Claude Code') return n; const r = await run('claude', ['auth', 'status'], { windowsHide: true, timeout: 15_000, shell: true }).catch(() => null); return !r || JSON.parse(r.stdout).loggedIn ? n : 'Claude Code is not signed in. Run: claude auth login'; } catch { return none; }
+    if (!existsSync(this.craftCli)) return '';
+    try { const n = await this.ensureBuilder(); return n ? `${n} (local, through Ollama)` : 'Craft Anything did not accept the local Qwen3.5-2B builder.'; } catch (e) { return `Craft Anything builder: ${(e as Error).message}`; }
   }
 
   private set(s: string | null) { this.busy = s; this.changed(); }

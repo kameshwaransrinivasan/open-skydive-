@@ -4,15 +4,15 @@ import { freemem, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import { SpidyStt, SpidyWakeWord } from '../../src/main/spidy/voice';
+import { SpidyWakeWord } from '../../src/main/spidy/voice';
 import { requireIdle } from './idle';
 
-// SPIDY COMPUTER with Qwen3-VL 2B (local Ollama) chosen explicitly as the main model in a throw-away test profile (your own
+// SPIDY COMPUTER with Qwen3.5-2B (local Ollama, qwen3.5:2b-q4_K_M) as its only model in a throw-away test profile (your own
 // settings are not touched). Real screen, real mouse and keyboard, real Notepad and Chrome. Results are read back
 // independently of SPIDY: Notepad's text and File menu through Windows UI Automation, Chrome through its window titles.
 // Notepad is used only if it was not already open (so nothing of yours is typed into); everything typed is removed again.
-// Results: test-results/qwen3-vl-agent.json. Nothing is sent anywhere: the model runs on this computer.
-const BASE = process.env.SPIDY_OLLAMA_URL ?? 'http://127.0.0.1:11434', MODEL = 'qwen3-vl:2b-instruct';
+// Results: test-results/qwen35-agent.json. Nothing is sent anywhere: the model runs on this computer.
+const BASE = process.env.SPIDY_OLLAMA_URL ?? 'http://127.0.0.1:11434', MODEL = 'qwen3.5:2b-q4_K_M';
 const dir = mkdtempSync(join(tmpdir(), 'spidy-qwen-agent-')), out = resolve('test-results'); mkdirSync(out, { recursive: true });
 const report: Record<string, any> = { at: new Date().toISOString(), model: MODEL, tests: {} };
 let app: ElectronApplication, ws: Page; const ELECTRON = resolve('node_modules/electron/dist/electron.exe');
@@ -57,16 +57,16 @@ beforeAll(async () => {
   requireIdle(); before = notepadPids(); report.notepadAlreadyOpen = before.length > 0;
   app = await _electron.launch({ args: ['.'], env: { ...process.env, SPIDY_TEST: '1', SPIDY_DATA: join(dir, 'profile') } as Record<string, string> }); ws = await page('workspace'); await page('panel');
   await ws.evaluate(async ([url, model, ctx]) => { const s = (window as any).slip; await s.call('setConsent', 'screen', true); await s.call('setConsent', 'control', true);
-    await s.call('saveModel', { id: 'qwen', label: 'Qwen3-VL 2B Instruct', kind: 'ollama', model, baseUrl: url, hasKey: false, coords: 'auto', local: { contextTokens: Number(ctx), maxOutput: 512, keepAliveMin: 5 } }, null, true); // chosen explicitly as the main model
+    await s.call('saveModel', { id: 'qwen35-2b', label: 'Qwen3.5-2B', kind: 'ollama', model, baseUrl: url, hasKey: false, coords: 'auto', local: { contextTokens: Number(ctx), maxOutput: 512, keepAliveMin: 5 } }); // the only model there is
     await s.call('updateSettings', { cursorSpeed: 2, pace: 'balanced', capture: 'display', sendScreenshots: true }); }, [BASE, MODEL, process.env.SPIDY_QWEN_CTX ?? '8192'] as const);
   report.mainModel = await inApp((t) => t.store.settings.models.find((m: any) => m.id === t.store.settings.plannerId));
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('view=workspace'))!.minimize());
 }, 120_000);
-afterAll(async () => { cleanNotepad(); writeFileSync(join(out, 'qwen3-vl-agent.json'), JSON.stringify(report, null, 2)); await app?.close(); }, 60_000);
+afterAll(async () => { cleanNotepad(); writeFileSync(join(out, 'qwen35-agent.json'), JSON.stringify(report, null, 2)); await app?.close(); }, 60_000);
 beforeEach(async () => { await inApp(async (t) => { await t.agent.stop('reset'); }); });
 
-test('the main model is Qwen3-VL on local Ollama, chosen explicitly; requests go only to that address', async () => {
-  expect(report.mainModel).toMatchObject({ kind: 'ollama', model: MODEL, baseUrl: BASE });
+test('the one model is Qwen3.5-2B on local Ollama; requests go only to that address', async () => {
+  expect(report.mainModel).toMatchObject({ id: 'qwen35-2b', kind: 'ollama', model: MODEL, baseUrl: BASE }); expect(await inApp((t) => t.store.settings.models.length)).toBe(1);
 });
 
 test('1 text understanding: "Open Notepad." opens Notepad (and a reworded request goes through the model)', async (c) => {
@@ -83,7 +83,7 @@ test('2 image understanding: "What is visible on this screenshot?" with a genera
   writeFileSync(i, `<!doctype html><body style="margin:0;font-family:Segoe UI"><div style="margin:40px;border:1px solid #888"><div style="background:#2b579a;color:#fff;padding:8px 14px;font-size:20px">${title}</div><div style="padding:6px;background:#f3f3f3">File &nbsp; Edit &nbsp; View &nbsp; Help</div><div style="padding:40px;font-size:18px">Total due: 420.00</div><div style="text-align:right;padding:16px"><button style="font-size:18px">Save</button> <button style="font-size:18px">Cancel</button></div></div></body>`);
   execFileSync(ELECTRON, [resolve('tests/integration/helpers/render.cjs'), i, '1024', '600', png, js]);
   // A screen picture plus an attached one needs ~4150 tokens: this test uses 6144 (measured: then ~25% of the model runs on the CPU).
-  const setCtx = (n: number) => ws.evaluate(async (c) => { const s = (window as any).slip, m = (await s.call('boot')).settings.models.find((x: any) => x.id === 'qwen'); await s.call('saveModel', { ...m, local: { ...m.local, contextTokens: c } }, null, false); }, n);
+  const setCtx = (n: number) => ws.evaluate(async (c) => { const s = (window as any).slip, m = (await s.call('boot')).settings.models.find((x: any) => x.id === 'qwen35-2b'); await s.call('saveModel', { ...m, local: { ...m.local, contextTokens: c } }); }, n);
   await setCtx(6144); let r; try { r = await run('2 screenshot', 'What is visible on this screenshot?', [{ mediaType: 'image/png', base64: readFileSync(png).toString('base64'), name: 'screenshot.png' }]); } finally { await setCtx(Number(process.env.SPIDY_QWEN_CTX ?? '4096')); }
   report.tests['2 screenshot'].context = 6144; report.tests['2 screenshot'].expectedTitle = title; report.tests['2 screenshot'].mentionsTitle = new RegExp(title, 'i').test(r.answer); expect.soft(report.tests['2 screenshot'].mentionsTitle).toBe(true);
 }, 300_000);
@@ -114,14 +114,13 @@ test('6 task verification: "Open Chrome and search for Python documentation." â€
   report.tests['6 chrome'].chromeTitlesBefore = titlesBefore; report.tests['6 chrome'].chromeTitlesAfter = titles; expect(titles.some((x) => /python documentation/i.test(x))).toBe(true);
 }, 400_000);
 
-test('E: the real app with Qwen running a task while its own Parakeet and wake-word engines work on a saved recording', async (c) => {
-  const rec = 'C:\\SPIDY-STT\\dataset\\audio\\live_tests\\SPIDY_LIVE_20261215_210123.wav'; if (!existsSync(rec)) return c.skip();
+test('E: the real app with Qwen3.5-2B running a task while the wake-word engine scores a saved recording (no speech-to-text exists)', async (c) => {
+  const rec = process.env.SPIDY_WAKE_RECORDING ?? ''; if (!rec || !existsSync(rec) || !existsSync('C:\\SPIDY-WakeWord')) return c.skip();
   const ram: number[] = [], vram: number[] = []; let on = true; const loop = (async () => { while (on) { ram.push(Math.round(freemem() / 1048576)); const g = ps('nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits'); if (/^\d+$/.test(g)) vram.push(+g); await new Promise((r) => setTimeout(r, 500)); } })();
-  // Parakeet and the wake word run as their own engines here: fed to the app's own speech engine, a recording becomes a spoken command.
-  const stt = new SpidyStt({ sttRoot: 'C:\\SPIDY-STT', wakeRoot: 'C:\\SPIDY-WakeWord', sidecars: resolve('sidecars') }), wake = new SpidyWakeWord({ sttRoot: 'C:\\SPIDY-STT', wakeRoot: 'C:\\SPIDY-WakeWord', sidecars: resolve('sidecars') }); wake.idle();
-  const t0 = Date.now(); report.concurrencyE = { started: true }; let task, speech;
-  try { await stt.load(); [task, speech] = await Promise.all([run('E task', 'What is visible on the screen right now? Answer in one sentence.'), (async () => { const a = Date.now(); const [s1, w] = await Promise.all([stt.file(rec), wake.score(rec)]); return { sttMs: s1.inferMs, audioS: s1.audioS, wakePeak: w.peak, ms: Date.now() - a, text: s1.raw.slice(0, 80) }; })()]); }
-  finally { await stt.close(); await wake.stop(); }
-  on = false; await loop; report.concurrencyE = { totalMs: Date.now() - t0, task: task.end, speech, ramAvailMinMB: Math.min(...ram), ramAvailStartMB: ram[0], vramPeakMB: vram.length ? Math.max(...vram) : null, procs: ps(`Get-Process ollama,python,electron -ErrorAction SilentlyContinue | Group-Object Name | % { "$($_.Name)=$([int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum/1MB))MB" }`) };
-  console.log('E', report.concurrencyE); expect(speech!.sttMs).toBeGreaterThan(0);
+  const wake = new SpidyWakeWord({ wakeRoot: 'C:\\SPIDY-WakeWord', sidecars: resolve('sidecars') }); wake.idle();
+  const t0 = Date.now(); let task, w;
+  try { [task, w] = await Promise.all([run('E task', 'What is visible on the screen right now? Answer in one sentence.'), wake.score(rec)]); }
+  finally { await wake.stop(); }
+  on = false; await loop; report.concurrencyE = { totalMs: Date.now() - t0, task: task.end, wakePeak: w.peak, ramAvailMinMB: Math.min(...ram), ramAvailStartMB: ram[0], vramPeakMB: vram.length ? Math.max(...vram) : null };
+  console.log('E', report.concurrencyE); expect(task.end).toBe('done'); expect(w.peak).toBeGreaterThanOrEqual(0);
 }, 400_000);

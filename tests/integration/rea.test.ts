@@ -31,7 +31,7 @@ test('investigates a website in a private browser', async () => {
 }, 90_000);
 
 test.runIf(process.env.SLIPSTREAM_OLLAMA)('a local model explains the evidence; claims without evidence are marked unknown', async () => {
-  const m = createAdapter({ id: 'l', label: 'local', kind: 'ollama', model: process.env.SLIPSTREAM_MODEL ?? 'qwen3-vl:2b', baseUrl: process.env.SLIPSTREAM_OLLAMA, hasKey: false, coords: 'auto' }, null);
+  const m = createAdapter({ id: 'l', label: 'local', kind: 'ollama', model: process.env.SLIPSTREAM_MODEL ?? 'qwen3.5:2b-q4_K_M', baseUrl: process.env.SLIPSTREAM_OLLAMA, hasKey: false, coords: 'auto' });
   const i = await rea().start(target, 'How does it store credentials?', m).finished; console.log('ANSWER', i.answer, i.findings.map((f) => `${f.confidence}: ${f.title} [${f.evidence.length}]`)); expect(i.status).toBe('done'); expect(i.answer?.length).toBeGreaterThan(10); for (const f of i.findings) if (!f.evidence.length) expect(f.confidence).toBe('unknown');
 }, 120_000);
 

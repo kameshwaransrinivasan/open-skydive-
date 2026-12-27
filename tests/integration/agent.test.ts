@@ -1,30 +1,27 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test as base, vi } from 'vitest';
-import { Helper } from '../../src/main/helper';
 import { requireIdle } from './idle';
 
 // The whole app with a REAL model, real screen capture and real input, against our own fixture window.
-// The model: the Gemini model saved in SPIDY COMPUTER › Settings › Models (its key is copied, in memory, into a temporary
-// model that is deleted again afterwards), or a local server named by SLIPSTREAM_OLLAMA + SLIPSTREAM_MODEL. With neither,
-// the model tests are skipped; the screen tests still run. Pictures sent are of the test window only (one-app mode).
+// The model: Qwen3.5-2B, the only model SPIDY COMPUTER runs, on the local Ollama named by SLIPSTREAM_OLLAMA (tag: SLIPSTREAM_MODEL,
+// default qwen3.5:2b-q4_K_M). Without SLIPSTREAM_OLLAMA the model tests are skipped; the screen tests still run.
+// Pictures sent are of the test window only (one-app mode), and never leave this computer.
 const dir = mkdtempSync(join(tmpdir(), 'slip-e2e-')), file = join(dir, 'state.json'), out = resolve('test-results/agent'); mkdirSync(out, { recursive: true });
 const TITLE = 'SPIDY test window'; let app: ElectronApplication, panel: Page, ws: Page, fx: ChildProcess;
 const state = () => JSON.parse(readFileSync(file, 'utf8'));
-const real = join(process.env.APPDATA!, 'SPIDY COMPUTER', 'settings.json'), realSettings = existsSync(real) ? JSON.parse(readFileSync(real, 'utf8')) : null;
-const cloudCfg: any = process.env.SLIPSTREAM_OLLAMA ? null : realSettings?.models?.find((m: any) => m.id === realSettings.plannerId && m.kind === 'gemini' && m.hasKey) ?? realSettings?.models?.find((m: any) => m.kind === 'gemini' && m.hasKey) ?? null;
-const hasModel = !!process.env.SLIPSTREAM_OLLAMA || !!cloudCfg;
-const savedKey = async (id: string) => { const h = new Helper(resolve('resources/bin/spidy-helper.exe')); await h.start(); try { return await h.call<string | null>('vault.get', { name: `model-${id}` }); } finally { h.stop(); } };
+const MODEL = process.env.SLIPSTREAM_MODEL || 'qwen3.5:2b-q4_K_M';
+const hasModel = !!process.env.SLIPSTREAM_OLLAMA;
 /** Tests that need no model always run; the rest are skipped (and say so) when no model is available. */
 const test = (name: string, fn: () => Promise<void>, ms = 180_000) => base.skipIf(!hasModel && !/captures the real screen|one app only/.test(name))(name, fn, ms); // a local model may have to load first
 const page = (v: string) => vi.waitFor(() => { const p = app.windows().find((w) => w.url().includes(`view=${v}`)); if (!p) throw new Error('not yet'); return p; }, { timeout: 12_000 });
 const inApp = <T,>(f: (t: any, a: any) => T | Promise<T>, arg?: unknown) => app.evaluate(async (_e, [src, a]) => (0, eval)(`(${src})`)((globalThis as any).slipstreamTest, a), [f.toString(), arg] as const) as Promise<T>;
 const events = () => inApp((t) => t.agent.session?.events.map((e: any) => `${e.kind}${e.ok === false ? '!' : ''}: ${e.text}`) ?? []);
-// Pictures off spares a small local graphics card; with Gemini, pictures stay on so image understanding is part of every test.
-const pictures = (on: boolean) => ws.evaluate((v) => (window as any).slip.call('updateSettings', { sendScreenshots: v }), on || !!cloudCfg);
+// Pictures off spares a small local graphics card (4 GB); tests that need image understanding turn them on.
+const pictures = (on: boolean) => ws.evaluate((v) => (window as any).slip.call('updateSettings', { sendScreenshots: v }), on);
 const settled = (ms = 90_000) => vi.waitFor(async () => { const r = await inApp((t) => (t.agent.active || !t.agent.session ? '' : t.agent.state)); if (!r) throw new Error('still working'); return r; }, { timeout: ms, interval: 200 });
 
 beforeAll(async () => {
@@ -32,14 +29,13 @@ beforeAll(async () => {
   fx = spawn(resolve('resources/bin/spidy-fixture.exe'), [file, TITLE]);
   app = await _electron.launch({ args: ['.'], env: { ...process.env, SLIPSTREAM_TEST: '1', SLIPSTREAM_DATA: join(dir, 'profile') } as Record<string, string> });
   ws = await page('workspace'); panel = await page('panel'); await ws.waitForSelector('h1');
-  const cloud = cloudCfg ? { config: cloudCfg, key: await savedKey(cloudCfg.id) } : null; if (cloudCfg && !cloud?.key) throw new Error('The Gemini key is not in Credential Manager.');
   await ws.evaluate(async (arg) => {
-    const s = (window as any).slip, [url, model, cloud] = arg; await s.call('setConsent', 'screen', true); await s.call('setConsent', 'control', true);
-    if (cloud) await s.call('saveModel', { ...cloud.config, id: 'gemini-e2e', label: 'Gemini (test copy)', hasKey: false }, cloud.key, true); else if (url) await s.call('saveModel', { id: 'local', label: 'Local test model', kind: 'ollama', model, baseUrl: url, hasKey: false, coords: 'auto' }, null, true); await s.call('updateSettings', { cursorSpeed: 3, pace: 'fast', capture: 'app', captureApp: 'SPIDY test window' });
-  }, [process.env.SLIPSTREAM_OLLAMA ?? '', process.env.SLIPSTREAM_MODEL ?? '', cloud] as const);
+    const s = (window as any).slip, [url, model] = arg; await s.call('setConsent', 'screen', true); await s.call('setConsent', 'control', true);
+    if (url) await s.call('saveModel', { id: 'qwen35-2b', label: 'Qwen3.5-2B', kind: 'ollama', model, baseUrl: url, hasKey: false, coords: 'auto' }); await s.call('updateSettings', { cursorSpeed: 3, pace: 'fast', capture: 'app', captureApp: 'SPIDY test window' });
+  }, [process.env.SLIPSTREAM_OLLAMA ?? '', MODEL] as const);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('view=workspace'))!.minimize());
 }, 100_000);
-afterAll(async () => { writeFileSync(join(out, 'last-session.json'), JSON.stringify(await inApp((t) => t.agent.session).catch(() => null), null, 2)); if (cloudCfg) await ws?.evaluate(() => (window as any).slip.call('removeModel', 'gemini-e2e')).catch(() => {}); /* deletes the test copy of the key */ await app?.close(); fx?.kill(); }, 30_000);
+afterAll(async () => { writeFileSync(join(out, 'last-session.json'), JSON.stringify(await inApp((t) => t.agent.session).catch(() => null), null, 2)); await app?.close(); fx?.kill(); }, 30_000);
 afterEach(async (c) => { writeFileSync(join(out, `session-${c.task.name.replace(/\W+/g, '-').slice(0, 40)}.json`), JSON.stringify(await inApp((t) => t.agent.session).catch(() => null), null, 1)); });
 beforeEach(async () => { await inApp(async (t, title) => { await t.agent.stop('reset'); t.agent.newSession(); const w = (await t.live.windows()).find((x: any) => x.title === title); await t.helper.act('focusWindow', t.helper.epoch, { hwnd: w.hwnd }); }, TITLE); }, 30_000);
 
@@ -76,13 +72,11 @@ test('show me where: it draws, and clicks nothing', async () => {
   const o = app.windows().find((w) => w.url().includes('view=overlay'))!; await o.screenshot({ path: join(out, 'overlay.png'), omitBackground: true }); await settled(); console.log(await events()); expect(JSON.stringify(state())).toBe(before);
 });
 
-test('spoken words become a real click: Parakeet (live path), model, screen, action, check', async () => {
-  // A synthesised voice is played through SPIDY-STT's live path (VAD, partials, final, normalizer) in place of the device; everything after is the shipped path.
-  await pictures(false); await ws.evaluate(() => (window as any).slip.call('setConsent', 'microphone', true)); const wav = join(dir, 'say.wav');
-  execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono'); $s.SetOutputToWaveFile('${wav}', $f); $s.Speak('click the apply button'); $s.Dispose()`]);
-  const before = state().applied ?? 0; await inApp(async (t) => { t.state.listening = true; }); await inApp((t, w) => t.stt.replay(w), wav);
+test('words from the SPIDY link become a real click: model, screen, action, check (there is no speech-to-text)', async () => {
+  await pictures(false); const before = state().applied ?? 0;
+  await inApp((t) => { void t.instruct('click the apply button', { via: 'spidy' }); });
   await vi.waitFor(async () => { if (!(await inApp((t) => t.agent.session))) throw new Error('nothing was understood'); }, { timeout: 8000 }); await settled(); console.log(await events());
-  expect(await inApp((t) => t.agent.session.events.find((e: any) => e.kind === 'user')?.via)).toBe('voice');
+  expect(await inApp((t) => t.agent.session.events.find((e: any) => e.kind === 'user')?.via)).toBe('spidy');
   await vi.waitFor(() => expect(state().applied ?? 0).toBeGreaterThan(before), { timeout: 3000 });
 }, 120_000);
 test('Stop ends a running task at once', async () => { await pictures(false);
