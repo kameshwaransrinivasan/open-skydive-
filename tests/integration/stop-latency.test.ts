@@ -41,8 +41,9 @@ afterAll(() => {
 /** Starts a long `type` into the Notes box, lets it run ~300 ms, stops it with `trigger`, and returns the timings of that run. */
 async function oneRun(trigger: () => Promise<unknown>) {
   await h.act('focusWindow', h.epoch, { hwnd: win.hwnd });
-  await h.act('setValue', h.epoch, { element: notes.id, text: '' });
+  // The Notes box is multi-line and has no value pattern, so it is emptied with the keyboard.
   await h.act('click', h.epoch, { ...mid(notes.rect), bound: win.hwnd, speed: 4 });
+  await h.act('press', h.epoch, { keys: 'ctrl+a', bound: win.hwnd }); await h.act('press', h.epoch, { keys: 'delete', bound: win.hwnd });
   const { offset, rtt } = await h.clockOffset(5);
   const started = performance.now() + offset;
   const run = h.act('type', h.epoch, { text: TEXT, bound: win.hwnd, delayMs: 14 }).then(() => 'finished', (e) => e.code as string);

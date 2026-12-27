@@ -184,3 +184,70 @@ Ollama `/api/chat` has no video input (§1). Video therefore means **sampled fra
 ### Voice input: BLOCKED
 
 Qwen3.5-2B accepts no audio in any runtime (§1: model card, config.json, chat template, Ollama input "Text, Image"). Microphone input would need a speech-to-text engine, and the project rules prohibit one.
+
+---
+
+## 4. Repo prompt v0.3.0 (re-measured 27 December 2026)
+
+**What was run:**
+- **Source:** commit `cceee3c` (package version 0.3.0) plus its working-tree changes. The real `systemPrompt`, `turnPrompt`, `LineParser`/`parseLine`/`isAction` and `StreamGuard` were bundled from `src/` with the repo's esbuild. No prompt text was retyped.
+- **Request settings:** `SAMPLING` from `src/main/providers/ollama.ts:34` (0.7 / 0.8 / 20 / 1.5), `think:false`, num_ctx 8192, num_predict 400, `compact: true`, one request at a time. Every streamed chunk went through `StreamGuard`, and the request was aborted when the guard stopped, as `ollama.ts` does.
+- **Screens:** two new 1024×576 layouts, `tags_A.png` and `tags_B.png`. Each control carries a yellow tag whose number equals its `#N`, as the prompt promises. There are 8 controls: File, Edit, the Customer name field (which has the cursor), Save, Cancel, Open, Delete and Help. Their ids differ between the two layouts.
+- **Trials:** 20 guide and 20 action. In 10 of the action trials `engines` and `remember` were on.
+- **Raw files:** scratchpad `p2\results_v030.json`, `summary_v030.json`, `log_v030.txt`, `run2.mjs`, `repo.mjs` and `mkimg2.ps1`. The model was unloaded afterwards.
+
+| | Guide (20) | Action (20) | Action, plain (10) | Action, engines+remember (10) |
+|---|---|---|---|---|
+| Fully valid (≥1 command, 0 rejected lines) | **20 (100%)** | 19 (95%) | 9 | 10 |
+| Correct target #N (guide: drew only on the right #N) | **20 (100%)** | 14 (70%) | 7 | 7 |
+| Placeholder echoes | 0 | 0 | 0 | 0 |
+| `done` in the same reply as an action | 0 | **11 (55%)** | 4 | 7 |
+| `<think>`/`</think>` leaks | 0 | 1 | 1 | 0 |
+| Guard stops | 0 | 1 (`repeat`) | 1 | 0 |
+| Hit the 400-token limit | 0 | 0 | 0 | 0 |
+| Average tokens / time | 44 / 2.3 s | 20 / 1.3 s | 15 | 26 |
+
+### Findings
+
+1. **Guide mode works: 20/20 valid and correct.** The model used the tag numbers in every trial. The arrow labels are often whole sentences, which is harmless.
+2. **A stray `</think>` gets past `StreamGuard`.** One action reply was `set #4 "Globex" / type "Globex" / press ctrl+s / done …`, then `</think>`, then the same four lines again.
+   - The guard only drops text after an opening `<think>`. A closing tag with no opening one passes straight through, and so does the duplicate plan after it, because two copies stay under the repeat limit of 3.
+   - The parser rejects the `</think>` line itself, but the duplicated actions **would run twice**.
+   - The same behaviour was reproduced offline: `new StreamGuard().push('click #1\n</think>\n\nclick #1\n')` returns the whole text with `stopped = null`.
+3. **The "do not write done in the same reply as an action" rule is ignored 55% of the time.** The orchestrator already verifies a `done` that follows an action (`orchestrator.ts:287-289`, up to 2 checks), so this is mitigated in code rather than in the prompt.
+4. **`remember` is used without being asked: 4 of the 10 trials where it was offered.** Examples: `remember "new name: Globex"` and `remember "invoice editor is open in the taskbar"`. That breaks the rule "never remember … anything only seen on screen". The orchestrator offers `remember` whenever the memory hook exists (`orchestrator.ts:134`).
+5. **Editing a field:** only 1 of 4 "change the customer name" trials used `set #id "Globex"`. The others used `type "Globex"`, which would append to "Acme Ltd". Other action misses: `open "Invoice Editor…"` for "open a file" (2), `right #4` and `double #4` instead of `click`, and `press ctrl+s` for "cancel".
+
+### Prompt variant tested (20 action trials, `remember` off, one added rule)
+
+Raw results: `p2\results_v030_variant1.json`.
+- **Field edits:** `set #id "Globex"` was correct in **4 of 4** trials, against 1 of 4 before.
+- **Unsolicited `remember`:** 0 (it was not offered).
+- **Overall:** 15/20 correct and 17/20 valid. `done` with an action came in 12 of 20.
+- **Placeholder echoes:** 4 lines, such as `set #4 "New text"` and `fail "reason"`. The new parser rejected all of them, so that defence works.
+
+### Recommended changes
+
+```diff
+--- src/main/agent/prompt.ts (action rules)
+-- Write only the next commands you are sure of (at most 6).
++- To change the text in a field use set with the field's number, like the example; type only adds text at the cursor.
++- Write only the next commands you are sure of (at most 6).
+```
+The tested wording was `set #N "text"`. The wording above avoids writing a placeholder for the model to copy, and **it has not been measured itself**.
+
+```diff
+--- src/main/agent/orchestrator.ts:134 (offer remember only when asked)
+-  remember: !!this.hooks.remember,
++  remember: !!this.hooks.remember && /\b(remember|don'?t forget|keep in mind)\b|நினைவ|ninaivu|nyabagam/i.test([this.task, ...this.updates].join(' ')),
+```
+The same test should also gate the `case 'remember'` handler.
+
+```diff
+--- src/main/providers/guard.ts (end the stream on a stray </think>)
+-      const b = s.search(/<think>/i); if (b >= 0) { out += s.slice(0, b); s = s.slice(b + 7); this.inThink = true; continue; }
++      const b = s.search(/<think>/i), c = s.search(/<\/think>/i);
++      if (c >= 0 && (b < 0 || c < b)) { const t = this.emit(out + s.slice(0, c)); this.stopped ??= 'stray_think'; return t; }
++      if (b >= 0) { out += s.slice(0, b); s = s.slice(b + 7); this.inThink = true; continue; }
+```
+`'stray_think'` also has to be added to `GuardStop`. The point is that the plan repeated after `</think>` must never reach the parser.

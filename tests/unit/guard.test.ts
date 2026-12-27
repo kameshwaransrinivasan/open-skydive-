@@ -37,3 +37,10 @@ test('thinking text does not count towards the limits', () => {
   const g = new StreamGuard({ maxChars: 50, maxLine: 20, repeats: 3 });
   expect(run([`<think>${'x'.repeat(500)}\n${'same\n'.repeat(5)}</think>`, 'done "ok"'], g)).toBe('done "ok"'); expect(g.stopped).toBeNull();
 });
+
+test('a stray </think> with no opening tag ends the stream (measured: the model then repeated its whole answer)', () => {
+  const g = new StreamGuard();
+  const out = g.push('set #4 "Globex"\npress ctrl+s\n</th') + g.push('ink>\nset #4 "Globex"\npress ctrl+s\n') + g.end();
+  expect(out).toBe('set #4 "Globex"\npress ctrl+s\n');
+  expect(g.stopped).toBe('stray_think');
+});

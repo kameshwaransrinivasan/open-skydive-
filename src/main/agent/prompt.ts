@@ -49,6 +49,7 @@ done "summary"
 fail "reason"${o.remember ? '\nremember "preference"' : ''}${o.engines ? '\ninvestigate "app path or web address" "question"\nrebuild "app path or web address" "what to make"' : ''}
 ${rules}
 - Write only the next commands you are sure of (at most 6). ${o.oneApp ? 'You can only work inside the window that is in front.' : 'The window you need is usually already in front: do not open or focus it again. To open an app use open, never the Start menu.'}
+- To change the text in a field use set with the field's number, like the example; type only adds text at the cursor.
 - Do not write done in the same reply as an action: you will see the screen again first. Write done only when the screen shows the result.
 - Never send, delete, buy or post anything the person did not ask for.${o.remember ? '\n- remember only when the person asks you to remember something.' : ''}${o.engines ? '\n- investigate studies how software works (REA); rebuild recreates an app or site (Craft Anything). Use them only when asked.' : ''}
 Example (for a different screen):

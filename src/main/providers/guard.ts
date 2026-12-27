@@ -3,12 +3,14 @@
  *
  * - Thinking text never reaches the command parser: anything inside <think>…</think> (or an unclosed <think>) is dropped,
  *   so a command the model only *considered* can never run.
+ * - A </think> with no <think> before it means the model has lost the format (measured: it then repeated its whole answer),
+ *   so the stream ends there.
  * - Loops end the stream: the same line three times, a line that never ends, or more text than the answer may hold.
  * The guard stops reading; the caller aborts the request, so the GPU is released at once.
  */
 export interface GuardLimits { maxChars: number; maxLine: number; repeats: number }
 export const GUARD_DEFAULTS: GuardLimits = { maxChars: 6000, maxLine: 1200, repeats: 3 };
-export type GuardStop = 'repeat' | 'long_line' | 'too_long';
+export type GuardStop = 'repeat' | 'long_line' | 'too_long' | 'stray_think';
 
 export class StreamGuard {
   private inThink = false; private pending = ''; private line = ''; private total = 0; private seen = new Map<string, number>();
@@ -20,8 +22,10 @@ export class StreamGuard {
     let s = this.pending + chunk, out = ''; this.pending = '';
     for (;;) {
       if (this.inThink) { const e = s.search(/<\/think>/i); if (e < 0) { this.dropped += s.length; const keep = partialTag(s, '</think>'); this.pending = s.slice(s.length - keep); return this.emit(out); } this.dropped += e; s = s.slice(e + 8); this.inThink = false; continue; }
-      const b = s.search(/<think>/i); if (b >= 0) { out += s.slice(0, b); s = s.slice(b + 7); this.inThink = true; continue; }
-      const keep = partialTag(s, '<think>'); out += s.slice(0, s.length - keep); this.pending = s.slice(s.length - keep); return this.emit(out);
+      const c = s.search(/<\/think>/i), b = s.search(/<think>/i);
+      if (c >= 0 && (b < 0 || c < b)) { out += s.slice(0, c); this.pending = ''; const r = this.emit(out); this.stopped = this.stopped ?? 'stray_think'; return r; }
+      if (b >= 0) { out += s.slice(0, b); s = s.slice(b + 7); this.inThink = true; continue; }
+      const keep = Math.max(partialTag(s, '<think>'), partialTag(s, '</think>')); out += s.slice(0, s.length - keep); this.pending = s.slice(s.length - keep); return this.emit(out);
     }
   }
   end(): string { const p = this.inThink ? '' : this.pending; this.pending = ''; return this.emit(p); }
