@@ -118,3 +118,30 @@ The full working reports are in the session scratchpad: `agent1_codebase_audit.m
 6. **Test evidence:** all VERIFIED rows move to TESTED until the integration suites are re-run on the new build.
 
 The architecture that follows from these decisions is in `ARCHITECTURE_REPORT.md`.
+
+---
+
+# Phase 0, round 2: real-time voice directive (27 December 2026, night)
+
+The owner's newest directive **reverses** the "no STT" decision above. Its requirements:
+- Keep and improve the existing Parakeet Tamil Kili INT8 STT, adding incremental listening, early safe actions and continuous task context.
+- Keep Qwen3.5-2B as the only LLM.
+
+Five agents audited read-only. Their reports are in the session scratchpad (`voice\agent1_stt_baseline.md` … `agent5_safety_brain_qa.md`).
+
+| Area | Finding | Detail |
+|---|---|---|
+| STT | The engine is present at `G:\My Drive\SPIDY-STT`. Native streaming is **not possible** (encoder has no cache tensors; upstream says so). Rolling 1 s chunks with 6 s back and 2 s ahead: 280 ms per step, 18.8% word difference. 0.2.0's re-decode grows with the square of the length. | `STT_BASELINE_REPORT.md` |
+| Wake word, TTS, Brain | All three **missing** on this computer. TTS is reserved to the owner's friend. Brain exists only as archived library code with no pipe client. | `VOICE_BASELINE_REPORT.md` |
+| Intent (Qwen) | Qwen3.5-2B classifies speech types poorly (33–54% across 52 cases; 0 of 10 partials marked incomplete). It rewrites a stable clause well (21/24, ~180 ms). Rules pick the correction target 12/12. **Rules classify, Qwen rewrites.** Native tool calls parse correctly on 0.40.26, but the model chose wrongly 3 of 6 times, so the line protocol stays. | Agent 2 |
+| Execution | Actions have no IDs or memory past a turn. Every new instruction cancels the running step. Interrupted effects go unrecorded, so they get repeated. Website addresses open in the default browser in a new tab. Stop does not block a task that is already starting. | Agent 4 |
+| Observation | There is no observation while acting and no frame history. YouTube links lose their numbers (45 kept, links ranked last). There is no separate pointer and no neighbour lookup. Grabbing a frame costs 29 ms and 107 KB; a UIA snapshot of a Chromium page took up to 5 s. | Agent 3 |
+| Safety | 0.2.0's early open skipped `gate()` and Stop. "vendam" counted as a full stop. Audio from the media SPIDY plays can be heard as commands. Approval must stay a click. Audio must stay in memory only. | Agent 5 |
+
+**Bugs found and fixed during the audit** (commit `42c8d73`):
+1. **Helper restart:** after a helper restart the app's epoch was never reset, so every action was refused. Fixed in `helper.ts`.
+2. **Context size:** the context size changed per request, so Ollama reloaded the model (11.6 s each time). It is now one fixed num_ctx.
+
+**Conflict for the owner:** `C:\SPIDY-TRAINING\CLAUDE.md` says "Do not run any Qwen inference on my laptop", while SPIDY COMPUTER runs Qwen3.5-2B locally by the newer directive.
+
+The architecture that follows is in `REALTIME_VOICE_ARCHITECTURE.md` and `TASK_CONTEXT_DESIGN.md`.
