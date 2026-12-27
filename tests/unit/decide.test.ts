@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { UiElement } from '../../src/shared/types';
 import { parseLine } from '../../src/main/agent/commands';
-import { elementAt, gate, isForAgent, isGuide, isStop, type GateContext, namedControl, plainOpen } from '../../src/main/agent/decide';
+import { elementAt, gate, isForAgent, isGuide, isStop, type GateContext } from '../../src/main/agent/decide';
 
 const el = (role: string, name: string, x: Partial<UiElement> = {}): UiElement => ({ id: '1.0', role, name, rect: [0, 0, 10, 10], enabled: true, ...x });
 const ctx = (elements: UiElement[], x: Partial<GateContext> = {}): GateContext => ({ guide: false, elements, processName: 'notepad', windowTitle: 'Notes', task: '', private: false, ...x });
@@ -61,7 +61,7 @@ test('dangerous addresses and shortcuts', () => {
   const c = ctx([]);
   expect(v('open "file:///C:/x.exe"', c)).toBe('refuse');
   expect(v('open "ms-msdt:/id"', c)).toBe('refuse');
-  expect(v('open "https://example.com"', c)).toBe('allow');
+  expect(v('open "https://example.com"', ctx([], { words: 'look it up on example.com' }))).toBe('allow');
   expect(v('press win+r', c)).toBe('refuse');
   expect(v('press shift+delete', c)).toBe('confirm');
   expect(v('press shift+del', c)).toBe('confirm');
@@ -72,11 +72,61 @@ test('coordinate clicks are named by the smallest control there', () => {
   expect(elementAt(e, 10, 10)).toBe(0);
   expect(elementAt(e, 900, 900)).toBe(-1);
 });
-test('a request to open one app is recognised; anything more goes to the model', () => {
-  for (const [t, n] of [['Open Notepad.', 'Notepad'], ['please open the calculator', 'calculator'], ['Launch Visual Studio Code', 'Visual Studio Code'], ['start the Paint app', 'Paint']]) expect(plainOpen(t)).toBe(n);
-  for (const t of ['Open Notepad and type hello', 'open a new tab', 'open the File menu', 'open my email', 'open settings', 'open report.docx in Word', 'opening hours of the bank', 'open https://example.com']) expect(plainOpen(t)).toBeNull();
+
+// The confirms added in the Phase 2 safety review. Each case is a made-up window judged by the real gate.
+const chrome = (elements: UiElement[], x: Partial<GateContext> = {}) => ctx(elements, { processName: 'chrome', windowTitle: 'Checkout - Google Chrome', ...x });
+test('a click where no named control is asks first; a click on a named safe control does not', () => {
+  expect(gate({ op: 'click', at: { x: 400, y: 300 }, button: 'left', count: 1 }, ctx([], { unnamed: true })).kind).toBe('confirm');
+  expect(gate({ op: 'click', at: { x: 400, y: 300 }, button: 'left', count: 1 }, ctx([], { unnamed: false })).kind).toBe('allow');
+  expect(v('click #0', ctx([el('Button', 'Bold')]))).toBe('allow');
 });
-test('the control a show request names is found, and nothing is guessed', () => {
-  const E = (role: string, name: string): UiElement => ({ id: name, role, name, rect: [0, 0, 9, 9], enabled: true }), els = [E('Text', 'File menu'), E('Button', 'Profile'), E('MenuItem', 'File'), E('CheckBox', 'Dark mode')];
-  expect(namedControl('Show me where the File menu is', els)).toBe(2); expect(namedControl('where is dark mode?', els)).toBe(3); expect(namedControl('show me where the printer is', els)).toBe(-1); expect(namedControl('explain File', els)).toBe(-1);
+test('a drag with an end that is only a screen position asks first; between named controls it does not', () => {
+  expect(v('drag 10 10 200 200', ctx([]))).toBe('confirm');
+  expect(gate({ op: 'drag', from: { el: 0 }, to: { x: 5, y: 5 } }, ctx([el('ListItem', 'a.txt')])).kind).toBe('confirm');
+  expect(gate({ op: 'drag', from: { el: 0 }, to: { el: 1 } }, ctx([el('ListItem', 'a.txt'), el('ListItem', 'Folder')])).kind).toBe('allow');
+});
+test('Enter in a web form field asks first; in the address, search or find box it does not', () => {
+  expect(v('press enter', chrome([el('Edit', 'Card holder', { focused: true })]))).toBe('confirm');
+  expect(v('type "Ada Lovelace\\n"', chrome([el('Edit', 'Card holder', { focused: true })]))).toBe('confirm');
+  for (const n of ['Address and search bar', 'Search', 'Search Google or type a URL', 'Find in page']) {
+    expect(v('press enter', chrome([el('Edit', n, { focused: true })])), n).toBe('allow');
+    expect(v('type "python docs\\n"', chrome([el('Edit', n, { focused: true })])), n).toBe('allow');
+  }
+  expect(v('type "plain text"', chrome([el('Edit', 'Comment', { focused: true })]))).toBe('allow'); // no Enter, nothing is sent
+  expect(v('press enter', ctx([el('Edit', 'Name', { focused: true })]))).toBe('allow'); // not a browser
+});
+test('send and submit shortcuts ask first in any app', () => {
+  for (const k of ['ctrl+enter', 'alt+s', 'ctrl+shift+enter']) expect(v(`press ${k}`, ctx([])), k).toBe('confirm');
+  expect(v('press ctrl+s', ctx([]))).toBe('allow');
+});
+test('delete shortcuts ask first in messaging apps and browsers', () => {
+  for (const k of ['ctrl+d', 'ctrl+del', 'ctrl+shift+del']) {
+    expect(v(`press ${k}`, ctx([], { processName: 'Slack', windowTitle: 'general - Slack' })), k).toBe('confirm');
+    expect(v(`press ${k}`, chrome([])), k).toBe('confirm');
+  }
+  expect(v('press ctrl+d', ctx([]))).toBe('allow'); // Notepad: not a messaging app or a browser
+});
+test('typing a card, Aadhaar or IBAN-like number asks first, unless the person gave that number', () => {
+  for (const n of ['4111 1111 1111 1111', '4111-1111-1111-1111', '2345 6789 0123', 'GB33BUKB20201555555555']) {
+    expect(v(`type "${n}"`, ctx([el('Edit', 'Number', { focused: true })])), n).toBe('confirm');
+    expect(v(`type "${n}"`, ctx([el('Edit', 'Number', { focused: true })], { words: `fill in ${n}` })), n).toBe('allow');
+  }
+  expect(v('type "Order 12345 arrives on 27 Dec"', ctx([el('Edit', 'Notes', { focused: true })]))).toBe('allow');
+  expect(v('set #0 "4111111111111111"', ctx([el('Edit', 'Card')]))).toBe('confirm');
+});
+test('a web address the person did not name asks first; one they named opens', () => {
+  expect(v('open "https://evil.example.net/?q=secret"', ctx([], { words: 'open the python docs' }))).toBe('confirm');
+  expect(v('open "docs.python.org"', ctx([], { words: 'open docs.python.org please' }))).toBe('allow');
+  expect(v('open "https://www.youtube.com/results?search_query=cats"', ctx([], { words: 'search youtube for cats' }))).toBe('allow');
+  expect(v('open "https://youtube.evil.io"', ctx([], { words: 'search youtube for cats' }))).toBe('confirm');
+  expect(v('open "Notepad"', ctx([], { words: 'write a note' }))).toBe('allow'); // an app name is not a web address
+  expect(v('open "ms-settings:display"', ctx([]))).toBe('allow');
+});
+test('starting an email always asks first', () => {
+  expect(v('open "mailto:ravi@example.com"', ctx([], { words: 'email ravi@example.com' }))).toBe('confirm');
+});
+test('investigating a website asks first; a program on this computer does not', () => {
+  expect(v('investigate "https://example.com" "how does login work"', ctx([]))).toBe('confirm');
+  expect(v('investigate "www.example.com" "how does login work"', ctx([]))).toBe('confirm');
+  expect(v('investigate "C:\\\\Tools\\\\app.exe" "how does it save"', ctx([]))).toBe('allow');
 });

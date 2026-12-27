@@ -11,6 +11,6 @@ mkdirSync(out, { recursive: true });
 const csc = (target, file, name, refs) =>
   execFileSync(join(fw, 'csc.exe'), ['/nologo', '/optimize+', '/platform:x64', '/warn:3', `/target:${target}`, `/out:${join(out, name)}`, `/lib:${join(fw, 'WPF')}`, ...refs.map((r) => `/r:${r}`), join(root, 'native', file)], { stdio: 'inherit' });
 
-csc('exe', 'Helper.cs', 'slipstream-helper.exe', ['System.Core.dll', 'Microsoft.CSharp.dll', 'System.Web.Extensions.dll', 'System.Speech.dll', 'UIAutomationClient.dll', 'UIAutomationTypes.dll', 'WindowsBase.dll']);
-if (!process.argv.includes('--release')) csc('winexe', 'Fixture.cs', 'slipstream-fixture.exe', ['System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll']);
+csc('exe', 'Helper.cs', 'spidy-helper.exe', ['System.Core.dll', 'Microsoft.CSharp.dll', 'System.Web.Extensions.dll', 'UIAutomationClient.dll', 'UIAutomationTypes.dll', 'WindowsBase.dll']);
+if (!process.argv.includes('--release')) csc('winexe', 'Fixture.cs', 'spidy-fixture.exe', ['System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll']);
 console.log('native helper built');

@@ -1,49 +1,63 @@
 # Architecture
 
-Slipstream is an Electron app with one small native helper. It has its own name and mark; it follows the observable behaviour of OpenAI's Skydive but is not an OpenAI product.
+_Updated for 0.3.0 (27 December 2026): Qwen3.5-2B through local Ollama is the only model; speech-to-text, Gemini, LM Studio, the checking model and the fallback model were removed._
+
+SPIDY COMPUTER is an Electron app with one small native helper and one Python sidecar that uses the existing SPIDY wake-word engine. It follows the publicly observable behaviour of OpenAI's Skydive (SKYDIVE_REFERENCE_AUDIT.md), but it is not an OpenAI product. The detailed 0.3.0 design and its reasons are in ARCHITECTURE_REPORT.md and MODEL_COMPATIBILITY_REPORT.md.
 
 ```
- panel  overlay  workspace  capture (hidden)      renderer pages, sandboxed, one bundle, chosen by ?view=
-   │       │        │          │
-   └───────┴── api ─┴── frames, microphone PCM
-                │
-        main process (src/main/main.ts)
-   ┌────────────┼─────────────┬───────────────┬──────────────┐
- Orchestrator  Voice      provider        Rea / Craft      Store
- (agent/)     (voice.ts)  adapters        (engines/)       settings, sessions
-   │            │         (providers/)       │ MCP over stdio
- LiveDesktop    │                        rea-agents, craft-anything-cli
-   └──────┬─────┘
-   slipstream-helper.exe  (native/Helper.cs)  JSON lines over stdio
-   SendInput · input hooks · UI Automation · Credential Manager · offline speech
+ panel  overlay(s)  workspace  capture (hidden)        renderer pages: sandboxed, one bundle, chosen by ?view=
+   │        │          │           │ desktop stream → frames on demand
+   └────────┴── api ───┴───────────┘
+                 │
+          main process (src/main/main.ts)
+ ┌─────────────┬───────────────┬──────────────┬────────────────┬──────────────┬──────────┐
+ Orchestrator  spidy/voice     providers/     engines/         spidy/memory   Store
+ (agent/)      SpidyWakeWord   ollama         REA, Craft       spidy/bridge   settings,
+   │             │ JSON lines  (+ guard)      (MCP on stdio)   (named pipe)   sessions
+   │           sidecars/spidy_wakeword_host.py ─ C:\SPIDY-WakeWord\.venv  (Spidy / Hey Spidy; opens the panel)
+   │                           │
+   │                           └── Ollama on this computer (127.0.0.1:11434 by default) ── qwen3.5:2b-q4_K_M
+ LiveDesktop
+   └── spidy-helper.exe (native/Helper.cs), JSON lines on stdio
+       SendInput · low-level input hooks · Keep Focus · UI Automation · epochs
 ```
 
 ## Main decisions
 
 | Decision | Why |
 |---|---|
-| Electron and TypeScript, with a C# helper built by the compiler included in Windows | This computer has no Rust, MSVC or .NET SDK. Building needs only Node. |
-| Screen: a live Chromium desktop stream (Windows Graphics Capture or Desktop Duplication underneath) held by a hidden window | The stream stays open; frames are drawn from it on demand. No capture binary to maintain, and single windows and several displays work. |
-| Models receive **sampled frames**, not video | No adapter streams video. One frame goes with each planning turn. Between turns a 96×54 brightness signature is compared locally, to see whether an action changed anything and when the screen has settled. |
-| One command per line, run as each line ends | Works with any text model, needs no tool support, and the first action happens before the plan is complete. The idea comes from Freefall. |
-| Controls before coordinates | Commands name `#N` from the accessibility tree; the position is asked for again just before the click. Coordinates are the fallback. |
-| Epochs | Every action carries the number of the moment it was planned in. Stop, takeover or a new instruction raises the number, and the helper refuses older ones, so a late action cannot run. |
+| Electron and TypeScript, with a C# helper built by the compiler included in Windows | This computer has no Rust, MSVC or .NET SDK; building needs only Node |
+| **One model: Qwen3.5-2B in Ollama on this computer** | Owner directive. `createAdapter` refuses any other kind, any tag that is not `qwen3.5:2b[-quant]` (cloud tags included) and any address that is not 127.0.0.1, localhost or [::1] (`providers/index.ts` `assertQwen`). There is no fallback. |
+| **No speech-to-text** | Owner directive; Qwen3.5-2B has no audio input. Instructions are typed, or arrive over the SPIDY link. |
+| The wake word runs in the SPIDY engine's **own** venv as a sidecar | No duplicated models or code; the installer carries only one small `.py` file. It only opens the panel. |
+| A stream guard between the model and the parser (`providers/guard.ts`) | Removes `<think>` text, and stops a looping, endless or over-long answer before it can act twice |
+| Models receive **sampled frames**, not video | Ollama takes images; one JPEG per planning turn, only if the model reports vision |
+| One command per line, run as each line ends | The first action happens before the plan is complete. This parser shape was first seen in Freefall (MIT) during 0.1.x; no Freefall code or dependency exists. |
+| Controls before coordinates | Commands name `#N` from the accessibility tree; the position is read again just before the click. Drawings must be on a numbered control. A click where no named control is asks first. |
+| Epochs | Every action carries the number of the moment it was planned in. Stop, takeover or a new instruction raises the number, and the helper refuses older ones. |
+| Local safety gate | Every command is judged in code before it runs (English, Tamil and Tanglish), whatever the model says |
 
 ## The loop (`agent/orchestrator.ts`)
 
 1. **Observe**: windows, controls and one frame. Password boxes are blacked out before the picture leaves the capture window.
-2. **Understand and plan**: the prompt holds the task, anything added since, what happened so far, and the controls. The reply streams into `LineParser`.
-3. **Validate**: `gate()` in `agent/decide.ts` allows, asks or refuses. A click by coordinates is first matched to the control under it. Text on screen can only raise the risk.
-4. **Execute** through the helper, limited to the intended window.
-5. **Observe and verify**: wait for the picture to settle, read fields back, and record the outcome in words for the next turn.
-6. **Continue or recover**: a repeated command with no effect is refused after two tries; a `done` right after a failure is challenged; an optional checking model must agree that the task is finished.
+2. **Plan**: the prompt holds the task, anything added since, results so far, controls, custom instructions and remembered preferences. The reply streams through the guard into `LineParser`.
+3. **Gate**: `gate()` in `agent/decide.ts` allows, asks or refuses.
+4. **Act** through the helper, limited to the intended window. With Keep Focus, keyboard steps wait while you are typing to SPIDY, and focus returns to the panel after each step.
+5. **Settle and verify**: wait for the picture to settle and record the outcome. A step Windows does not answer in time is reported as "outcome unknown".
+6. **Finish**: when actions were taken, Qwen3.5-2B checks the final screen against the task. A NO sends it back to work; without a YES the answer says it could not be confirmed.
 
-New words during a task join the same session: the current stream is aborted and the next turn sees the original task plus the addition. "Show me" requests run in guide mode, where the gate refuses every action and only drawing and explaining remain.
+**Wake word.** "Spidy" / "Hey Spidy" shows the panel. Nothing is transcribed.
 
-## Windows and coordinates
-
-The helper and capture work in physical pixels; Electron pages work in scaled units. Each display has its own click-through overlay that converts from physical pixels. All floating windows are excluded from capture, so the model never sees Slipstream itself.
+**Takeover.** Input that is not SPIDY's own cancels the current step. The task resumes after the quiet time, or waits for Resume or a typed "continue" if automatic resume is off.
 
 ## Data on disk
 
-`%APPDATA%\Slipstream`: `settings.json`, `sessions/`, `investigations/` (report, evidence bundle, screenshot of a studied website), `rebuilds/`. Screen frames and audio are never written. Keys are in Windows Credential Manager under `Slipstream/model-<id>`. Engines are in `%LOCALAPPDATA%\Slipstream\engines`. Rebuilt projects go to `Documents\Slipstream Projects`.
+`%APPDATA%\SPIDY COMPUTER` holds:
+
+- `settings.json` (one model: Qwen3.5-2B)
+- `sessions/` (text only; kept in memory only when history is off)
+- `memory.json` (text preferences)
+- `spidy-link.token`
+- `investigations/`, `rebuilds/`
+
+On first start, Slipstream's settings and history are **copied** from `%APPDATA%\Slipstream`; that folder is left in place. Frames and audio are never written. SPIDY COMPUTER stores no keys; keys saved by earlier versions for removed models stay in Windows Credential Manager untouched (the start-up notice says so). Engines stay in `%LOCALAPPDATA%\Slipstream\engines` when already there. Rebuilt projects go to `Documents\SPIDY COMPUTER Projects`.

@@ -1,17 +1,19 @@
 import type { UiElement } from '../../shared/types';
 import type { Command } from './commands';
+import { isGuidePhrase, isStopPhrase, riskMulti } from '../spidy/language';
 
 /** Fast local decisions. No network, no model: these must answer before the next injected event. */
 
-const STOP = /^(?:(?:ok(?:ay)?|no|hey|please|slipstream)[,\s]+)*(?:stop|cancel|abort|halt|quit it|stop it|stop that|stop now|never ?mind)(?:\s+(?:that|it|now|please|everything|right there))?[.!\s]*$/i;
+const STOP = /^(?:(?:ok(?:ay)?|no|hey|please|spidy|hey spidy)[,\s]+)*(?:stop|cancel|abort|halt|quit it|stop it|stop that|stop now|never ?mind)(?:\s+(?:that|it|now|please|everything|right there))?[.!\s]*$/i;
 const FILLER = /^(?:u+h+|u+m+|h+m+|ah+|oh+|ok(?:ay)?|yeah|yep|right|so|well|like|thanks?(?: you)?|uh[ -]?huh|the|a|and|but|huh)?[.,!?\s]*$/i;
-export const isStop = (t: string) => STOP.test(t.trim());
+/** English, Tanglish and Tamil: "stop", "Stop Spidy", "niruthu", "நிறுத்து", "podhum"… */
+export const isStop = (t: string) => STOP.test(t.trim()) || isStopPhrase(t);
 export const isForAgent = (t: string) => t.trim().length > 1 && !FILLER.test(t.trim());
 
 const GUIDE = /^(?:(?:can|could|would) you |please |hey )*(?:show me|point (?:to|at|out)|where(?:'s| is| are| do| can)|how (?:do|can|would|should) (?:i|you|we)|what(?:'s| is| are| does)|which|why|explain|teach me|tell me|highlight|circle|walk me through|guide me|help me find)\b/i;
 const DO = /\b(?:for me|and (?:then )?(?:click|open|change|turn|set|do|press|type|send|run|enable|disable|switch|save)|go ahead|do it|just do)\b/i;
 /** Asked to show or explain rather than to act. In guide mode the gate refuses every action. */
-export const isGuide = (t: string) => GUIDE.test(t.trim()) && !DO.test(t) && !/^\s*(?:show me|find me)\s+(?:the )?(?:latest|news|results|videos?|pictures?|photos?|flights?)\b/i.test(t);
+export const isGuide = (t: string) => (GUIDE.test(t.trim()) || isGuidePhrase(t)) && !DO.test(t) && !/^\s*(?:show me|find me)\s+(?:the )?(?:latest|news|results|videos?|pictures?|photos?|flights?)\b/i.test(t);
 
 const RISK: [RegExp, string][] = [
   [/\b(?:send|sent|submit|reply(?: all)?|forward|post|publish|tweet|share|invite|comment)\b/i, 'sends or publishes something other people can see'],
@@ -20,12 +22,19 @@ const RISK: [RegExp, string][] = [
   [/\b(?:sign in|log ?in|sign up|password|passcode|authori[sz]e|grant access|allow access|accept (?:the )?terms|i agree|unsubscribe|cancel (?:my |your )?(?:subscription|membership|account|order)|close account|sign out)\b/i, 'changes account access or an agreement'],
   [/\b(?:shut ?down|restart|run as administrator|disable (?:antivirus|firewall|protection))\b/i, 'changes how the computer runs'],
 ];
-export const riskOf = (text: string): string | null => RISK.find(([r]) => r.test(text))?.[1] ?? null;
+/** Sensitive-action review in English, Tamil script and Tanglish. Labels on screen and typed text are both judged. */
+export const riskOf = (text: string): string | null => RISK.find(([r]) => r.test(text))?.[1] ?? riskMulti(text);
 const MESSAGING = /\b(?:whatsapp|slack|teams|discord|telegram|signal|messenger|outlook|gmail|mail|thunderbird|skype|zoom|messages|linkedin|twitter|instagram|facebook|reddit|chatgpt|claude|gemini)\b/i;
 const TERMINAL = /^(?:windowsterminal|cmd|powershell|pwsh|conhost|wsl|bash|mintty|alacritty|wezterm-gui)$/i;
 const SHELL_DANGER = /\b(?:rm\s+-\w*[rf]|rmdir|rd\s+\/s|del\s|erase\s|remove-item|format(?:-volume)?\s|diskpart|reg\s+(?:delete|add)|bcdedit|shutdown|stop-computer|restart-computer|takeown|icacls|cipher\s+\/w|vssadmin|invoke-expression|iex|curl[^|]*\|\s*(?:sh|bash|iex)|set-executionpolicy|net\s+user|git\s+push|npm\s+publish|clear-disk|mkfs|dd\s+if=)/i;
 
-export interface GateContext { guide: boolean; elements: UiElement[]; processName: string; windowTitle: string; task: string; private: boolean; ownWindow?: boolean }
+export interface GateContext { guide: boolean; elements: UiElement[]; processName: string; windowTitle: string; task: string; private: boolean; ownWindow?: boolean;
+  /** The person's own words in this task (task and follow-ups), to judge whether a web address came from them or from the screen. */
+  words?: string; /** A coordinate click that hits no known control: nothing tells what it would press. */ unnamed?: boolean }
+const BROWSER = /^(?:chrome|msedge|firefox|brave|opera|vivaldi|arc|iexplore)$/i;
+/** Card numbers, Aadhaar-style 12-digit ids, IBAN-like strings: typed private data deserves a look first. */
+const PRIVATE_NUMBER = /\b(?:\d[ -]?){13,19}\b|\b\d{4}\s?\d{4}\s?\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/;
+const hostOf = (u: string) => { try { return new URL(/^[a-z][\w+.-]*:/i.test(u) ? u : `https://${u}`).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
 export type Verdict = { kind: 'allow' } | { kind: 'confirm'; why: string } | { kind: 'refuse'; why: string };
 
 const ONE_APP = 'The person limited you to this one window, which is already open. Work with its controls: click #N, set #N "text", type or press.';
@@ -33,7 +42,7 @@ const NOT_A_FIELD = new Set(['Text', 'Button', 'CheckBox', 'RadioButton', 'Hyper
 const allow: Verdict = { kind: 'allow' };
 /** Every command passes here before it can reach the mouse or keyboard. Labels on screen can raise the risk, never lower it. */
 export function gate(c: Command, x: GateContext): Verdict {
-  if (['say', 'answer', 'ask', 'note', 'done', 'fail', 'box', 'circle', 'arrow', 'label', 'step', 'clear', 'wait', 'release'].includes(c.op)) return allow;
+  if (['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail', 'box', 'circle', 'arrow', 'label', 'step', 'clear', 'wait', 'release'].includes(c.op)) return allow;
   if (x.guide) return { kind: 'refuse', why: 'The person asked to be shown, not to have it done. Draw and explain instead.' };
   const el = (n: number | undefined) => (n === undefined ? undefined : x.elements[n]);
   const missing = (n: number): Verdict => ({ kind: 'refuse', why: `There is no control #${n} in the current list.` });
@@ -53,6 +62,9 @@ export function gate(c: Command, x: GateContext): Verdict {
         if (c.op === 'click' && r && ['Button', 'Hyperlink', 'MenuItem', 'ListItem', 'SplitButton', 'CheckBox', 'Custom', 'Group', 'Image'].includes(e.role)) return confirm(`Click “${e.name}” in ${x.windowTitle || 'this window'}.`, r);
       }
       if (c.op === 'drag' && ends.some((t) => 'el' in t && /recycle bin|trash/i.test(el(t.el)?.name ?? ''))) return confirm('Drag into the Recycle Bin.', 'may remove something');
+      if (c.op === 'drag' && ends.some((t) => !('el' in t))) return confirm('Drag between screen positions that are not named controls.', 'can move or drop something where it cannot be seen what it is');
+      // Nothing under the point has a name (canvas apps, icon-only buttons, some web content): it could be Send or Delete.
+      if (c.op === 'click' && x.unnamed) return confirm(`Click at a screen position in ${x.windowTitle || 'this window'} where no named control is.`, 'cannot be checked by name first, so it could be a Send, Delete or Buy button');
       return allow;
     }
     case 'type': case 'set': {
@@ -65,12 +77,16 @@ export function gate(c: Command, x: GateContext): Verdict {
       if (c.text.length > 4000) return { kind: 'refuse', why: 'Too long for one command. Split it.' };
       if (TERMINAL.test(x.processName)) { if (SHELL_DANGER.test(c.text)) return confirm(`Type this command: ${c.text.slice(0, 160)}`, 'can change or delete files and settings'); if (c.text.includes('\n')) return confirm(`Run this command: ${c.text.trim().slice(0, 160)}`, 'runs in a terminal'); }
       if (c.text.includes('\n') && MESSAGING.test(`${x.processName} ${x.windowTitle}`)) return confirm(`Type into ${x.windowTitle} and press Enter.`, 'may send a message');
+      if (c.text.includes('\n') && BROWSER.test(x.processName) && !/address|search|url|find/i.test(e?.name ?? x.elements.find((q) => q.focused)?.name ?? '')) return confirm(`Type into ${x.windowTitle} and press Enter.`, 'may submit a web form');
+      if (PRIVATE_NUMBER.test(c.text) && !PRIVATE_NUMBER.test(x.words ?? '')) return confirm(`Type “${c.text.slice(0, 60)}”.`, 'contains what looks like a card, account or ID number');
       return allow;
     }
     case 'press': {
       const k = c.keys.split('+').map((s) => (s === 'return' ? 'enter' : s === 'control' ? 'ctrl' : s === 'delete' ? 'del' : ['cmd', 'super', 'meta'].includes(s) ? 'win' : s)), has = (...a: string[]) => a.length === k.length && a.every((s) => k.includes(s));
       if (has('shift', 'del')) return confirm('Press Shift+Delete.', 'deletes permanently, without the Recycle Bin');
       if (has('del') && (/^explorer$/i.test(x.processName) || MESSAGING.test(x.processName))) return confirm(`Press Delete in ${x.windowTitle}.`, 'may remove the selected items');
+      if (has('ctrl', 'enter') || has('alt', 's') || has('ctrl', 'shift', 'enter')) return confirm(`Press ${c.keys} in ${x.windowTitle || 'this window'}.`, 'is a common send or submit shortcut');
+      if ((has('ctrl', 'd') || has('ctrl', 'del') || has('ctrl', 'shift', 'del')) && (MESSAGING.test(`${x.processName} ${x.windowTitle}`) || BROWSER.test(x.processName))) return confirm(`Press ${c.keys} in ${x.windowTitle || 'this window'}.`, 'may delete or discard something');
       if (x.private && (k.includes('win') || has('alt', 'tab') || has('alt', 'shift', 'tab') || has('alt', 'esc') || has('ctrl', 'esc') || has('ctrl', 'shift', 'esc'))) return { kind: 'refuse', why: ONE_APP };
       if (has('win', 'r') || has('win', 'x') || has('win', 'l') || has('ctrl', 'alt', 'del')) return { kind: 'refuse', why: 'That shortcut is not allowed. Use open "Name" for apps and settings.' };
       if (k.includes('enter')) {
@@ -78,6 +94,7 @@ export function gate(c: Command, x: GateContext): Verdict {
         const f = x.elements.find((e) => e.focused), r = f ? riskOf(f.name) : null;
         if (r && f && ['Button', 'Hyperlink', 'MenuItem', 'SplitButton'].includes(f.role)) return confirm(`Press Enter on “${f.name}”.`, r);
         if (MESSAGING.test(`${x.processName} ${x.windowTitle}`) && !/address|search|url/i.test(f?.name ?? '')) return confirm(`Press Enter in ${x.windowTitle}.`, 'may send a message');
+        if (BROWSER.test(x.processName) && f && f.role === 'Edit' && !/address|search|url|find/i.test(f.name)) return confirm(`Press Enter in “${f.name || 'a field'}” on ${x.windowTitle}.`, 'may submit a web form');
         const d = dialogRisk(); if (d) return confirm('Press Enter.', d);
       }
       return allow;
@@ -85,27 +102,19 @@ export function gate(c: Command, x: GateContext): Verdict {
     case 'open':
       if (x.private) return { kind: 'refuse', why: ONE_APP };
       if (/^[a-z][\w+.-]*:/i.test(c.name) && !/^(?:https?|mailto|ms-settings):/i.test(c.name)) return { kind: 'refuse', why: 'Only apps by name, and web, mail or Settings addresses, can be opened.' };
+      // A web address is opened without asking only when its site is one the person named. One read from the screen could
+      // carry what is on the screen out in its query string.
+      if (/^(?:https?:|mailto:)/i.test(c.name) || /^(?:www\.)?[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/|$)/i.test(c.name)) {
+        const h = hostOf(c.name), said = (x.words ?? x.task).toLowerCase(), site = h.split('.').slice(-2, -1)[0] ?? '';
+        if (/^mailto:/i.test(c.name)) return confirm(`Start an email to ${c.name.slice(7, 80)}.`, 'prepares a message to someone');
+        if (!h || !(said.includes(h) || (site.length > 2 && said.includes(site)))) return confirm(`Open ${c.name.slice(0, 120)}.`, 'is a web address you did not name, so it may have come from the screen');
+      }
       return allow;
-    case 'focus': case 'scroll': case 'hold': case 'investigate': return allow;
-    case 'rebuild': return confirm(`Start rebuilding ${c.target}.`, 'runs your coding agent, which writes code and uses your plan or credits');
+    case 'investigate': return /^(?:https?:|www\.)/i.test(c.target) ? confirm(`Investigate the website ${c.target.slice(0, 100)} with REA.`, 'loads and records that site in a browser') : allow;
+    case 'focus': case 'scroll': case 'hold': return allow;
+    case 'rebuild': return confirm(`Start rebuilding ${c.target}.`, 'runs Craft Anything with Qwen3.5-2B, which writes and builds code in your projects folder');
   }
   return { kind: 'refuse', why: 'Unknown command.' };
-}
-/** "Open Notepad" and nothing more: the app's name. Such a request needs no planning. */
-export function plainOpen(task: string): string | null {
-  const m = /^(?:please |can you |could you |hey )*(?:open|launch|start)(?: up)? (?:the )?([\p{L}\p{N}][\p{L}\p{N} .+&-]{1,40}?)(?: app| application)?(?: for me)?(?:,? please)?[.!?]*$/iu.exec(task.trim());
-  if (!m || /\b(?:and|then|in|on|with|to|from|a|an|new|my|this|that|it|file|folder|tab|menu|link|button|page|window|settings?|preferences|options|email|message|website)\b/i.test(m[1])) return null;
-  return m[1].trim();
-}
-/** The control a "show me where" request names, when the model explained but forgot to point. */
-export function namedControl(task: string, elements: UiElement[]): number {
-  const words = (s: string) => ` ${s.toLowerCase().replace(/&/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `, t = words(task); let best = -1, score = 0;
-  if (!/ (?:show me|where|point|highlight|circle|find) /.test(t)) return -1;
-  elements.forEach((e, i) => {
-    const n = words(e.name); if (n.trim().length < 3 || /^ (?:the|where|show|find|point|menu|button|circle|highlight) $/.test(n) || ['Text', 'Document', 'Pane', 'Window', 'Group', 'Image'].includes(e.role) || !t.includes(n)) return;
-    const s = n.length + (t.includes(`${n}menu `) && /Menu/.test(e.role) ? 5 : 0) + (t.includes(`${n}button `) && e.role === 'Button' ? 5 : 0); if (s > score) { best = i; score = s; }
-  });
-  return best;
 }
 /** The smallest known control that contains a point: names a coordinate click so the gate can judge it. */
 export function elementAt(elements: UiElement[], x: number, y: number): number {

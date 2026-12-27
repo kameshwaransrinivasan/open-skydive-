@@ -1,6 +1,6 @@
 /**
  * The planner's output language: one command per line, run as soon as the line is complete, so acting starts while
- * the model is still writing. The line-per-command idea comes from Freefall (MIT); this parser is our own.
+ * the model is still writing. This parser is SPIDY COMPUTER's own.
  */
 export type Target = { el: number } | { x: number; y: number };
 export type Command =
@@ -11,12 +11,26 @@ export type Command =
   | { op: 'type'; text: string; el?: number } | { op: 'set'; el: number; text: string }
   | { op: 'press'; keys: string } | { op: 'wait'; ms: number }
   | { op: 'hold'; key: string } | { op: 'release' }
-  | { op: 'box' | 'circle'; at: { el: number } | { x: number; y: number; w: number; h: number }; label?: string }
-  | { op: 'arrow'; from: { x: number; y: number } | null; at: Target; label?: string }
-  | { op: 'label'; at: Target; text: string } | { op: 'step'; n: number; at: Target; label?: string } | { op: 'clear' }
-  | { op: 'say' | 'answer' | 'ask' | 'note' | 'done' | 'fail'; text: string }
+  | ({ op: 'box' | 'circle'; at: { el: number } | { x: number; y: number; w: number; h: number }; label?: string } & Colours)
+  | ({ op: 'arrow'; from: { x: number; y: number } | null; at: Target; label?: string } & Colours)
+  | ({ op: 'label'; at: Target; text: string } & Colours) | ({ op: 'step'; n: number; at: Target; label?: string } & Colours) | { op: 'clear' }
+  | { op: 'say' | 'answer' | 'ask' | 'note' | 'remember' | 'done' | 'fail'; text: string }
   | { op: 'investigate'; target: string; question: string } | { op: 'rebuild'; target: string; request: string };
 
+ /** Optional colours on a drawing: `circle #3 "File" red`, `label #3 "Here" text white bg black`. */
+export interface Colours { color?: string; textColor?: string; background?: string }
+const COLOURS: Record<string, string> = { red: '#ff3b30', green: '#34c759', blue: '#0a84ff', yellow: '#ffd60a', orange: '#ff9f0a', purple: '#bf5af2', pink: '#ff375f', white: '#ffffff', black: '#000000', grey: '#8e8e93', gray: '#8e8e93', cyan: '#32d2f5' };
+function colours(words: string[]): Colours {
+  const out: Colours = {}, hex = (w: string | undefined) => (w ? COLOURS[w.toLowerCase()] ?? (/^[0-9a-f]{6}$/i.test(w) ? `#${w.toLowerCase()}` : undefined) : undefined);
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i].toLowerCase();
+    if ((w === 'text' || w === 'fg') && hex(words[i + 1])) out.textColor = hex(words[++i]);
+    else if ((w === 'bg' || w === 'background' || w === 'on') && hex(words[i + 1])) out.background = hex(words[++i]);
+    else if (hex(w) && !out.color) out.color = hex(w);
+  }
+  return out;
+}
+const PLACEHOLDERS = new Set(['window title', 'new text', 'text', 'label', 'note', 'status', 'question', 'sentence', 'summary', 'reason', 'preference', 'app path or web address', 'what to make', 'your answer']);
 type Tok = { s: string } | { n: number } | { id: number } | { w: string };
 function lex(line: string): Tok[] | null {
   const out: Tok[] = []; const re = /\s*(?:"((?:[^"\\]|\\.)*)"|#(\d+)|(-?\d+(?:\.\d+)?)(?=[\s,]|$)|([^\s",]+))[\s,]*/y; let i = 0;
@@ -37,6 +51,8 @@ export function parseLine(raw: string): Command | null {
   const strs = t.flatMap((x) => ('s' in x ? [x.s] : [])), nums = t.flatMap((x) => ('n' in x ? [x.n] : [])), ids = t.flatMap((x) => ('id' in x ? [x.id] : [])), words = t.flatMap((x) => ('w' in x ? [x.w] : []));
   const pt = (i = 0): Target | null => (ids.length > i ? { el: ids[i] } : nums.length >= i * 2 + 2 ? { x: nums[i * 2], y: nums[i * 2 + 1] } : null);
   const text = strs[0] ?? (rest.startsWith('"') ? rest.slice(1) : rest), label = strs[0];
+  // A small model can copy the command menu itself ("focus \"Window title\"", "done \"summary\""). Such a line is not a command.
+  if (strs.some((x) => PLACEHOLDERS.has(x.trim().toLowerCase())) || /^(?:x y|#n|n)$/i.test(rest.trim())) return null;
   switch (op) {
     case 'open': return text ? { op, name: text } : null;
     case 'focus': case 'switch': return text ? { op: 'focus', title: text } : null;
@@ -61,16 +77,16 @@ export function parseLine(raw: string): Command | null {
     case 'hold': return words[0] && /^(mouse|shift|ctrl|control|alt)$/i.test(words[0]) ? { op, key: words[0].toLowerCase() } : null;
     case 'release': return { op };
     case 'box': case 'circle': case 'highlight': {
-      const o = op === 'circle' ? 'circle' : 'box';
-      if (ids.length) return { op: o, at: { el: ids[0] }, label };
-      if (o === 'circle' && nums.length === 3) return { op: o, at: { x: nums[0] - nums[2], y: nums[1] - nums[2], w: nums[2] * 2, h: nums[2] * 2 }, label };
-      return nums.length >= 4 ? { op: o, at: { x: nums[0], y: nums[1], w: nums[2], h: nums[3] }, label } : null;
+      const o = op === 'circle' ? 'circle' : 'box', k = colours(words);
+      if (ids.length) return { op: o, at: { el: ids[0] }, label, ...k };
+      if (o === 'circle' && nums.length === 3) return { op: o, at: { x: nums[0] - nums[2], y: nums[1] - nums[2], w: nums[2] * 2, h: nums[2] * 2 }, label, ...k };
+      return nums.length >= 4 ? { op: o, at: { x: nums[0], y: nums[1], w: nums[2], h: nums[3] }, label, ...k } : null;
     }
-    case 'arrow': case 'point': { if (ids.length) return { op: 'arrow', from: null, at: { el: ids[0] }, label }; if (nums.length >= 4) return { op: 'arrow', from: { x: nums[0], y: nums[1] }, at: { x: nums[2], y: nums[3] }, label }; const at = pt(); return at && { op: 'arrow', from: null, at, label }; }
-    case 'label': { const at = pt(); return at && strs.length ? { op, at, text: strs[0] } : null; }
-    case 'step': { const at = ids.length ? { el: ids[0] } : nums.length >= 3 ? { x: nums[1], y: nums[2] } : null; return at ? { op, n: nums[0] ?? 1, at, label } : null; }
+    case 'arrow': case 'point': { const k = colours(words); if (ids.length) return { op: 'arrow', from: null, at: { el: ids[0] }, label, ...k }; if (nums.length >= 4) return { op: 'arrow', from: { x: nums[0], y: nums[1] }, at: { x: nums[2], y: nums[3] }, label, ...k }; const at = pt(); return at && { op: 'arrow', from: null, at, label, ...k }; }
+    case 'label': case 'note_on': { const at = pt(); return at && strs.length ? { op: 'label', at, text: strs[0], ...colours(words) } : null; }
+    case 'step': { const at = ids.length ? { el: ids[0] } : nums.length >= 3 ? { x: nums[1], y: nums[2] } : null; return at ? { op, n: nums[0] ?? 1, at, label, ...colours(words) } : null; }
     case 'clear': return { op };
-    case 'say': case 'answer': case 'ask': case 'note': case 'done': case 'fail': return { op, text };
+    case 'say': case 'answer': case 'ask': case 'note': case 'remember': case 'done': case 'fail': return { op, text };
     case 'investigate': return strs.length >= 2 ? { op, target: strs[0], question: strs[1] } : null;
     case 'rebuild': return strs.length >= 2 ? { op, target: strs[0], request: strs[1] } : null;
   }
@@ -82,11 +98,11 @@ export class LineParser {
   private buf = ''; rejected: string[] = [];
   push(chunk: string): Command[] { this.buf += chunk; const parts = this.buf.split('\n'); this.buf = parts.pop()!; return parts.flatMap((l) => this.one(l)); }
   end(): Command[] { const l = this.buf; this.buf = ''; return this.one(l); }
-  private one(l: string): Command[] { const s = l.trim(); if (!s || /^```\w*$/.test(s)) return []; const c = parseLine(s); if (!c) this.rejected.push(s.slice(0, 120)); return c ? [c] : []; }
+  private one(l: string): Command[] { const s = l.trim(); if (!s || /^```\w*$/.test(s)) return []; const c = parseLine(s); if (!c) this.rejected.push(s.slice(0, 400)); return c ? [c] : []; }
 }
 
 export const DRAWS = new Set(['box', 'circle', 'arrow', 'label', 'step', 'clear']);
-export const TALKS = new Set(['say', 'answer', 'ask', 'note', 'done', 'fail']);
+export const TALKS = new Set(['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail']);
 export const isAction = (c: Command) => !DRAWS.has(c.op) && !TALKS.has(c.op) && c.op !== 'wait';
 export function describe(c: Command, name?: (el: number) => string): string {
   const at = (t: Target | null) => (!t ? '' : 'el' in t ? `“${name?.(t.el) || `#${t.el}`}”` : `(${Math.round(t.x)}, ${Math.round(t.y)})`), short = (s: string) => (s.length > 60 ? s.slice(0, 60) + '…' : s).replace(/\n/g, ' ⏎ ');

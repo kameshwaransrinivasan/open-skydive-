@@ -25,3 +25,6 @@ test-results/
 *.sqlite*
 Thumbs.db
 Desktop.ini
+
+# Graphify (development tool) cache; graph.html, graph.json and GRAPH_REPORT.md are kept
+graphify-out/cache/

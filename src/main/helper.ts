@@ -4,9 +4,28 @@ import { createInterface } from 'node:readline';
 
 export class HelperError extends Error { constructor(public code: string, message: string) { super(message); } }
 
+/** Stop-latency clock readings from the helper. All times are milliseconds on the helper's own monotonic clock; -1 means never. */
+export interface HelperTiming {
+  now: number;
+  /** The last input event an action injected (key, button, move, wheel). Releases made while stopping are not counted here. */
+  lastInjectAt: number;
+  /** The last release made while stopping (a held key or button let go). */
+  lastReleaseAt: number;
+  /** When the last cancel took effect (Stop, Esc twice, takeover, new instruction, lost hooks). */
+  cancelAt: number;
+  cancelReason: string | null;
+  injected: number; epoch: number; acting: boolean; hooks: boolean;
+}
+export interface CancelResult { epoch: number; released: string[]; cancelAt: number; lastInjectAt: number; now: number }
+
+/** Reads have their own time limits inside the helper; this is only a net under them, for a helper that stops answering. */
+const READ_LIMIT_MS = 30_000;
+
 /** Client for native/Helper.cs. Tracks the control epoch so an action planned before a stop can never run after it. */
 export class Helper extends EventEmitter {
   epoch = 1;
+  /** The reply to the most recent cancel, with its timing. */
+  lastCancel: CancelResult | null = null;
   private child: ChildProcessWithoutNullStreams | null = null;
   private seq = 0;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
@@ -36,14 +55,43 @@ export class Helper extends EventEmitter {
     });
   }
 
-  call<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  /**
+   * One request. Actions (`act.*`) have no client time limit: they end when done, refused, or cancelled by epoch.
+   * Anything else is given up after `limitMs` (default 30 s) with code `timeout`; its late reply, if any, is dropped.
+   */
+  call<T = any>(method: string, params: Record<string, unknown> = {}, limitMs = method.startsWith('act.') ? 0 : READ_LIMIT_MS): Promise<T> {
     const child = this.child; if (!child) return Promise.reject(new HelperError('helper_exit', 'The desktop helper is not running.'));
     const id = ++this.seq;
-    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); child.stdin.write(JSON.stringify({ id, method, params }) + '\n'); });
+    return new Promise<T>((resolve, reject) => {
+      let timer: NodeJS.Timeout | null = null;
+      const done = () => { if (timer) clearTimeout(timer); };
+      this.pending.set(id, { resolve: (v) => { done(); resolve(v); }, reject: (e) => { done(); reject(e); } });
+      if (limitMs > 0) timer = setTimeout(() => { if (this.pending.delete(id)) reject(new HelperError('timeout', `The desktop helper did not answer ${method} within ${Math.round(limitMs / 1000)} s.`)); }, limitMs);
+      child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+    });
   }
   notify(method: string, params: Record<string, unknown>) { this.child?.stdin.write(JSON.stringify({ method, params }) + '\n'); }
 
   act<T = any>(kind: string, epoch: number, params: Record<string, unknown> = {}): Promise<T> { return this.call('act.' + kind, { ...params, epoch }); }
-  async cancel(reason: string): Promise<number> { const r = await this.call<{ epoch: number }>('cancel', { reason }); this.epoch = Math.max(this.epoch, r.epoch); return this.epoch; }
+  /** Stops whatever runs now and voids everything planned before. Handled at once by the helper, never queued behind an action. */
+  async cancel(reason: string): Promise<number> {
+    const r = await this.call<CancelResult>('cancel', { reason }, 5000); this.lastCancel = r;
+    this.epoch = Math.max(this.epoch, r.epoch); return this.epoch;
+  }
+  /** Stop-latency readings, answered at once (never queued). */
+  /** Stop timing. Also brings the epoch up to date, in case an event carrying it was missed. */
+  async timing(): Promise<HelperTiming> { const t = await this.call<HelperTiming>('timing', {}, 5000); this.epoch = Math.max(this.epoch, t.epoch); return t; }
+  /**
+   * Maps this process's `performance.now()` onto the helper clock: helper time ≈ local time + offset.
+   * Uses the fastest of a few round trips; `rtt` bounds the error (± rtt / 2).
+   */
+  async clockOffset(samples = 5): Promise<{ offset: number; rtt: number }> {
+    let best = { offset: 0, rtt: Infinity };
+    for (let i = 0; i < samples; i++) {
+      const a = performance.now(), t = await this.timing(), b = performance.now();
+      if (b - a < best.rtt) best = { offset: t.now - (a + b) / 2, rtt: b - a };
+    }
+    return best;
+  }
   stop() { this.closing = true; this.child?.stdin.end(); const c = this.child; setTimeout(() => c?.kill(), 1500).unref(); }
 }

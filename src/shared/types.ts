@@ -3,41 +3,62 @@ export type Rect = [x: number, y: number, w: number, h: number];
 export interface WindowInfo { hwnd: number; title: string; process: string; pid: number; className: string; minimized: boolean; foreground: boolean; rect: Rect }
 export interface UiElement { id: string; role: string; name: string; rect: Rect; enabled: boolean; automationId?: string; focused?: boolean; password?: boolean; value?: string; state?: string }
 
-export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'openrouter' | 'compatible' | 'ollama';
-export interface Capabilities { text: boolean; streaming: boolean; tools: boolean | 'unknown'; structured: boolean | 'unknown'; images: boolean | 'unknown'; audioInput: boolean | 'unknown'; realtimeAudio: boolean; realtimeVideo: boolean; note?: string }
-export interface ModelConfig { id: string; label: string; kind: ProviderKind; model: string; baseUrl?: string; hasKey: boolean; coords: 'auto' | 'pixels' | 'norm1000'; capabilities?: Capabilities }
+/** The only runtime: Ollama on this computer, serving Qwen3.5-2B. */
+export type ProviderKind = 'ollama';
+export interface Capabilities { text: boolean; streaming: boolean | 'unknown'; streamChunks?: number; firstTokenMs?: number; tools: boolean | 'unknown'; structured: boolean | 'unknown'; images: boolean | 'unknown'; audioInput: boolean | 'unknown'; realtimeAudio: boolean; realtimeVideo: boolean; note?: string }
+/** A picture the person gave with an instruction. Held in memory for the task only; never written to disk. */
+export interface Attachment { mediaType: 'image/jpeg' | 'image/png'; base64: string; name?: string }
+/** Memory limits for Qwen3.5-2B in Ollama. Defaults suit 8 GB RAM / 4 GB VRAM: 8192 context (measured 100% on the GPU, 2.7 GB peak), 512 output, unload after 2 idle minutes. */
+export interface LocalLimits { contextTokens?: number; maxOutput?: number; keepAliveMin?: number }
+export const LOCAL_DEFAULTS: Required<LocalLimits> = { contextTokens: 8192, maxOutput: 512, keepAliveMin: 2 };
+/** What Ollama reports about itself and one model (Settings › Models). VRAM figures come from Ollama's /api/ps and nvidia-smi. */
+export interface OllamaStatus { running: boolean; error?: string; version?: string; base: string; model: string; downloaded: boolean; sizeBytes?: number; quantization?: string; parameters?: string; family?: string;
+  loaded: boolean; loadedBytes?: number; vramBytes?: number; gpuPercent?: number; expiresAt?: string; contextLength?: number; others: string[]; system: { ramAvailableMB: number; ramTotalMB: number; gpu?: { name: string; vramUsedMB: number; vramTotalMB: number; utilization: number } } }
+/** The Qwen3.5-2B model settings. `kind` is always 'ollama' and `model` a qwen3.5:2b tag; main.ts refuses anything else. */
+export interface ModelConfig { id: string; label: string; kind: ProviderKind; model: string; baseUrl?: string; hasKey: boolean; coords: 'auto' | 'pixels' | 'norm1000'; capabilities?: Capabilities; local?: LocalLimits }
 
 export interface Settings {
-  shortcut: string; listenOnOpen: boolean;
+  shortcut: string; stopShortcut: string;
   cursorSpeed: number; pace: 'deliberate' | 'balanced' | 'fast';
+  keepFocus: boolean; autoResume: boolean; resumeAfterMs: number;
   overlay: { text: string; background: string; accent: string; fontSize: number; companion: boolean };
   panelPosition: 'left' | 'center' | 'right';
   theme: 'system' | 'light' | 'dark';
-  microphoneId: string; speech: 'windows' | 'provider'; speechLanguage: string; speechConfigId: string; speechModel: string;
-  capture: 'display' | 'app'; captureApp: string; sendScreenshots: boolean;
-  customInstructions: string;
-  models: ModelConfig[]; plannerId: string; deciderId: string; fallbackId: string;
+  /** Wake word only (a keyword spotter; there is no speech-to-text). Muted: the wake word hears nothing. */
+  wakeWord: boolean; micMuted: boolean;
+  /** `displayId`: the monitor SPIDY looks at; null = the monitor of the active window. */
+  capture: 'display' | 'app'; captureApp: string; displayId: number | null; sendScreenshots: boolean;
+  /** Session history on disk. Off: sessions live in memory only and are gone when SPIDY COMPUTER closes. */
+  keepHistory: boolean;
+  customInstructions: string; memory: { enabled: boolean };
+  models: ModelConfig[]; plannerId: string;
   consent: { screen: boolean; microphone: boolean; control: boolean };
   projectsDir: string;
+  spidy: { wakeRoot: string; bridge: boolean };
 }
 
 export type RunState = 'idle' | 'observing' | 'thinking' | 'acting' | 'paused' | 'confirming' | 'stopped' | 'done' | 'failed';
-export interface TaskEvent { at: number; kind: 'user' | 'say' | 'answer' | 'action' | 'result' | 'error' | 'state' | 'note'; text: string; ok?: boolean }
+export interface TaskEvent { at: number; kind: 'user' | 'say' | 'answer' | 'action' | 'result' | 'error' | 'state' | 'note'; text: string; ok?: boolean; raw?: string; via?: 'voice' | 'text' | 'spidy'; pictures?: number }
 export interface Session { id: string; title: string; createdAt: number; updatedAt: number; state: RunState; events: TaskEvent[]; usage: { input: number; output: number; costUsd: number | null }; reaId?: string; rebuildId?: string }
 
 export interface Confirmation { id: string; title: string; detail: string }
 export interface PanelState {
-  run: RunState; status: string; listening: boolean; micLevel: number; partial: string; captureActive: boolean;
-  confirmation: Confirmation | null; answer: string; error: string; sessionId: string | null; modelLabel: string; ready: { model: boolean; consent: boolean }; shortcut: string; theme: Settings['theme'];
+  run: RunState; status: string; captureActive: boolean;
+  confirmation: Confirmation | null; answer: string; error: string; sessionId: string | null; modelLabel: string; modelLocal: boolean; ready: { model: boolean; consent: boolean }; shortcut: string; theme: Settings['theme'];
+  /** Microphone mute and wake-word state. There is no speech-to-text, so no transcript fields exist. */
+  muted: boolean; wake: string;
 }
 
 // Everything drawn on the overlay, in physical screen pixels.
+/** Per-drawing colours (CSS hex). Absent: the person's overlay colours from Settings. `el` is the UI Automation id of the control
+ *  the drawing marks, so it can follow that control if its window moves. */
+export interface DrawStyle { color?: string; textColor?: string; background?: string; el?: string }
 export type Drawing =
-  | { id: string; kind: 'box' | 'circle'; rect: Rect; label?: string; ttl?: number }
-  | { id: string; kind: 'arrow'; from: [number, number]; to: [number, number]; label?: string; ttl?: number }
-  | { id: string; kind: 'label'; at: [number, number]; label: string; ttl?: number }
-  | { id: string; kind: 'step'; at: [number, number]; n: number; label?: string; ttl?: number }
-  | { id: string; kind: 'line'; points: [number, number][]; ttl?: number };
+  | ({ id: string; kind: 'box' | 'circle'; rect: Rect; label?: string; ttl?: number } & DrawStyle)
+  | ({ id: string; kind: 'arrow'; from: [number, number]; to: [number, number]; label?: string; ttl?: number } & DrawStyle)
+  | ({ id: string; kind: 'label'; at: [number, number]; label: string; ttl?: number } & DrawStyle)
+  | ({ id: string; kind: 'step'; at: [number, number]; n: number; label?: string; ttl?: number } & DrawStyle)
+  | ({ id: string; kind: 'line'; points: [number, number][]; ttl?: number } & DrawStyle);
 export interface OverlayUpdate { drawings?: Drawing[]; cursor?: { x: number; y: number; ms: number; visible: boolean; label?: string; click?: number }; style?: Settings['overlay'] }
 
 export interface Finding { title: string; detail: string; confidence: 'observed' | 'inferred' | 'unknown'; evidence: string[] }
@@ -52,3 +73,6 @@ export interface Rebuild {
   note?: string; error?: string; check?: unknown; activity: string[]; waiting: { id: string; kind: string; text: string; choices: string[] }[]; investigationId?: string; preview?: string;
 }
 export interface EngineStatus { rea: { installed: boolean; version: string; detail: string }; craft: { installed: boolean; version: string; detail: string; builder: string }; busy: string | null }
+
+/** One thing SPIDY COMPUTER remembers about the person. Text only; never screen or audio. */
+export interface MemoryItem { id: string; text: string; source: 'person' | 'agent' | 'spidy'; createdAt: number; updatedAt: number }

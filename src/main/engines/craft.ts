@@ -15,15 +15,15 @@ export class Craft {
   private mcp: McpClient | null = null; private connecting: Promise<McpClient> | null = null; private timer: NodeJS.Timeout | null = null; private polling = false;
   constructor(private engines: Engines, private dir: string, private projectsDir: () => string, private changed: (r: Rebuild) => void) { mkdirSync(dir, { recursive: true }); }
   private async client(): Promise<McpClient> {
-    if (this.mcp?.alive) return this.mcp; if (!existsSync(this.engines.craftCli)) throw new Error('Craft Anything is not installed yet. Install it in Settings → Engines.');
-    // --allow-run is Craft's consent switch for running a coding agent. Slipstream asks the person before every start.
+    if (this.mcp?.alive) return this.mcp; if (!existsSync(this.engines.craftCli)) throw new Error('Craft Anything is not installed yet. Install it in Settings → Integrations.');
+    // --allow-run is Craft's consent switch for running a coding agent. SPIDY COMPUTER asks the person before every start.
     return (this.connecting ??= this.engines.ensureBuilder().then(() => new McpClient(this.engines.craftCli, ['mcp', '--all-tools', '--allow-run'], { env: this.engines.craftEnv, cwd: this.engines.craftConfig }).connect()).then((m) => (this.mcp = m)).finally(() => { this.connecting = null; }));
   }
   private async call(tool: string, args: Record<string, unknown>, ms?: number) { const r = await (await this.client()).call(tool, args, ms); if (!r.ok) throw new Error([r.data?.error?.message ?? r.data?.message ?? r.text, r.data?.error?.remediation ?? r.data?.remediation].filter(Boolean).join(' ').slice(0, 500)); return r.data?.result ?? r.data; }
 
   private file(id: string) { if (!/^[\w-]+$/.test(id)) throw new Error('Bad project id'); return join(this.dir, `${id}.json`); }
   private save(r: Rebuild) { writeJson(this.file(r.id), r); this.changed(r); return r; }
-  list(): Rebuild[] { return listDir(this.dir).filter((f) => f.endsWith('.json')).map((f) => readJson<Rebuild>(join(this.dir, f))).filter((r): r is Rebuild => !!r).map((r) => (r.running && !this.mcp?.alive ? { ...r, running: false, paused: true, status: 'Paused when Slipstream closed' } : r)).sort((a, b) => b.createdAt - a.createdAt); }
+  list(): Rebuild[] { return listDir(this.dir).filter((f) => f.endsWith('.json')).map((f) => readJson<Rebuild>(join(this.dir, f))).filter((r): r is Rebuild => !!r).map((r) => (r.running && !this.mcp?.alive ? { ...r, running: false, paused: true, status: 'Paused when SPIDY COMPUTER closed' } : r)).sort((a, b) => b.createdAt - a.createdAt); }
   get(id: string): Rebuild { const r = this.list().find((x) => x.id === id); if (!r) throw new Error('That project was not found.'); return r; }
   private folder(r: Rebuild): string { if (!r.folder) throw new Error('This project has no folder yet.'); return r.folder; }
 

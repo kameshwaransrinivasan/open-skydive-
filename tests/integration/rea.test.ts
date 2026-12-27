@@ -5,19 +5,21 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test } from 'vitest';
 import { Engines, sha256File } from '../../src/main/engines/install';
-import { Rea } from '../../src/main/engines/rea';
+import { investigationText, Rea } from '../../src/main/engines/rea';
 import { createAdapter } from '../../src/main/providers';
 
 // The real REA engine on real targets. No mouse or keyboard.
 const engines = new Engines(process.env.SLIPSTREAM_ENGINES ?? join(process.env.LOCALAPPDATA!, 'Slipstream', 'engines'));
 const rea = () => new Rea(engines, mkdtempSync(join(tmpdir(), 'slip-rea-')), () => {});
-const target = resolve('resources/bin/slipstream-helper.exe');
+const target = resolve('resources/bin/spidy-helper.exe');
 
 test('investigates a real program and cites evidence that exists', async () => {
   const hash = await sha256File(target), i = await rea().start(target, 'How does it type on the keyboard and store credentials?', null).finished;
   expect(i.error).toBeUndefined(); expect(i.status).toBe('done'); expect(i.targetHash).toBe(hash); expect(await sha256File(target)).toBe(hash);
   const text = i.findings.map((f) => f.detail).join('\n'); expect(text).toMatch(/SendInput/); expect(text).toMatch(/Cred(Write|Read|Delete)/);
   const ids = new Set(i.steps.map((s) => s.evidenceId).filter(Boolean)); for (const f of i.findings) for (const e of f.evidence) expect(ids.has(e)).toBe(true);
+  // What the Work page shows as the task's answer: real findings, their real evidence ids, and the report on disk.
+  const said = investigationText(i); expect(said).toContain(join(i.folder, 'report.md')); expect(said).toContain(i.findings[0].title); expect(said).toMatch(/evidence ev_/);
   expect(statSync(join(i.folder, 'report.md')).size).toBeGreaterThan(300); const b = readFileSync(join(i.folder, 'evidence.json'), 'utf8'); expect(b).toContain(hash);
   console.log(i.steps.map((s) => `${s.ok ? 'ok ' : 'NO '} ${s.tool} ${s.ms}ms ${s.summary}`).join('\n')); console.log(i.findings.map((f) => `${f.confidence}: ${f.title}`).join('\n'));
 }, 90_000);
@@ -29,7 +31,7 @@ test('investigates a website in a private browser', async () => {
 }, 90_000);
 
 test.runIf(process.env.SLIPSTREAM_OLLAMA)('a local model explains the evidence; claims without evidence are marked unknown', async () => {
-  const m = createAdapter({ id: 'l', label: 'local', kind: 'ollama', model: process.env.SLIPSTREAM_MODEL ?? 'qwen3-vl:2b', baseUrl: process.env.SLIPSTREAM_OLLAMA, hasKey: false, coords: 'auto' }, null);
+  const m = createAdapter({ id: 'l', label: 'local', kind: 'ollama', model: process.env.SLIPSTREAM_MODEL ?? 'qwen3.5:2b-q4_K_M', baseUrl: process.env.SLIPSTREAM_OLLAMA, hasKey: false, coords: 'auto' });
   const i = await rea().start(target, 'How does it store credentials?', m).finished; console.log('ANSWER', i.answer, i.findings.map((f) => `${f.confidence}: ${f.title} [${f.evidence.length}]`)); expect(i.status).toBe('done'); expect(i.answer?.length).toBeGreaterThan(10); for (const f of i.findings) if (!f.evidence.length) expect(f.confidence).toBe('unknown');
 }, 120_000);
 

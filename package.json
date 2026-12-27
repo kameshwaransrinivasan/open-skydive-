@@ -1,10 +1,10 @@
 {
-  "name": "slipstream",
-  "productName": "Slipstream",
-  "version": "0.1.2",
+  "name": "spidy-computer",
+  "productName": "SPIDY COMPUTER",
+  "version": "0.3.0",
   "private": true,
-  "description": "Talk or type, and it works on your Windows desktop",
-  "author": "Slipstream",
+  "description": "SPIDY COMPUTER: talk or type, and it works on your Windows desktop",
+  "author": "SPIDY",
   "license": "MIT",
   "main": "dist/main.cjs",
   "devDependencies": {
@@ -19,7 +19,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.24.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -30,11 +29,12 @@
     "start": "node scripts/build.mjs && electron .",
     "test": "vitest run tests/unit",
     "test:desktop": "vitest run tests/integration --no-file-parallelism",
-    "dist": "node scripts/build-native.mjs --release && node scripts/build.mjs --release && electron-builder --win nsis"
+    "dist": "node scripts/build-native.mjs --release && node scripts/build.mjs --release && electron-builder --win nsis",
+    "test:stop": "vitest run tests/integration/stop-latency.test.ts --no-file-parallelism"
   },
   "build": {
-    "appId": "app.slipstream.desktop",
-    "productName": "Slipstream",
+    "appId": "app.spidy.computer",
+    "productName": "SPIDY COMPUTER",
     "directories": {
       "output": "release"
     },
@@ -46,8 +46,15 @@
     ],
     "extraResources": [
       {
-        "from": "resources/bin/slipstream-helper.exe",
-        "to": "bin/slipstream-helper.exe"
+        "from": "resources/bin/spidy-helper.exe",
+        "to": "bin/spidy-helper.exe"
+      },
+      {
+        "from": "sidecars",
+        "to": "sidecars",
+        "filter": [
+          "*.py"
+        ]
       },
       {
         "from": "docs/THIRD_PARTY_NOTICES.md",
@@ -65,7 +72,8 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": false,
-      "artifactName": "Slipstream-Setup-${version}.${ext}"
+      "artifactName": "SPIDY-COMPUTER-Setup-${version}.${ext}",
+      "shortcutName": "SPIDY COMPUTER"
     },
     "npmRebuild": false
   }

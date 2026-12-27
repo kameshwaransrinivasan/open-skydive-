@@ -6,6 +6,7 @@ export function statusError(status: number, body: string, retryAfter: string | n
   let detail = body; try { const j = JSON.parse(body); const e = Array.isArray(j) ? j[0] : j; detail = e.error?.message ?? (typeof e.error === 'string' ? e.error : e.message) ?? body; } catch { /* plain text */ }
   detail = redact(String(detail)).slice(0, 400);
   const wait = retryAfter ? (Number.isFinite(+retryAfter) ? +retryAfter * 1000 : Math.max(0, Date.parse(retryAfter) - Date.now())) || 0 : 0;
+  if (/API_KEY_INVALID|API key not valid|API key expired/i.test(body)) return new ProviderError('auth', `The provider rejected the API key. ${detail}`, 0, status);
   if (status === 401 || status === 403) return new ProviderError('auth', `The provider rejected the API key. ${detail}`, 0, status);
   if (status === 404) return new ProviderError('not_found', `The model or address was not found. ${detail}`, 0, status);
   if (status === 429) return new ProviderError('rate_limit', `Rate limit reached. ${detail}`, wait, status);
@@ -24,14 +25,15 @@ export async function request(url: string, init: RequestInit & { signal?: AbortS
     const res = await fetch(url, { ...init, signal: ctl.signal });
     if (!res.ok) { const body = await res.text().catch(() => ''); end(); throw statusError(res.status, body, res.headers.get('retry-after')); }
     alive(); return { res, alive, end };
-  } catch (e) { end(); throw mapError(e, timedOut, init.signal); }
+  } catch (e) { end(); throw mapError(e, timedOut, init.signal, url); }
 }
-export function mapError(e: unknown, timedOut: boolean, signal?: AbortSignal): Error {
+export function mapError(e: unknown, timedOut: boolean, signal?: AbortSignal, url?: string): Error {
   if (e instanceof ProviderError) return e;
   if (signal?.aborted) return new ProviderError('cancelled', 'Cancelled.');
   if (timedOut || (e as Error)?.name === 'AbortError') return new ProviderError('timeout', 'The provider took too long to answer.');
   const cause = (e as { cause?: { code?: string } })?.cause?.code;
-  return new ProviderError('network', cause === 'ECONNREFUSED' ? 'Nothing is listening at that address. Is the local model server running?' : `Could not reach the provider${cause ? ` (${cause})` : ''}.`);
+  let at = ''; try { if (url) at = new URL(url).origin; } catch { /* not a URL */ }
+  return new ProviderError('network', cause === 'ECONNREFUSED' ? `Nothing is listening at ${at || 'that address'}.` : `Could not reach ${at || 'the provider'}${cause ? ` (${cause})` : ''}.`);
 }
 
 export async function* lines(r: { res: Response; alive: () => void; end: () => void }, signal?: AbortSignal): AsyncGenerator<string> {

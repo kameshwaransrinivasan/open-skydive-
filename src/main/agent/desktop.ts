@@ -1,13 +1,21 @@
 import type { Drawing, OverlayUpdate, Rect, UiElement, WindowInfo } from '../../shared/types';
 
-/** One observed picture. `region` is where it sits on the desktop, in physical pixels. */
-export interface Frame { at: number; jpeg: string | null; width: number; height: number; region: Rect; signature: number[] }
+/**
+ * One observed picture. `region` is where it sits on the desktop, in physical pixels.
+ * `marked` are indices into `Observation.elements` whose numbered marks were drawn on the picture sent to the model
+ * (set-of-marks); [] when no picture was taken or nothing was marked.
+ */
+export interface Frame { at: number; jpeg: string | null; width: number; height: number; region: Rect; signature: number[]; marked: number[] }
 export interface Observation { frame: Frame; windows: WindowInfo[]; active: WindowInfo | null; elements: UiElement[]; truncated: boolean }
 
 /** What the orchestrator needs from the computer. The real one is desktop-live.ts; unit tests use a fake. */
 export interface Desktop {
   readonly epoch: number;
-  observe(o: { image: boolean; appHwnd: number | null }): Promise<Observation>;
+  /**
+   * `displayId` (Electron display id) chooses the display to capture outside one-app mode; null/undefined = the display of the active window.
+   * `mark` picks which of the read elements get a numbered mark on the model's picture (indices into `elements`).
+   */
+  observe(o: { image: boolean; appHwnd: number | null; displayId?: number | null; mark?: (elements: UiElement[]) => number[] }): Promise<Observation>;
   /** Waits for the picture to stop changing and says how much it changed since `since`. */
   settle(since: number[], maxMs: number, signal?: AbortSignal): Promise<{ changed: number; signature: number[] }>;
   act<T = unknown>(kind: string, epoch: number, params?: Record<string, unknown>): Promise<T>;

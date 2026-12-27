@@ -1,17 +1,22 @@
 # Third-party notices
 
-## Included in Slipstream
+## Included in SPIDY COMPUTER
 
 | Component | Version | Licence |
 |---|---|---|
 | Electron (with Chromium and Node.js; their notices are in `LICENSES.chromium.html` beside the program) | 45.8.2 | MIT and others |
 | React, React DOM | 19.3.1 | MIT, © Meta Platforms, Inc. and affiliates |
 | scheduler | 0.28.0 | MIT, © Meta Platforms, Inc. and affiliates |
-| Anthropic TypeScript SDK (`@anthropic-ai/sdk`) | 1.24.0 | Apache-2.0, © Anthropic |
-| OpenTelemetry API (`@opentelemetry/api`; Slipstream sends no telemetry) | 1.10.0 | Apache-2.0, © The OpenTelemetry Authors |
-| standardwebhooks | 1.3.0 | MIT |
-| @stablelib/base64 | 1.0.1 | MIT |
-| fast-sha256 | 1.3.0 | Unlicense |
+
+The Anthropic SDK and its dependencies (OpenTelemetry API, standardwebhooks, @stablelib/base64, fast-sha256) were removed in 0.2.0.
+
+## Used from the owner's existing SPIDY folders (not bundled, not modified)
+
+Since 0.3.0 only the wake-word engine is used. SPIDY-STT (Parakeet, the SPIDY normalizer, DeepFilterNet3) is no longer used, because speech-to-text is not allowed.
+
+| Component | Location | Notes |
+|---|---|---|
+| SPIDY-WakeWord: spidy_v1/v2 models, `spidy_wakeword` package, its Python environment (onnxruntime, PyAudio) | `C:\SPIDY-WakeWord` | Licences as given in that folder |
 
 ## Installed on request, unmodified, from their own releases
 
@@ -21,13 +26,24 @@
 
 **Node.js** 24.24.0, https://nodejs.org. MIT License, © Node.js contributors. A private copy used only to run REA.
 
-## Ideas used, no code copied
+## Used at run time, not bundled
 
-**Freefall**, https://github.com/walidboulanouar/freefall. MIT License, Copyright (c) 2026 Freefall contributors. Its line-per-command planner, local decision step, safety gate and tagged input shaped this design. See `INTEGRATION_REPORT.md`.
+**Ollama**, https://ollama.com (MIT License), installed by you. It runs the model on this computer.
+
+**Qwen3.5-2B** (`Qwen/Qwen3.5-2B`, https://huggingface.co/Qwen/Qwen3.5-2B), downloaded by Ollama as `qwen3.5:2b-q4_K_M` or another `qwen3.5:2b` quantization. Licensed by the Qwen team under the licence stated on its model card. SPIDY COMPUTER does not include or modify the model.
+
+## Development tools (not shipped)
+
+**Graphify** 0.9.132, https://github.com/Graphify-Labs/graphify. Used only to analyse this source code.
+
+## History
+
+Slipstream 0.1.x took the idea of a line-per-command planner from **Freefall** (https://github.com/walidboulanouar/freefall, MIT License, Copyright (c) 2026 Freefall contributors). No Freefall code was copied, and nothing from it is installed or depended on. It was not cloned, installed or consulted for SPIDY COMPUTER 0.2.0. The credit is kept because the idea is still there.
 
 ## Trademarks
 
-Skydive and OpenAI are names of OpenAI. Slipstream is not made or endorsed by OpenAI and contains no OpenAI code, logos or artwork.
+Skydive and OpenAI are names of OpenAI. SPIDY COMPUTER is not made or endorsed by OpenAI, and contains no OpenAI code, logos or artwork. Qwen is a name of Alibaba Cloud. Ollama is a name of its makers.
+
 
 ## MIT License text
 

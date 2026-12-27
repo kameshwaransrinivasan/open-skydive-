@@ -6,17 +6,17 @@ export type ChatMessage =
   | { role: 'user'; text: string; images?: ImagePart[] }
   | { role: 'assistant'; text: string; calls?: ToolCall[]; raw?: unknown }
   | { role: 'tool'; callId: string; name: string; text: string; error?: boolean };
-export interface ChatRequest { system: string; messages: ChatMessage[]; tools?: ToolDef[]; maxTokens?: number; signal?: AbortSignal; effort?: 'low' | 'medium' }
+export interface ChatRequest { system: string; messages: ChatMessage[]; tools?: ToolDef[]; maxTokens?: number; signal?: AbortSignal; schema?: Record<string, unknown> }
 export interface Usage { input: number; output: number; costUsd: number | null }
-export type ChatChunk = { type: 'text'; text: string } | { type: 'call'; call: ToolCall } | { type: 'usage'; usage: Usage } | { type: 'raw'; raw: unknown };
+export interface Timing { loadMs?: number; promptMs?: number; evalMs?: number; totalMs?: number }
+export type ChatChunk = { type: 'text'; text: string } | { type: 'call'; call: ToolCall } | { type: 'usage'; usage: Usage; timing?: Timing } | { type: 'raw'; raw: unknown };
 export interface Adapter {
   config: ModelConfig;
   stream(req: ChatRequest): AsyncGenerator<ChatChunk>;
   listModels(signal?: AbortSignal): Promise<string[]>;
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
-  transcribe?(wav: Uint8Array, model: string, language: string, signal?: AbortSignal): Promise<string>;
 }
-export type ErrorCode = 'auth' | 'rate_limit' | 'not_found' | 'bad_request' | 'timeout' | 'network' | 'server' | 'refused' | 'cancelled' | 'truncated';
+export type ErrorCode = 'auth' | 'rate_limit' | 'not_found' | 'bad_request' | 'timeout' | 'network' | 'server' | 'refused' | 'cancelled' | 'truncated' | 'resources';
 export class ProviderError extends Error {
   constructor(public code: ErrorCode, message: string, public retryAfterMs = 0, public status = 0) { super(message); }
   get retryable() { return this.code === 'rate_limit' || this.code === 'server' || this.code === 'network' || this.code === 'timeout'; }
