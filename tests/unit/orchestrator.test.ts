@@ -135,7 +135,7 @@ test('Windows not answering in time: the outcome is reported as unknown, never a
 });
 test('an app already in front is not opened again, and a repeated open stops being offered', async () => {
   turns = ['open "app"\n', 'open "app"\n', 'click #0\n', 'done "ok"']; const o = make(); await o.instruct('press apply in app');
-  expect(desk.log.filter((l) => l.startsWith('open'))).toEqual([]); expect(prompt(1)).toContain('already open and in front'); expect(seen[1].system).toContain('open "Name"'); expect(seen[2].system).not.toContain('open "Name"'); expect(o.state).toBe('done');
+  expect(desk.log.filter((l) => l.startsWith('open'))).toEqual([]); expect(prompt(1)).toContain('already open and in front'); expect(seen[1].system).toContain('open "App"'); expect(seen[2].system).not.toContain('open "App"'); expect(o.state).toBe('done');
 });
 test('a needless open does not throw away the rest of the plan', async () => { turns = ['open "app"\ntype "hi"\n', 'done "ok"']; const o = make(); await o.instruct('type hi in app'); expect(acts()).toEqual(['typehi']); });
 test('a new task clears the last drawings', async () => { turns = ['box #0 "Here"\ndone ""', 'done "ok"']; const o = make(); await o.instruct('show me where Apply is'); expect(desk.drawn).toHaveLength(1); await o.instruct('press apply'); expect(desk.drawn).toHaveLength(0); });

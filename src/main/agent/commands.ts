@@ -30,6 +30,7 @@ function colours(words: string[]): Colours {
   }
   return out;
 }
+const PLACEHOLDERS = new Set(['window title', 'new text', 'text', 'label', 'note', 'status', 'question', 'sentence', 'summary', 'reason', 'preference', 'app path or web address', 'what to make', 'your answer']);
 type Tok = { s: string } | { n: number } | { id: number } | { w: string };
 function lex(line: string): Tok[] | null {
   const out: Tok[] = []; const re = /\s*(?:"((?:[^"\\]|\\.)*)"|#(\d+)|(-?\d+(?:\.\d+)?)(?=[\s,]|$)|([^\s",]+))[\s,]*/y; let i = 0;
@@ -50,6 +51,8 @@ export function parseLine(raw: string): Command | null {
   const strs = t.flatMap((x) => ('s' in x ? [x.s] : [])), nums = t.flatMap((x) => ('n' in x ? [x.n] : [])), ids = t.flatMap((x) => ('id' in x ? [x.id] : [])), words = t.flatMap((x) => ('w' in x ? [x.w] : []));
   const pt = (i = 0): Target | null => (ids.length > i ? { el: ids[i] } : nums.length >= i * 2 + 2 ? { x: nums[i * 2], y: nums[i * 2 + 1] } : null);
   const text = strs[0] ?? (rest.startsWith('"') ? rest.slice(1) : rest), label = strs[0];
+  // A small model can copy the command menu itself ("focus \"Window title\"", "done \"summary\""). Such a line is not a command.
+  if (strs.some((x) => PLACEHOLDERS.has(x.trim().toLowerCase())) || /^(?:x y|#n|n)$/i.test(rest.trim())) return null;
   switch (op) {
     case 'open': return text ? { op, name: text } : null;
     case 'focus': case 'switch': return text ? { op: 'focus', title: text } : null;

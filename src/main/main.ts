@@ -97,7 +97,9 @@ async function start() {
     if (!st.running) push({ error: `The local model server is not running (${st.error ?? 'Ollama'}). Start Ollama; ${QWEN_LABEL} runs in it.` });
     else if (!st.downloaded) push({ error: `${QWEN_LABEL} (${m.model}) is not downloaded yet. Download it in Settings › Model.` });
   };
-  const requirePlanner = async () => { const a = await adapterFor(store.settings.plannerId); if (!a) throw new ProviderError('bad_request', `${QWEN_LABEL} is not set up. Open Settings › Model.`); return a; };
+  let coldModel = false, lowRam = 0;
+  const requirePlanner = async () => {
+    const m = store.settings.models.find((x) => x.id === store.settings.plannerId); if (m) { const st = await ollama.status(m).catch(() => null); coldModel = !!st?.running && !st.loaded; lowRam = st && st.system.ramAvailableMB < 1500 ? st.system.ramAvailableMB : 0; } const a = await adapterFor(store.settings.plannerId); if (!a) throw new ProviderError('bad_request', `${QWEN_LABEL} is not set up. Open Settings › Model.`); return a; };
   const releaseCapture = () => { if (idleCapture) clearTimeout(idleCapture); idleCapture = setTimeout(() => { if (!agent.active) void live.endCapture(); }, 4000); };
   const confirm = (c: Confirmation, signal?: AbortSignal) => new Promise<boolean>((resolve) => {
     if (!panel.isVisible()) panel.showInactive(); push({ confirmation: c }); const t = setTimeout(() => end(false), 60_000), stop = () => end(false);
@@ -111,7 +113,7 @@ async function start() {
       live.maxEdge = 1024; // encoding a large picture takes the small local model most of its time (measured: docs/MODEL_COMPATIBILITY_REPORT.md)
       return { cursorSpeed: s.cursorSpeed, pauseMs: s.pace === 'deliberate' ? 600 : s.pace === 'fast' ? 0 : 120, sendScreenshots: s.sendScreenshots, custom: s.customInstructions, appHwnd, displayId: s.displayId, autoResume: s.autoResume, resumeAfterMs: s.resumeAfterMs, memory: s.memory.enabled ? memory.forPrompt() : '' };
     },
-    state: (run, status) => { push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); },
+    state: (run, status) => { if (run === 'thinking' && coldModel && /^Thinking|^Working out/.test(status)) status = `${status} (loading ${QWEN_LABEL} into memory first${lowRam ? `; only ${lowRam} MB of RAM is free, so this can take a few minutes. Closing other programs helps` : ''})`; push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); },
     answer: (text) => { push({ answer: text }); if (panelAnswerTimer) clearTimeout(panelAnswerTimer); if (!panel.isVisible()) panel.showInactive(); }, saved: (s) => { store.saveSession(s); send('session', s); }, confirm,
     beforeKeyboard: async (hwnd, signal) => {
       if (!store.settings.keepFocus) return; // without Keep Focus, typing to SPIDY pauses the task as any other typing does

@@ -65,7 +65,8 @@ export class OllamaAdapter implements Adapter {
     async function* once(ctx: number) {
       // The guard's own controller ends the request the moment a loop is seen, so the GPU stops generating at once.
       const loop = new AbortController(), signal = req.signal ? AbortSignal.any([req.signal, loop.signal]) : loop.signal;
-      const r = await request(`${self.base}/api/chat`, { method: 'POST', body: body(ctx), signal }, 180_000); // the first request loads the model
+      // The first request loads the model. Measured: a cold load with ~0.7 GB RAM free took 4 min 20 s, so allow 7 minutes.
+      const r = await request(`${self.base}/api/chat`, { method: 'POST', body: body(ctx), signal }, 420_000);
       let n = 0; const guard = new StreamGuard(GUARD_DEFAULTS);
       try {
         for await (const l of lines(r, signal)) {
