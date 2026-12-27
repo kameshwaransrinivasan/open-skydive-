@@ -12,9 +12,10 @@ The Anthropic SDK and its dependencies (OpenTelemetry API, standardwebhooks, @st
 
 ## Used from the owner's existing SPIDY folders (not bundled, not modified)
 
+Since 0.3.0 only the wake-word engine is used. SPIDY-STT (Parakeet, the SPIDY normalizer, DeepFilterNet3) is no longer used, because speech-to-text is not allowed.
+
 | Component | Location | Notes |
 |---|---|---|
-| SPIDY-STT: Parakeet Tamil Kili INT8 ONNX, SPIDY normalizer, DeepFilterNet3 tools, and its Python environment (onnxruntime, numpy, scipy, soundfile, sounddevice) | `C:\SPIDY-STT` | Licences as given in that folder |
 | SPIDY-WakeWord: spidy_v1/v2 models, `spidy_wakeword` package, its Python environment (onnxruntime, PyAudio) | `C:\SPIDY-WakeWord` | Licences as given in that folder |
 
 ## Installed on request, unmodified, from their own releases
@@ -24,6 +25,12 @@ The Anthropic SDK and its dependencies (OpenTelemetry API, standardwebhooks, @st
 **Craft Anything** 0.7.0, https://github.com/storytold/craft-anything. Copyright (c) 2026 ArtCraft Team and the Craft Anything contributors. Licensed under the MIT License or the Apache License, Version 2.0, at your option.
 
 **Node.js** 24.24.0, https://nodejs.org. MIT License, © Node.js contributors. A private copy used only to run REA.
+
+## Used at run time, not bundled
+
+**Ollama**, https://ollama.com (MIT License), installed by you. It runs the model on this computer.
+
+**Qwen3.5-2B** (`Qwen/Qwen3.5-2B`, https://huggingface.co/Qwen/Qwen3.5-2B), downloaded by Ollama as `qwen3.5:2b-q4_K_M` or another `qwen3.5:2b` quantization. Licensed by the Qwen team under the licence stated on its model card. SPIDY COMPUTER does not include or modify the model.
 
 ## Development tools (not shipped)
 
@@ -35,7 +42,7 @@ Slipstream 0.1.x took the idea of a line-per-command planner from **Freefall** (
 
 ## Trademarks
 
-Skydive and OpenAI are names of OpenAI. SPIDY COMPUTER is not made or endorsed by OpenAI, and contains no OpenAI code, logos or artwork. Gemini is a name of Google. Ollama and LM Studio are names of their makers.
+Skydive and OpenAI are names of OpenAI. SPIDY COMPUTER is not made or endorsed by OpenAI, and contains no OpenAI code, logos or artwork. Qwen is a name of Alibaba Cloud. Ollama is a name of its makers.
 
 
 ## MIT License text

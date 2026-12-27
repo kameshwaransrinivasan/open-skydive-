@@ -1,26 +1,28 @@
 # Build and install
 
+_Updated for 0.3.0 (27 December 2026)._
+
 ## Install
 
-Run `release\SPIDY-COMPUTER-Setup-0.2.0.exe` (122 MB). It installs for your user without administrator rights. The installer is **not code-signed**, so SmartScreen will warn: choose *More info* → *Run anyway*, but only if you built it yourself.
+Build the installer (below), then run `release\SPIDY-COMPUTER-Setup-0.3.0.exe`. It installs for your user without administrator rights. The installer is **not code-signed**, so SmartScreen will warn: choose *More info* → *Run anyway*, but only if you built it yourself.
 
-On first start, Slipstream's settings, sessions, investigations and rebuilds are copied over. Nothing is moved or deleted, and the installed REA and Craft engines are reused. Models from removed providers (OpenAI, Anthropic, OpenRouter, compatible) are dropped and listed once.
+On first start, Slipstream's settings, sessions, investigations and rebuilds are copied over. Nothing is moved or deleted, and the installed REA and Craft engines are reused. Every saved model that is not Qwen3.5-2B in Ollama on this computer (Gemini, LM Studio, Qwen3-VL, any remote address) is removed from the settings, and a notice lists them once. Keys saved for them by earlier versions stay in Windows Credential Manager; delete them there if you no longer need them.
 
-Then set it up:
+### The model
 
-1. **Settings › Models**: choose *Add Gemini* and paste your key. Press *Find models*, pick a model from Google's own list (SPIDY does not choose one), then press *Test connection* (it shows streaming, pictures, tools and JSON as they really behaved) and *Save*. *Check Live API* tries Gemini's Live models. Ollama and LM Studio can be added the same way later.
-2. **Settings › Privacy**: allow screen, control and, for voice, microphone.
-3. **Settings › Voice**: choose the microphone. Turn on noise cancellation and the wake word if you want them.
-4. Press **Ctrl+Shift+Space**, or say **"Hey Spidy"**.
+1. Install Ollama from ollama.com.
+2. Run `ollama pull qwen3.5:2b-q4_K_M` (about 1.9 GB; recommended for a 4 GB graphics card), or use *Download* in Settings › Model, which does the same through Ollama.
+3. In **Settings › Model**: the Ollama tag (only `qwen3.5:2b` quantizations are offered) and the Ollama address (this computer only; empty means `http://127.0.0.1:11434`). *Test the model* shows what really worked (text, pictures, tools). Context, longest answer and the idle unload time can be changed; the defaults are 8192 tokens, 512 tokens and 2 minutes.
 
-Voice needs the existing `C:\SPIDY-STT` and `C:\SPIDY-WakeWord` folders with their `.venv`. The installer contains no Python, models or audio (checked by `scripts/check-installer.mjs`).
+### Then
 
-Uninstalling keeps `%APPDATA%\SPIDY COMPUTER` and the keys. Remove models in Settings first to delete their keys.
+1. **Settings › Privacy**: allow screen and control. Allow the microphone only if you want the wake word.
+2. **Settings › Voice**: turn the wake word on if you want it. It needs the existing `C:\SPIDY-WakeWord` folder with its `.venv`; without it, Settings says the engine is not installed. There are no spoken instructions (no speech-to-text).
+3. Press **Ctrl+Shift+Space** (or say "Hey Spidy") and type what you want done.
 
-### Local models
+The installer contains no Python, models or audio, and no speech-to-text service (checked by `scripts/check-installer.mjs`).
 
-- **Ollama**: install from ollama.com, then run `ollama pull qwen3-vl:2b-instruct` (or another vision model of 4B or less), then *Add Ollama* in Settings.
-- **LM Studio**: install it, load a vision model, start its local server (port 1234), then *Add LM Studio*.
+Uninstalling keeps `%APPDATA%\SPIDY COMPUTER`.
 
 ## Build
 
@@ -38,25 +40,19 @@ node scripts/check-installer.mjs   install, start, second start and uninstall th
 
 ```
 npm run typecheck
-npm test                                     unit tests (75), no desktop use
-npm run test:sidecars                        Parakeet and wake word on the owner's saved recordings; no microphone
-npx vitest run tests/integration/ui.test.ts tests/integration/rea.test.ts
+npm test                                     unit tests, no desktop use, no model needed
+npx vitest run tests/integration/ui.test.ts tests/integration/rea.test.ts tests/integration/routing.test.ts
 npx vitest run tests/integration/desktop.test.ts   MOVES THE REAL MOUSE (~15 s); waits until the computer is idle
-set SLIPSTREAM_CRAFT=1 && npx vitest run tests/integration/craft.test.ts   uses the coding agent's plan, ~2 min
+npm run test:stop                            stop latency; moves the real mouse
+set SLIPSTREAM_CRAFT=1 && npx vitest run tests/integration/craft.test.ts   builds with the local Qwen3.5-2B; slow
 ```
 
-The full agent suite also moves the mouse. It uses the Gemini model saved in Settings › Models: a temporary copy of the key is made and deleted afterwards, and only the test window is shown to the model. Without a model, only its two screen tests run.
+The full agent suites also move the mouse and need Ollama with Qwen3.5-2B. Only the test window (agent suite) or Notepad and Chrome (Qwen suite) are used; results are read back independently of SPIDY.
 
 ```
+set SLIPSTREAM_OLLAMA=http://127.0.0.1:11434
 npx vitest run tests/integration/agent.test.ts --testTimeout 95000
+npx vitest run tests/integration/qwen-agent.test.ts      results in test-results/qwen35-agent.json
 ```
 
-A local server can be used instead: `set SLIPSTREAM_OLLAMA=http://127.0.0.1:11434` and `set SLIPSTREAM_MODEL=<model name>`.
-
-## Check Gemini
-
-After the key is saved in Settings: `npx vitest run tests/integration/gemini-live.test.ts`. The key is read from Credential Manager inside the test and never printed. Results are written to `test-results/gemini-live.json`.
-
-By hand:
-
-Press *Find models* in Settings, then *Test connection* and *Check Live API*. Then set *Model speed* to Fastest and run a short task.
+`SLIPSTREAM_MODEL` may name another `qwen3.5:2b` quantization; anything else is refused. Without `SLIPSTREAM_OLLAMA`, the agent suite runs only its two screen tests.

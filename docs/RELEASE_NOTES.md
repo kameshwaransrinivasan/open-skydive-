@@ -1,5 +1,36 @@
 # Release notes
 
+## 0.3.0, Qwen3.5-2B only (27 December 2026)
+
+**One local model**
+- SPIDY COMPUTER now runs only **Qwen3.5-2B** (`Qwen/Qwen3.5-2B`) through Ollama on this computer. The default tag is `qwen3.5:2b-q4_K_M` (about 1.9 GB), sized for 8 GB RAM and a 4 GB graphics card. Other `qwen3.5:2b` quantizations are allowed; nothing else.
+- Removed: Gemini (including the Live API check and *Model speed*), LM Studio, Qwen3-VL, the checking model and the fallback model. Any other model, provider, cloud tag or an Ollama address off this computer is refused in code.
+- Settings from earlier versions that name removed models are cleaned at start-up and listed once. Keys saved for them stay in Windows Credential Manager untouched.
+- Settings › Model shows the one model: Ollama tag, address, *Download*, *Unload from memory*, *Test the model*, and context (default 8192), longest answer (512) and idle unload (2 min). The first load may take minutes; SPIDY waits up to 420 s.
+- Thinking is off (`think:false`) with the model card's sampling settings. A stream guard removes thinking text and stops looping, endless or over-long answers.
+
+**Voice**
+- **Speech-to-text is removed** (Parakeet, the SPIDY-STT service, noise cancellation, live partial text, early action, the microphone button and choice). Qwen3.5-2B takes no audio. Instructions are typed, or come over the SPIDY link.
+- The **wake word** ("Spidy" / "Hey Spidy") stays as a keyword spotter. It only opens the panel; it produces no text.
+
+**Agent**
+- When it has acted, Qwen3.5-2B checks the final screen before a task counts as done; without a YES the answer says it could not be confirmed.
+- Drawings must be on a numbered control, and can take colours ("circle #3 red", "label #3 text white bg black").
+- New confirmations: a click where no named control is, a drag to a bare screen position, Enter in a web form field, send and delete shortcuts, typing a card, Aadhaar or IBAN-like number you did not give, opening a web address you did not name, starting an email, investigating a website.
+- A step Windows does not answer in time is reported as "outcome unknown". Your own mouse or keyboard input now also cancels a planning turn, not only an action.
+- `remember` is offered only when you ask it to remember something.
+- Removed: the model-free "open X" shortcut.
+
+**Integrations**
+- Craft Anything builds with a local "SPIDY Qwen3.5-2B" builder through Ollama; cloud builders are turned off in SPIDY's private Craft settings.
+- REA explains its evidence with Qwen3.5-2B when it is set up.
+
+**Known limits**
+- No spoken instructions: features that need speech-to-text are BLOCKED in the acceptance matrix.
+- `C:\SPIDY-WakeWord` was not on this computer at release, so the wake word could not run here.
+- The model sees sampled frames, one per planning turn, not video.
+- See TEST_REPORT.md and KNOWN_LIMITATIONS.md.
+
 ## 0.2.0, SPIDY COMPUTER (23 December 2026)
 
 Slipstream becomes **SPIDY COMPUTER**, part of the SPIDY ecosystem.

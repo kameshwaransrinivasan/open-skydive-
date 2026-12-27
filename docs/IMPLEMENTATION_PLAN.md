@@ -1,5 +1,7 @@
 # Implementation plan and record
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** This records the 0.2.0 work. Under 0.3.0, Gemini, LM Studio, Qwen3-VL, Parakeet / SPIDY-STT and DeepFilterNet were removed; Qwen3.5-2B through local Ollama is the only model and there is no speech-to-text. See ARCHITECTURE_REPORT.md for the 0.3.0 plan.
+
 How the master requirements (24 phases) were carried out on top of Slipstream 0.1.2. This was a change of the existing code, not a rewrite. `git status` was checked first, and the work started from a clean tree.
 
 | Phase | Work | State |

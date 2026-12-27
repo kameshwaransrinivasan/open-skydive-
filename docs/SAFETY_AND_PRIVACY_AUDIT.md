@@ -1,5 +1,7 @@
 # Safety and privacy audit
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** This audit is of 0.2.0. Under 0.3.0: Gemini and every cloud path are removed and the Ollama address must be on this computer; speech-to-text and DeepFilterNet temp files are gone; the gate has more confirmations (web forms, send and delete shortcuts, private numbers, unnamed web addresses, email, website investigations, unnamed clicks and drags). Current state: SECURITY_AND_PRIVACY.md and the acceptance matrix.
+
 SPIDY COMPUTER 0.2.0, 23 December 2026. Covers features SAF-01…09 and PRI-01…05. What Skydive itself publishes is listed in `SKYDIVE_REA_FORENSIC_INVESTIGATION.md`, findings F15–F17 and F21–F22.
 
 No real sensitive operation was used to prove a block. Every case below is either a made-up window judged by the real gate, or the real native helper working on the test fixture window.

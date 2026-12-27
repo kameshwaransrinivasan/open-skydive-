@@ -12,7 +12,7 @@ import { Engines } from './engines/install';
 import { investigationText, Rea } from './engines/rea';
 import { Helper } from './helper';
 import * as ollama from './providers/ollama';
-import { assertQwen, createAdapter, ProviderError, QWEN_LABEL, type Adapter } from './providers';
+import { assertQwen, createAdapter, ProviderError, QWEN_LABEL, QWEN_TAG, type Adapter } from './providers';
 import { testModel } from './providers/check';
 import { adoptOld, QWEN_MODEL, Store } from './store';
 import { SpidyBridge } from './spidy/bridge';
@@ -176,6 +176,7 @@ async function start() {
   helper.on('lost', () => { void stopAll('The desktop helper stopped').catch(() => {}); push({ error: 'The desktop helper stopped and is restarting.' }); setTimeout(() => void helper.start().then(() => push({ error: '' })).catch(showError), 800); });
 
   const engines = new Engines(env('ENGINES') ?? oldOr(join(process.env.LOCALAPPDATA ?? app.getPath('userData'), 'Slipstream', 'engines'), join(process.env.LOCALAPPDATA ?? app.getPath('userData'), NAME, 'engines')), () => void engines.status().then((s) => send('engines', s)));
+  engines.builderModel = () => { const m = store.settings.models.find((x) => x.id === store.settings.plannerId) ?? store.settings.models[0]; return { model: m?.model ?? QWEN_TAG, baseUrl: m?.baseUrl }; };
   const rea = new Rea(engines, join(store.dir, 'investigations'), (i) => { send('investigation', i); if (i.status === 'running') engineStatus(`REA: ${i.steps.length} tools finished${i.steps.length ? `, last ${i.steps[i.steps.length - 1].tool}` : ''}`); }), craft = new Craft(engines, join(store.dir, 'rebuilds'), () => store.settings.projectsDir, (r) => { send('rebuild', r); if (r.running) engineStatus(`Craft Anything: ${r.stage} · ${r.status}${r.waiting.length ? ' · waiting for you on the Work page' : ''}`); });
 
   // ---- API

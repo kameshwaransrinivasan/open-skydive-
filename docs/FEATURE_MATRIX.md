@@ -1,5 +1,7 @@
 # Feature matrix: local model (Ollama + Qwen3-VL 2B Instruct)
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** This matrix records the 0.2.0 local-model work with **Qwen3-VL 2B Instruct**, which 0.3.0 removed. Rows about Qwen3-VL, Gemini and LM Studio being kept, routing between them, and STT compatibility (A–E, Parakeet) no longer apply. The hardware baseline and the Ollama limits work (lane, out-of-memory recovery, unload, cancellation) carry over to Qwen3.5-2B but were measured with the old model. For 0.3.0 see MODEL_COMPATIBILITY_REPORT.md and the acceptance matrix.
+
 23 December 2026, SPIDY COMPUTER 0.2.0. This matrix covers only the local-model work. The 82 mandatory features are in [82_FEATURE_ACCEPTANCE_MATRIX.md](82_FEATURE_ACCEPTANCE_MATRIX.md), which is unchanged.
 
 **Status levels:**

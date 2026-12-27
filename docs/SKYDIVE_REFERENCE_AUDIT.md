@@ -1,5 +1,7 @@
 # Skydive reference audit
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** The Skydive behaviour described is unaffected. SPIDY's side changed in 0.3.0: no Gemini, no Parakeet / speech-to-text, no early action; Qwen3.5-2B through local Ollama is the only model, and instructions are typed.
+
 Sources, read on 23 December 2026 (all three loaded):
 
 - **L**: learn.chatgpt.com/docs/features/skydive

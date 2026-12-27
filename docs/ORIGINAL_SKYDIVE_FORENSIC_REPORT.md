@@ -1,5 +1,7 @@
 # Original Skydive: installation and access check (phase 1)
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** Its findings about Skydive are unaffected. Its mention of Qwen3-VL refers to the 0.2.0 model, which 0.3.0 replaced with Qwen3.5-2B.
+
 23 December 2026, about 23:10. This check only read things. Nothing in the ChatGPT app was clicked, changed, updated or signed into. No chat titles, chat text or project names are copied here.
 
 The public-documentation investigation done with REA is in `SKYDIVE_REA_FORENSIC_INVESTIGATION.md`; the IDs F01–F25 below are its findings. This report adds what is actually on this computer.

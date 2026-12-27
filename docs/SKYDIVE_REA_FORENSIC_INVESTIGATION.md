@@ -1,5 +1,7 @@
 # Skydive forensic investigation, with REA
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** Its findings about Skydive (F01–F27) are unaffected. Where it compares with SPIDY, Gemini, Parakeet / speech-to-text and early action no longer exist in 0.3.0.
+
 23 December 2026. Engine: **REA 7.2.0**, the real installed engine (`%LOCALAPPDATA%\Slipstream\engines\rea`), driven by SPIDY COMPUTER's own `Rea` class over MCP. Repeat it with `npx vitest run tests/integration/skydive-rea.test.ts`.
 
 **What was looked at, and how.** Only public pages, in REA's private headless Chrome 159 with an empty profile, so no signing in and no account data. No OpenAI source code, private interface or installed ChatGPT app was looked at: the app is not installed here, and inspecting it was not authorised. No bot check was bypassed. Every evidence ID below is a real REA ID, from `test-results/rea-skydive/*/investigation.json` and `evidence.json`.

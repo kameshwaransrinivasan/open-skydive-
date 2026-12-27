@@ -1,5 +1,7 @@
 # Graphify architecture analysis
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** The graph analysed here includes `providers/gemini.ts` and `providers/lmstudio.ts` and the speech-to-text path, which 0.3.0 removed. A current graph is in `graphify-out/`.
+
 Graphify (https://github.com/Graphify-Labs/graphify) CLI 0.9.132 is a **development tool only**. It is not bundled, not shipped, and nothing in SPIDY COMPUTER's interface mentions it. It was run with `graphify update .`, which works from the code's syntax tree only. No model was used and no code was sent anywhere.
 
 Output: `graphify-out/graph.html`, `graph.json`, `GRAPH_REPORT.md`.

@@ -1,5 +1,7 @@
 # UI scope audit
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** Work, Sessions and Settings remain the only pages. In Settings, the Models section is now **Model** (Qwen3.5-2B only); the checking model, fallback, Gemini Live check, LM Studio, Qwen3-VL and the speech-to-text and noise-cancellation controls were removed in 0.3.0. Voice now holds only the wake word.
+
 SPIDY COMPUTER 0.2.0, 23 December 2026. Done against the 82-feature spec, section 3 ("Current UI cleanup").
 
 **How this was done.** The screenshots named in the spec were not attached to the conversation. Instead, the audit read the UI source directly:

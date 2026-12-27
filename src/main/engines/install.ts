@@ -39,7 +39,9 @@ export class Engines {
    * builder, and every other backend (cloud agents such as Claude Code, Codex or Gemini) is turned off, not deleted.
    */
   static readonly BUILDER = 'SPIDY Qwen3.5-2B';
-  async ensureBuilder(model = 'qwen3.5:2b-q4_K_M', base = 'http://127.0.0.1:11434/v1'): Promise<string | null> {
+  /** The saved Qwen3.5-2B tag and Ollama address; set by main.ts so Craft builds with the same model SPIDY uses. */
+  builderModel: () => { model: string; baseUrl?: string } = () => ({ model: 'qwen3.5:2b-q4_K_M' });
+  async ensureBuilder(model = this.builderModel().model, base = `${(this.builderModel().baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '')}/v1`): Promise<string | null> {
     const list: any[] = (await this.craftAi('list')) ?? [], name = Engines.BUILDER;
     const mine = list.find((b) => b.name === name);
     if (!mine || mine.model !== model || (mine.base_url ?? mine.baseUrl) !== base) { if (mine) await this.craftAi('remove', name); await this.craftAi('add', name, '--kind', 'openai_compatible', '--model', model, '--base-url', base); }

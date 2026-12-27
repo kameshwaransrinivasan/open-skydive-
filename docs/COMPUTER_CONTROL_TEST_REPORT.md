@@ -1,5 +1,7 @@
 # Computer control test report
 
+> **Note (27 December 2026, SPIDY COMPUTER 0.3.0).** The model runs cited here (Gemini, Qwen3-VL) were removed in 0.3.0; Qwen3.5-2B is the only model. The control mechanics tested (stop, Esc twice, takeover, resume, minimize, end session) are unchanged in kind, but spoken stop/continue words are gone (no speech-to-text). Current statuses are in the acceptance matrix.
+
 SPIDY COMPUTER 0.2.0, 23 December 2026. Covers CTRL-01…09 and SAF-04 (user priority). The statuses are those in `82_FEATURE_ACCEPTANCE_MATRIX.md`; this report does not change them.
 
 ## What was run

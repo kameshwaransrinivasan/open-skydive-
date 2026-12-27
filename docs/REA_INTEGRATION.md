@@ -9,13 +9,13 @@
 - SPIDY talks to it over MCP on stdio (`src/main/engines/mcp.ts`, `rea.ts`). Only read-only tools are allowed, on the target you chose.
 - It works on programs (files are read and never run) and websites (a private headless Chrome or Edge with an empty profile).
 - Every finding must cite evidence REA actually produced. Claims without evidence are marked unknown. The report, evidence bundle and target hash are written to `investigations/`.
-- A model is optional. If one is set (Gemini, Ollama or LM Studio), it explains the evidence. REA's own libraries were not removed.
+- A model is optional. If Qwen3.5-2B is set up in Ollama (0.3.0: the only model), it chooses further read-only REA tools and explains the evidence; without it the investigation still runs and reports what REA found. Investigating a website asks first. REA's own libraries were not removed.
 
-## Tests (0.2.0, `test-results/rea.log`)
+## Tests (0.2.0, `test-results/rea.log`; the model step now targets `qwen3.5:2b-q4_K_M`)
 
 | Test | Result |
 |---|---|
 | Investigates a real program (`spidy-helper.exe`); cites SendInput and CredWrite/Read/Delete; the target hash is unchanged | PASS |
 | Investigates a website in a private browser | PASS |
 | Can be stopped; refuses a missing target | PASS |
-| A local model explains the evidence | SKIPPED: no local model (needs `SLIPSTREAM_OLLAMA`) |
+| Qwen3.5-2B explains the evidence | SKIPPED: needs Ollama with the model and `SLIPSTREAM_OLLAMA` |
