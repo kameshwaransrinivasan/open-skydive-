@@ -10,7 +10,13 @@
  */
 export interface GuardLimits { maxChars: number; maxLine: number; repeats: number }
 export const GUARD_DEFAULTS: GuardLimits = { maxChars: 6000, maxLine: 1200, repeats: 3 };
-export type GuardStop = 'repeat' | 'long_line' | 'too_long' | 'stray_think';
+export type GuardStop = 'repeat' | 'long_line' | 'too_long' | 'stray_think' | 'truncated';
+/**
+ * Stops that end the reply in the middle of a line (the guard's own text limits, or Ollama's num_predict cap: done_reason
+ * "length"). The unfinished last line must be thrown away, never parsed: `click #12` cut after `click #1` is a valid,
+ * wrong command (LineParser.cut()).
+ */
+export const CUTS_LINE: ReadonlySet<string> = new Set<GuardStop>(['long_line', 'too_long', 'truncated']);
 
 export class StreamGuard {
   private inThink = false; private pending = ''; private line = ''; private total = 0; private seen = new Map<string, number>();

@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import { DEFAULT_STT_ROOT, SpidyStt, sttPython, type SttCommit, type SttEvent, type SttFinal, type SttPartial, type SttTiming } from '../../src/main/spidy/voice';
 
+// Run against either engine workspace: SPIDY_STT_ROOT='G:\\My Drive\\SPIDY-STT' npx vitest run tests/integration/stt-replay.test.ts
+
 // The REAL sidecar with the owner's Parakeet Kili engine (read-only), on real recordings the owner made with SPIDY-STT
 // (dataset/audio/live_tests, test use only), fed through the same live path as the microphone at real-time pace.
 // The microphone device is not opened. Nothing is written.
@@ -31,7 +33,17 @@ afterAll(() => { if (rows.length) console.table(rows); });
 test.runIf(ready)('engine loads (chunked rolling window, not streaming)', async () => {
   const r = await stt.load(); console.log('speech engine', { loadMs: r.loadMs, rssMb: r.rssMb, threads: r.threads, config: r.config });
   expect(r.mode).toBe('chunked-rolling-window'); expect(r.threads).toBeLessThanOrEqual(4);
+  expect(r.features).toMatchObject({ pause: true, health: true, cancel: true, modes: ['command', 'wake'], confidence: 'greedy-token-softmax' });
+  const h = await stt.health(); console.log('health after load', h);
+  expect(h).toMatchObject({ loaded: true, listening: false, busy: null, droppedBlocks: 0 });
 }, 240_000);
+
+test.runIf(ready && existsSync(join(LIVE, `${RECS[1][0]}.wav`)))('decode: token confidence from the decoder and a script estimate (not language ID)', async () => {
+  const d = await stt.decode(join(LIVE, `${RECS[1][0]}.wav`)); console.log('decode', d);
+  expect(d.confidence).toMatchObject({ kind: 'greedy-token-softmax' }); expect(d.confidence!.tokens).toBeGreaterThan(3);
+  expect(d.confidence!.mean).toBeGreaterThan(0); expect(d.confidence!.mean).toBeLessThanOrEqual(1); expect(d.confidence!.min).toBeLessThanOrEqual(d.confidence!.mean);
+  expect(d.script!.basis).toBe('word-script-estimate'); expect(d.script!.label).toBe('mixed'); // Tamil-script and Latin words in one Tanglish request
+});
 
 for (const [name, kind] of RECS) {
   test.runIf(ready && existsSync(join(LIVE, `${name}.wav`)))(`replay ${name} (${kind}): partials before final, committed text only grows, final = full decode`, async () => {
@@ -74,6 +86,48 @@ for (const [name, kind] of RECS) {
     expect(ev.every((e: SttEvent) => typeof e.t === 'number')).toBe(true);
   }, 300_000);
 }
+
+// Wake mode: transcript-based wake spotting. The final keeps the words after the wake phrase in the same utterance;
+// partials run only for the first WAKE_STEP_S (3 s) of an utterance, so CPU is spent mostly on finals.
+for (const [name, after] of [['SPIDY_LIVE_20261211_163912', /check|update|mail/i], ['SPIDY_LIVE_20261210_211159', null]] as const) {
+  test.runIf(ready && existsSync(join(LIVE, `${name}.wav`)))(`wake mode replay ${name}: wake phrase in the transcript, later words kept, partials only early`, async () => {
+    const ev = await stt.file(join(LIVE, `${name}.wav`), { realtime: false, mode: 'wake' });
+    const finals = ev.filter((e): e is SttFinal => e.type === 'final' && !!e.raw), partials = ev.filter((e): e is SttPartial => e.type === 'partial');
+    const text = finals.map((f) => f.raw).join(' '); console.log('wake', name, { text, partialAts: partials.map((p) => p.at) });
+    expect(ev.filter((e) => ['speaking', 'partial', 'commit', 'final'].includes(e.type)).every((e) => e.listen === 'wake')).toBe(true);
+    expect(text).toMatch(/sp[iy]d|spadi|ஸ்பை/i);
+    if (after) expect(text).toMatch(after);
+    for (const p of partials) expect(p.at).toBeLessThanOrEqual(3000 + 1000 + 400); // WAKE_STEP_S + one step + pre-roll
+    expect(finals.every((f) => f.confidence === null || f.confidence?.kind === 'greedy-token-softmax')).toBe(true);
+  }, 300_000);
+}
+
+test.runIf(ready && existsSync(join(LIVE, `${RECS[2][0]}.wav`)))('wake → command handoff mid-utterance: same utterance, partials resume, tagged command', async () => {
+  const path = join(LIVE, `${RECS[2][0]}.wav`); let switched = false;
+  const onPartial = (e: SttPartial) => { if (!switched && e.listen === 'wake') { switched = true; void stt.setListenMode('command'); } };
+  stt.on('partial', onPartial);
+  try {
+    const ev = await stt.file(path, { realtime: true, mode: 'wake' });
+    const utts = new Set(ev.filter((e) => e.type === 'final' && (e as SttFinal).audioMs > 1500).map((e) => (e as SttFinal).utt));
+    const partials = ev.filter((e): e is SttPartial => e.type === 'partial');
+    console.log('handoff', partials.map((p) => `${p.listen}@${p.at}`).join(' '));
+    expect(switched).toBe(true); expect(utts.size).toBe(1);
+    expect(partials.some((p) => p.listen === 'command' && p.at > 4000)).toBe(true); // past the wake-mode partial window
+    expect(ev.find((e) => e.type === 'final' && (e as SttFinal).audioMs > 1500)!.listen).toBe('command');
+  } finally { stt.off('partial', onPartial); }
+}, 300_000);
+
+test.runIf(ready && existsSync(join(LIVE, `${RECS[2][0]}.wav`)))('cancel stops a real-time replay within a second; the engine is free again', async () => {
+  const path = join(LIVE, `${RECS[2][0]}.wav`);
+  const run = stt.file(path, { realtime: true }); const rejected = run.then(() => 'done', (e: Error) => e.message);
+  await new Promise<void>((ok) => { const f = (e: SttEvent) => { if (e.type === 'speaking') { stt.off('event', f); ok(); } }; stt.on('event', f); });
+  await new Promise((r) => setTimeout(r, 1500));
+  const t0 = Date.now(); expect(await stt.cancel()).toBe('file'); const ms = Date.now() - t0;
+  expect(await rejected).toBe('cancelled'); console.log('cancel took', ms, 'ms');
+  expect(ms).toBeLessThan(1500);
+  expect(await stt.health()).toMatchObject({ busy: null, utterance: null });
+  expect(await stt.cancel()).toBeNull();
+}, 120_000);
 
 // End to end without the desktop: real STT events (replayed at real-time pace) → VoiceSession → a stand-in orchestrator.
 // Each recording is one spoken request, so it must become exactly one task: no stop, no duplicate, nothing done twice.

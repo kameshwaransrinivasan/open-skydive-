@@ -89,6 +89,29 @@ namespace Slipstream
         [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredRead(string target, uint type, uint flags, out IntPtr cred);
         [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredDelete(string target, uint type, uint flags);
         [DllImport("advapi32.dll")] public static extern void CredFree(IntPtr p);
+
+        // Monitors: bounds in physical pixels (the helper is Per-Monitor-V2 aware), DPI and rotation.
+        public delegate bool MonitorProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data);
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct MONITORINFOEX { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields;
+            public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+            public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+            public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+        }
+        [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorProc proc, IntPtr data);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFOEX mi);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
+        [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr h, int type, out uint x, out uint y);
+        // Tests only: move and close a window.
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, UIntPtr w, IntPtr l);
     }
 
     // One monotonic clock for the whole helper (QueryPerformanceCounter underneath), in milliseconds since the helper started.
@@ -517,6 +540,26 @@ namespace Slipstream
             Thread.Sleep(80);
             return Root(Native.GetForegroundWindow()) == h;
         }
+        // Every monitor: physical bounds and work area, effective DPI (scale = dpi / 96) and rotation in degrees.
+        public static List<object> Monitors()
+        {
+            var res = new List<object>();
+            Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr h, IntPtr hdc, ref Native.RECT r, IntPtr d)
+            {
+                var mi = new Native.MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFOEX));
+                Native.GetMonitorInfo(h, ref mi);
+                uint dx = 96, dy = 96; try { Native.GetDpiForMonitor(h, 0, out dx, out dy); } catch (Exception) { }
+                var dm = new Native.DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(typeof(Native.DEVMODE));
+                int rotation = Native.EnumDisplaySettings(mi.szDevice, -1, ref dm) ? dm.dmDisplayOrientation * 90 : 0;
+                var b = mi.rcMonitor; var w = mi.rcWork;
+                res.Add(new Dictionary<string, object> {
+                    { "device", mi.szDevice }, { "primary", (mi.dwFlags & 1) != 0 },
+                    { "rect", new int[] { b.Left, b.Top, b.Right - b.Left, b.Bottom - b.Top } }, { "work", new int[] { w.Left, w.Top, w.Right - w.Left, w.Bottom - w.Top } },
+                    { "dpi", (int)dx }, { "scale", dx / 96.0 }, { "rotation", rotation }, { "hz", dm.dmDisplayFrequency } });
+                return true;
+            }, IntPtr.Zero);
+            return res;
+        }
         public static List<object> Apps()
         {
             var res = new List<object>();
@@ -530,8 +573,42 @@ namespace Slipstream
 
     static class Uia
     {
-        static readonly Dictionary<string, AutomationElement> known = new Dictionary<string, AutomationElement>();
+        // Element ids stay valid for the last few snapshots of EACH lane. Before, every snapshot replaced the ids of the one
+        // before, so the observer's background reads would void the ids the running plan clicks by (and a drawing could
+        // never be followed after the next look). An id from an older view still has to be on screen to be used (Get).
+        class Gen { public int Id; public bool Background; public Dictionary<string, AutomationElement> Refs; }
+        static readonly List<Gen> gens = new List<Gen>();
+        const int KeepPerLane = 8;
         static int generation;
+        public static int Generations { get { lock (gens) return gens.Count; } }
+
+        // A snapshot being built. On its deadline the caller takes what has been read so far, and the walk is told to stop.
+        public class SnapState
+        {
+            public readonly List<object> List = new List<object>(), Secure = new List<object>();
+            public readonly Dictionary<string, AutomationElement> Refs = new Dictionary<string, AutomationElement>();
+            public volatile bool Stop; public int Finished; public int Gen; public bool Background; public readonly Stopwatch Clock = Stopwatch.StartNew();
+        }
+        // Stores the ids and builds the reply, once: whichever of the walk or the deadline gets here first.
+        public static Dictionary<string, object> Finish(SnapState st, bool cut, bool timedOut)
+        {
+            if (Interlocked.Exchange(ref st.Finished, 1) == 1) return null;
+            List<object> list, secure; Dictionary<string, AutomationElement> refs;
+            lock (st) { list = new List<object>(st.List); secure = new List<object>(st.Secure); refs = new Dictionary<string, AutomationElement>(st.Refs); }
+            lock (gens)
+            {
+                gens.Add(new Gen { Id = st.Gen, Background = st.Background, Refs = refs });
+                gens.Sort((a, b) => a.Id.CompareTo(b.Id));
+                foreach (bool lane in new[] { false, true })
+                {
+                    var mine = gens.Where(g => g.Background == lane).ToList();
+                    for (int i = 0; i < mine.Count - KeepPerLane; i++) gens.Remove(mine[i]);
+                }
+            }
+            var r = new Dictionary<string, object> { { "elements", list }, { "secure", secure }, { "truncated", cut || timedOut }, { "ms", st.Clock.ElapsedMilliseconds } };
+            if (timedOut) r["timedOut"] = true;
+            return r;
+        }
         static readonly HashSet<ControlType> Useful = new HashSet<ControlType> {
             ControlType.Button, ControlType.CheckBox, ControlType.ComboBox, ControlType.DataItem, ControlType.Document, ControlType.Edit, ControlType.Hyperlink,
             ControlType.ListItem, ControlType.MenuItem, ControlType.RadioButton, ControlType.Slider, ControlType.Spinner, ControlType.SplitButton, ControlType.TabItem,
@@ -548,11 +625,12 @@ namespace Slipstream
             return c;
         }
 
-        public static Dictionary<string, object> Snapshot(IntPtr hwnd, int max, int budgetMs)
+        public static SnapState Begin(bool background) { return new SnapState { Gen = Interlocked.Increment(ref generation), Background = background }; }
+        public static Dictionary<string, object> Snapshot(IntPtr hwnd, int max, int budgetMs, SnapState st)
         {
-            var list = new List<object>(); var secure = new List<object>(); var refs = new Dictionary<string, AutomationElement>();
-            bool cut = false; int gen = Interlocked.Increment(ref generation);
-            var sw = Stopwatch.StartNew();
+            var list = st.List; var secure = st.Secure; var refs = st.Refs;
+            bool cut = false; int gen = st.Gen;
+            var sw = st.Clock;
             var bounds = Windows.Rect(hwnd);
             var queue = new Queue<AutomationElement>();
             using (Cache().Activate())
@@ -563,16 +641,17 @@ namespace Slipstream
                 // Breadth first by level: a deep tree that runs out of time still yields the window's main controls.
                 while (queue.Count > 0)
                 {
-                    if (sw.ElapsedMilliseconds > budgetMs || list.Count >= max) { cut = true; break; }
+                    if (st.Stop || sw.ElapsedMilliseconds > budgetMs || list.Count >= max) { cut = true; break; }
                     AutomationElementCollection kids;
                     try { kids = queue.Dequeue().FindAll(TreeScope.Children, Condition.TrueCondition); } catch (Exception) { continue; }
                     foreach (AutomationElement e in kids)
                     {
+                        if (st.Stop) break;
                         try
                         {
                             var info = e.Cached; var r = info.BoundingRectangle;
                             if (info.IsPassword && !r.IsEmpty)
-                                secure.Add(new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height });
+                                lock (st) secure.Add(new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height });
                             if (info.IsOffscreen && info.ControlType != ControlType.Pane && info.ControlType != ControlType.Group) continue;
                             if (!info.IsPassword) queue.Enqueue(e);
                             if (r.IsEmpty || r.Width < 2 || r.Height < 2) continue;
@@ -584,7 +663,7 @@ namespace Slipstream
                                 && e.TryGetCachedPattern(InvokePattern.Pattern, out pat)) useful = true;
                             if (!useful) continue;
                             if (type == ControlType.Text && info.Name.Trim().Length == 0) continue;
-                            string id = gen + "." + list.Count; refs[id] = e;
+                            string id = gen + "." + list.Count;
                             var d = new Dictionary<string, object> {
                                 {"id", id}, {"role", type.ProgrammaticName.Replace("ControlType.", "")}, {"name", Cut(info.Name, 120)},
                                 {"rect", new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height }}, {"enabled", info.IsEnabled} };
@@ -595,7 +674,7 @@ namespace Slipstream
                                 try { d["value"] = Cut(((ValuePattern)e.GetCurrentPattern(ValuePattern.Pattern)).Current.Value, 300); } catch { }
                             if (e.TryGetCachedPattern(TogglePattern.Pattern, out pat)) try { d["state"] = ((TogglePattern)e.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState.ToString(); } catch { }
                             else if (e.TryGetCachedPattern(SelectionItemPattern.Pattern, out pat)) try { if (((SelectionItemPattern)e.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected) d["state"] = "Selected"; } catch { }
-                            list.Add(d);
+                            lock (st) { refs[id] = e; list.Add(d); }
                         }
                         catch (ElementNotAvailableException) { }
                         catch (COMException) { }
@@ -603,16 +682,20 @@ namespace Slipstream
                     }
                 }
             }
-            // A snapshot that ran past its time limit may finish after a newer one: it must not replace the newer controls.
-            lock (known) { if (gen == Volatile.Read(ref generation)) { known.Clear(); foreach (var kv in refs) known[kv.Key] = kv.Value; } }
-            return new Dictionary<string, object> { { "elements", list }, { "secure", secure }, { "truncated", cut }, { "ms", sw.ElapsedMilliseconds } };
+            // The deadline may have taken the partial result already; then this late finish is dropped.
+            return Finish(st, cut, false);
         }
 
         static string Cut(string s, int n) { if (s == null) return ""; s = s.Replace("\r", " ").Replace("\n", " "); return s.Length > n ? s.Substring(0, n) + "\u2026" : s; }
 
         static AutomationElement Get(string id)
         {
-            AutomationElement e; lock (known) if (!known.TryGetValue(id, out e)) throw new HelperException("stale_target", "That control is from an older view of the screen.");
+            AutomationElement e = null; int g; int dot = id.IndexOf('.');
+            lock (gens)
+            {
+                var gen = dot > 0 && int.TryParse(id.Substring(0, dot), out g) ? gens.FirstOrDefault(x => x.Id == g) : null;
+                if (gen == null || !gen.Refs.TryGetValue(id, out e)) throw new HelperException("stale_target", "That control is from an older view of the screen.");
+            }
             try { var _ = e.Current.ControlType; } catch (ElementNotAvailableException) { throw new HelperException("stale_target", "That control is no longer there."); }
             return e;
         }
@@ -713,8 +796,23 @@ namespace Slipstream
             // Actions run strictly one after another; reads (UIA, windows) have their own lane so observing never waits for an action.
             // Background reads (the observer's periodic UIA snapshots) have a third, low-priority lane, so a slow snapshot never
             // delays a read the executor is waiting on (elementRect, focused).
-            Worker(actions); Worker(reads); Worker(background, ThreadPriority.BelowNormal);
-            Event("ready", new Dictionary<string, object> { { "hooks", hooks }, { "version", 1 } });
+            // The two read lanes are watched: one held past its limit gets a fresh worker (the old one exits when it returns).
+            // The action lane is never restarted (two actions must never run at once); its waits all end on Stop instead.
+            StartLane(new Lane { Name = "actions", Q = actions });
+            StartLane(new Lane { Name = "reads", Q = reads, Watch = true });
+            StartLane(new Lane { Name = "background", Q = background, Watch = true, Priority = ThreadPriority.BelowNormal });
+            StartLaneWatchdog();
+            // Warm-up: the first cancel used to pay for JIT and serializer set-up on this thread (73-180 ms measured). Parse a
+            // request and build the cancel and timing replies once, here, so the first real Stop runs on warm code.
+            try
+            {
+                var warm = Json.Deserialize<Dictionary<string, object>>("{\"id\":0,\"method\":\"cancel\",\"params\":{\"reason\":\"warm\"}}");
+                Json.Serialize(new Dictionary<string, object> { { "id", warm["id"] }, { "ok", true }, { "result", new Dictionary<string, object> { { "epoch", Control.Epoch }, { "released", new List<string>() }, { "cancelAt", Timing.CancelAt }, { "lastInjectAt", Timing.LastInjectAt }, { "now", Timing.Now } } }, { "epoch", Control.Epoch } });
+                Json.Serialize(TimingInfo()); Str(warm, "method"); Control.Check(Control.Epoch);
+                Handle("ping", new Dictionary<string, object>()); Control.ReleaseAll(); // JITs the request switch and the Input class
+            }
+            catch (Exception) { }
+            Event("ready", new Dictionary<string, object> { { "hooks", hooks }, { "version", 2 } });
             string line;
             while ((line = stdin.ReadLine()) != null)
             {
@@ -723,16 +821,65 @@ namespace Slipstream
                 string m = Str(req, "method");
                 if (m == "cancel" || m == "takeover" || m == "input.keepFocus" || m == "timing") Run(req); // never queued
                 else if (m.StartsWith("act.")) actions.Add(req);
-                else if (Str(req, "lane") == "background") background.Add(req);
+                else if (Str(req, "lane") == "background") { object po; if (req.TryGetValue("params", out po) && po is Dictionary<string, object>) ((Dictionary<string, object>)po)["_background"] = true; background.Add(req); }
                 else reads.Add(req);
             }
             Control.Cancel("the app closed"); Control.ReleaseAll();
             return 0;
         }
-        static void Worker(BlockingCollection<Dictionary<string, object>> q, ThreadPriority priority = ThreadPriority.Normal)
+
+        class LaneWorker { public long BusySince = -1; public string Method = ""; }
+        class Lane
         {
-            var t = new Thread(delegate() { foreach (var r in q.GetConsumingEnumerable()) Run(r); }); t.IsBackground = true; t.Priority = priority; t.SetApartmentState(ApartmentState.MTA); t.Start();
+            public string Name; public BlockingCollection<Dictionary<string, object>> Q; public bool Watch; public ThreadPriority Priority = ThreadPriority.Normal;
+            public volatile LaneWorker Current; public int Restarts;
         }
+        static readonly List<Lane> lanes = new List<Lane>();
+        static readonly Stopwatch laneClock = Stopwatch.StartNew();
+        // A read lane held this long by one request is restarted. Reads have their own limits (Bounded, at most 12 s), so
+        // this only fires when something outside them blocks. Tests may shorten it.
+        static readonly int laneLimitMs = testMode && Environment.GetEnvironmentVariable("SPIDY_TEST_LANE_LIMIT_MS") != null ? int.Parse(Environment.GetEnvironmentVariable("SPIDY_TEST_LANE_LIMIT_MS")) : 15000;
+        static void StartLane(Lane l)
+        {
+            lock (lanes) if (!lanes.Contains(l)) lanes.Add(l);
+            var me = new LaneWorker(); l.Current = me;
+            var t = new Thread(delegate()
+            {
+                while (l.Current == me)
+                {
+                    Dictionary<string, object> r;
+                    if (!l.Q.TryTake(out r, 250)) continue;
+                    me.Method = Str(r, "method"); Interlocked.Exchange(ref me.BusySince, laneClock.ElapsedMilliseconds);
+                    try { Run(r); } finally { Interlocked.Exchange(ref me.BusySince, -1); }
+                }
+            });
+            t.IsBackground = true; t.Priority = l.Priority; t.SetApartmentState(ApartmentState.MTA); t.Start();
+        }
+        static void StartLaneWatchdog()
+        {
+            var t = new Thread(delegate()
+            {
+                while (true)
+                {
+                    Thread.Sleep(200);
+                    Lane[] all; lock (lanes) all = lanes.ToArray();
+                    foreach (var l in all)
+                    {
+                        var w = l.Current; long since = Interlocked.Read(ref w.BusySince);
+                        if (!l.Watch || since < 0 || laneClock.ElapsedMilliseconds - since < laneLimitMs) continue;
+                        Interlocked.Increment(ref l.Restarts);
+                        // Reported before the new worker starts, so the event is always ahead of the replies it sends.
+                        Event("lane_restarted", new Dictionary<string, object> { { "lane", l.Name }, { "method", w.Method }, { "stuckMs", laneClock.ElapsedMilliseconds - since } });
+                        StartLane(l); // the stuck worker sees it is no longer current and exits once its request returns
+                    }
+                }
+            });
+            t.IsBackground = true; t.Start();
+        }
+        // Accessibility calls given up on (their thread is left behind), and how many of those are still stuck right now.
+        static int uiaAbandoned, uiaStuck;
+        const int MaxStuck = 16;
+        class Job { public volatile bool Abandoned; }
         static void Run(Dictionary<string, object> req)
         {
             object id; req.TryGetValue("id", out id);
@@ -748,17 +895,35 @@ namespace Slipstream
         // Runs accessibility or shell work that a hung app can block forever on its own thread, and gives up after `ms`
         // with error "timeout", so neither lane can be held by one app. With an epoch, a stop ends the wait at once
         // ("cancelled"). The call itself cannot be torn down: it is abandoned, and its result, if it ever comes, is dropped.
-        static T Bounded<T>(string what, int ms, long epoch, Func<T> f)
+        static T Bounded<T>(string what, int ms, long epoch, Func<T> f) { return Bounded(what, ms, epoch, f, null); }
+        // `partial`: called instead of failing when the time is up (a snapshot returns what it has read so far).
+        static T Bounded<T>(string what, int ms, long epoch, Func<T> f, Func<T> partial)
         {
-            ms = Math.Min(60000, Math.Max(100, ms));
-            T result = default(T); Exception err = null; var done = new ManualResetEvent(false);
-            var t = new Thread(delegate() { try { result = f(); } catch (Exception e) { err = e; } finally { done.Set(); } });
+            ms = Math.Min(12000, Math.Max(100, ms));
+            if (Volatile.Read(ref uiaStuck) >= MaxStuck) throw new HelperException("uia_busy", "Too many apps stopped answering accessibility requests; SPIDY is waiting for them to recover.");
+            T result = default(T); Exception err = null; var done = new ManualResetEvent(false); var job = new Job();
+            var t = new Thread(delegate()
+            {
+                try { result = f(); } catch (Exception e) { err = e; }
+                finally { done.Set(); if (job.Abandoned) Interlocked.Decrement(ref uiaStuck); }
+            });
             t.IsBackground = true; t.SetApartmentState(ApartmentState.MTA); t.Start();
             var sw = Stopwatch.StartNew();
+            Action abandon = delegate()
+            {
+                lock (job) { if (job.Abandoned || done.WaitOne(0)) return; job.Abandoned = true; Interlocked.Increment(ref uiaStuck); }
+                Interlocked.Increment(ref uiaAbandoned);
+                Event("uia_hung", new Dictionary<string, object> { { "what", what }, { "ms", sw.ElapsedMilliseconds }, { "stuck", Volatile.Read(ref uiaStuck) } });
+            };
             while (!done.WaitOne(epoch > 0 ? 8 : Math.Max(1, ms - (int)sw.ElapsedMilliseconds)))
             {
-                if (epoch > 0) Control.Check(epoch);
-                if (sw.ElapsedMilliseconds >= ms) throw new HelperException("timeout", "The app did not answer within " + ms + " ms (" + what + "), so SPIDY stopped waiting for it.");
+                if (epoch > 0) { try { Control.Check(epoch); } catch (HelperException) { abandon(); throw; } }
+                if (sw.ElapsedMilliseconds >= ms)
+                {
+                    abandon();
+                    if (partial != null) return partial();
+                    throw new HelperException("timeout", "The app did not answer within " + ms + " ms (" + what + "), so SPIDY stopped waiting for it.");
+                }
             }
             if (err != null) throw err;
             return result;
@@ -768,8 +933,11 @@ namespace Slipstream
             return new Dictionary<string, object> {
                 { "now", Timing.Now }, { "lastInjectAt", Timing.LastInjectAt }, { "lastReleaseAt", Timing.LastReleaseAt },
                 { "cancelAt", Timing.CancelAt }, { "cancelReason", Timing.CancelReason }, { "injected", Timing.Count },
-                { "epoch", Control.Epoch }, { "acting", Control.Acting }, { "hooks", Hooks.Installed } };
+                { "epoch", Control.Epoch }, { "acting", Control.Acting }, { "hooks", Hooks.Installed },
+                { "uiaAbandoned", Volatile.Read(ref uiaAbandoned) }, { "uiaStuck", Volatile.Read(ref uiaStuck) }, { "uiaGenerations", Uia.Generations },
+                { "laneRestarts", LaneRestarts() } };
         }
+        static Dictionary<string, object> LaneRestarts() { var d = new Dictionary<string, object>(); lock (lanes) foreach (var l in lanes) d[l.Name] = Volatile.Read(ref l.Restarts); return d; }
 
         static string Str(Dictionary<string, object> p, string k) { object v; return p.TryGetValue(k, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : ""; }
         static int Int(Dictionary<string, object> p, string k, int d) { object v; return p.TryGetValue(k, out v) && v != null ? (int)Math.Round(Convert.ToDouble(v, CultureInfo.InvariantCulture)) : d; }
@@ -813,7 +981,16 @@ namespace Slipstream
                     }
                 case "cursor": { Native.POINT q; Native.GetCursorPos(out q); return new int[] { q.X, q.Y }; }
                 case "apps": return Bounded("apps", Int(p, "timeoutMs", 10000), 0, () => Windows.Apps());
-                case "elements": { int budget = Int(p, "budgetMs", 1500); return Bounded("elements", Int(p, "timeoutMs", Math.Max(2500, budget + 1000)), 0, () => Uia.Snapshot(new IntPtr(Long(p, "hwnd")), Int(p, "max", 220), budget)); }
+                case "monitors": return Windows.Monitors();
+                case "elements":
+                    {
+                        // The walk stops itself at `budgetMs`; a single call that blocks past the deadline (a hung app, a huge
+                        // Chromium page) no longer loses everything: what was read by then is returned, marked timedOut.
+                        int budget = Int(p, "budgetMs", 1500); var st = Uia.Begin(p.ContainsKey("_background"));
+                        return Bounded<Dictionary<string, object>>("elements", Int(p, "timeoutMs", budget + 700), 0,
+                            () => Uia.Snapshot(new IntPtr(Long(p, "hwnd")), Int(p, "max", 220), budget, st),
+                            () => { st.Stop = true; return Uia.Finish(st, true, true) ?? new Dictionary<string, object> { { "elements", new List<object>() }, { "secure", new List<object>() }, { "truncated", true }, { "timedOut", true }, { "ms", st.Clock.ElapsedMilliseconds } }; });
+                    }
                 case "elementRect": return Bounded("elementRect", Int(p, "timeoutMs", 1500), 0, () => Uia.Rect(Str(p, "element")));
                 case "focused": return Bounded("focused", Int(p, "timeoutMs", 1500), 0, () => Uia.Focused());
                 case "vault.set": Vault.Set(Str(p, "name"), Str(p, "secret")); return true;
@@ -826,6 +1003,12 @@ namespace Slipstream
                     else if (Str(p, "kind") == "holdKey") { var vk = Input.Parse(Str(p, "keys")); for (int i = 0; i < 6; i++) { Input.Key(vk, true, true); Thread.Sleep(90); } Input.Key(vk, false, true); }
                     else Input.Press(0, Str(p, "keys").Split('+'), true);
                     return true;
+                // Tests only. test.slow: an accessibility call that takes `ms` (it goes through Bounded like a real one).
+                // test.hang: blocks its lane worker directly, outside Bounded, to exercise the lane watchdog.
+                case "test.slow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Bounded("test.slow", Int(p, "timeoutMs", 1500), 0, () => { Thread.Sleep(Int(p, "ms", 5000)); return true; });
+                case "test.hang": if (!testMode) throw new HelperException("refused", "Only available in tests."); Thread.Sleep(Int(p, "ms", 5000)); return true;
+                case "test.moveWindow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Native.SetWindowPos(new IntPtr(Long(p, "hwnd")), IntPtr.Zero, Int(p, "x", 0), Int(p, "y", 0), 0, 0, 0x1 | 0x4 | 0x10);
+                case "test.closeWindow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Native.PostMessage(new IntPtr(Long(p, "hwnd")), 0x10, UIntPtr.Zero, IntPtr.Zero);
             }
             if (method.StartsWith("act."))
             {
@@ -855,7 +1038,8 @@ namespace Slipstream
                 case "type":
                     {
                         if (!InFront(bound)) throw new HelperException("focus_changed", "The target window is not in front, so nothing was typed.");
-                        var f = Uia.Focused(); if ((bool)f["password"]) throw new HelperException("secure_field", "The cursor is in a password field. Please type it yourself.");
+                        // Bounded with the epoch: a Stop during this check ends the wait at once.
+                        var f = Bounded("focused", 1500, epoch, () => Uia.Focused()); if ((bool)f["password"]) throw new HelperException("secure_field", "The cursor is in a password field. Please type it yourself.");
                         IntPtr front = Windows.Root(Native.GetForegroundWindow());
                         int n = Input.Type(epoch, Str(p, "text"), Int(p, "delayMs", 14), () => Windows.Root(Native.GetForegroundWindow()) == front);
                         return new Dictionary<string, object> { { "typed", n } };
@@ -870,6 +1054,7 @@ namespace Slipstream
                 case "invoke": return Bounded("invoke", Int(p, "timeoutMs", 1500), epoch, () => Uia.Invoke(Str(p, "element")));
                 case "setValue": return Bounded("setValue", Int(p, "timeoutMs", 1500), epoch, () => Uia.SetValue(Str(p, "element"), Str(p, "text")));
                 case "focusElement": return Bounded("focusElement", Int(p, "timeoutMs", 1500), epoch, () => { Uia.Focus(Str(p, "element")); return true; });
+                case "testSlow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Bounded("testSlow", Int(p, "timeoutMs", 10000), epoch, () => { Thread.Sleep(Int(p, "ms", 5000)); return true; });
                 case "focusWindow": return Bounded("focusWindow", Int(p, "timeoutMs", 3000), epoch, () => Windows.Focus(new IntPtr(Long(p, "hwnd"))));
                 case "launch":
                     {

@@ -4,12 +4,10 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { difference } from '../../src/main/agent/desktop';
 import { elementLines, systemPrompt } from '../../src/main/agent/prompt';
-import { missingFrom, withEvidence } from '../../src/main/engines/craft';
-import { parseTarget, report, terms } from '../../src/main/engines/rea';
 import { coordSpace } from '../../src/main/providers';
 import { Store } from '../../src/main/store';
 import { migrate, QWEN_MODEL } from '../../src/main/store';
-import type { Investigation, ModelConfig } from '../../src/shared/types';
+import type { ModelConfig } from '../../src/shared/types';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'slip-'));
 
@@ -52,23 +50,15 @@ test('no key ever reaches the settings file', () => {
 test('prompt hides password values and marks focus', () => {
   const l = elementLines([{ id: '1.0', role: 'Edit', name: 'Password', rect: [0, 0, 1, 1], enabled: true, password: true, value: 'hunter2' }, { id: '1.1', role: 'Edit', name: 'Name', rect: [0, 0, 1, 1], enabled: true, focused: true, value: 'Ada' }], 10).join('\n');
   expect(l).not.toContain('hunter2'); expect(l).toContain('#1 Edit "Name" value="Ada" [has cursor]');
-  expect(systemPrompt({ guide: true, space: 'pixels', image: true, custom: '', engines: false })).not.toMatch(/^click /m);
+  expect(systemPrompt({ guide: true, space: 'pixels', image: true, custom: '' })).not.toMatch(/^click /m);
 });
 test('change detection and the coordinate grid', () => {
   expect(difference([1, 2, 3, 4], [1, 2, 3, 60])).toBe(0.25); expect(difference([], [1])).toBe(1);
   const m = (coords: ModelConfig['coords'] = 'auto') => coordSpace({ ...QWEN_MODEL, coords });
   expect(m()).toBe('norm1000'); expect(m('pixels')).toBe('pixels'); expect(m('norm1000')).toBe('norm1000');
 });
-const inv: Investigation = { id: 'rea-1', target: 'C:\\a.exe', question: 'How does it import files?', createdAt: 0, status: 'done', steps: [], findings: [{ title: 'Uses a dialog', detail: 'GetOpenFileName', confidence: 'observed', evidence: ['ev_0123456789abcdef'] }, { title: 'Guess', detail: 'n/a', confidence: 'unknown', evidence: [] }], folder: '', engine: 'REA' };
-test('REA evidence travels to Craft with its confidence; unknowns do not', () => {
-  const t = withEvidence('Make it', inv);
-  expect(t).toContain('[observed] Uses a dialog'); expect(t).toContain('ev_0123456789'); expect(t).not.toContain('Guess');
-  expect(report(inv)).toContain('Confidence: **observed**');
-  expect(terms('How does it import files?')).toEqual(expect.arrayContaining(['import', 'createfile']));
-  expect(() => parseTarget('C:\\nope\\nope.exe')).toThrow(); expect(parseTarget('https://example.com').kind).toBe('web');
-});
-test('what is missing comes from the real check result', () => {
-  expect(missingFrom({ passed: true, similarity: 96, note: '' })).toBeNull();
-  expect(missingFrom({ passed: true, similarity: 61, note: 'The header differs' })).toContain('The header differs');
-  expect(missingFrom({ passed: false, note: 'Build error' })).toContain('failed'); expect(missingFrom(undefined)).toBeNull();
+test('voice settings: an old keepAudio flag is dropped (audio is never written), new fields get defaults', () => {
+  const d = temp(); writeFileSync(join(d, 'settings.json'), JSON.stringify({ voice: { device: 'USB', keepAudio: true } }));
+  const v = new Store(d, d).settings.voice as Record<string, unknown>;
+  expect(v.keepAudio).toBeUndefined(); expect(v.device).toBe('USB'); expect(v.pauseForMedia).toBe(true); expect(v.endOfSpeechMs).toBe(550);
 });

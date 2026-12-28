@@ -32,6 +32,8 @@ export function mapError(e: unknown, timedOut: boolean, signal?: AbortSignal, ur
   if (signal?.aborted) return new ProviderError('cancelled', 'Cancelled.');
   if (timedOut || (e as Error)?.name === 'AbortError') return new ProviderError('timeout', 'The provider took too long to answer.');
   const cause = (e as { cause?: { code?: string } })?.cause?.code;
+  // fetch refuses some ports outright (9, 1, 6000, … "bad port"): no connection is tried, so retrying cannot help.
+  if ((e as { cause?: { message?: string } })?.cause?.message === 'bad port') { let o = 'that address'; try { if (url) o = new URL(url).origin; } catch { /* not a URL */ } return new ProviderError('network', `Could not reach ${o}: web requests may not use that port. Ollama's own port is 11434.`); }
   let at = ''; try { if (url) at = new URL(url).origin; } catch { /* not a URL */ }
   return new ProviderError('network', cause === 'ECONNREFUSED' ? `Nothing is listening at ${at || 'that address'}.` : `Could not reach ${at || 'the provider'}${cause ? ` (${cause})` : ''}.`);
 }

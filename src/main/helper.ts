@@ -15,7 +15,15 @@ export interface HelperTiming {
   cancelAt: number;
   cancelReason: string | null;
   injected: number; epoch: number; acting: boolean; hooks: boolean;
+  /** Accessibility calls given up on since start (their thread left behind), and how many of those are still stuck now. */
+  uiaAbandoned?: number; uiaStuck?: number;
+  /** Snapshots whose element ids are still valid (up to 8 per lane). */
+  uiaGenerations?: number;
+  /** How often each read lane was restarted by the helper's watchdog. */
+  laneRestarts?: Record<string, number>;
 }
+/** One monitor as the helper sees it: physical pixels (Per-Monitor-V2), effective DPI and rotation in degrees. */
+export interface MonitorInfo { device: string; primary: boolean; rect: [number, number, number, number]; work: [number, number, number, number]; dpi: number; scale: number; rotation: number; hz: number }
 /**
  * `lane: 'background'`: a low-priority read lane in the helper, for the observer's periodic UIA snapshots, so they never
  * delay a read the executor is waiting on (elementRect, focused). Ignored for actions.
@@ -102,5 +110,6 @@ export class Helper extends EventEmitter {
     }
     return best;
   }
+  monitors(): Promise<MonitorInfo[]> { return this.call<MonitorInfo[]>('monitors', {}, 5000); }
   stop() { this.closing = true; this.child?.stdin.end(); const c = this.child; setTimeout(() => c?.kill(), 1500).unref(); }
 }

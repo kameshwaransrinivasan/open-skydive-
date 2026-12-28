@@ -8,10 +8,14 @@
  *   continues the task.
  * - Applies corrections. A negated segment becomes `cancelled`, and its words stop counting as the person's words for the
  *   safety gate. Its pending actions are returned so the ledger can make them obsolete; done actions stay done.
+ * - Records what verification found for each action (`setVerified`) and what app or page is in front (`setApp`/`updateApp`).
  * - Writes the prompt block Qwen sees every turn, capped at about 1,000 tokens.
+ * - After Stop, new words start a new task (the old words must not be replayed); after done or failed, a follow-up within
+ *   2 minutes continues the task.
  */
 
 import type { ActionRecord } from './execution';
+import { latinNames } from '../spidy/language';
 export type { ActionRecord };
 
 export type SegmentKind = 'new' | 'follow_up' | 'correction' | 'question' | 'stop' | 'incomplete';
@@ -23,6 +27,8 @@ export interface ScreenState { at: number; frameSeq: number; elements: ScreenEle
 export interface AppState { hwnd?: number; title?: string; process?: string; url?: string }
 export interface Correction { segmentId: string; cancelled: string[]; replacement?: string }
 export interface PendingDecision { id: string; question: string; actionId?: string }
+/** What checking the screen after an action found (fed by the orchestrator's verify step). `ok: null` means it could not be checked. */
+export interface Verification { actionId: string; ok: boolean | null; detail: string; at: number }
 
 /** What the intent rules decided about one stable clause (src/main/voice/intent.ts `classify`). */
 export interface Classification { kind: SegmentKind; cancels?: string[]; replacement?: string; newTask?: boolean }
@@ -43,7 +49,7 @@ export const FOLLOW_WINDOW_MS = 2 * 60_000;
 export const CONTEXT_TOKENS = 1000;
 /** Measured on Qwen3.5-2B with Tanglish task text: 2.82 characters a token (Phase 0). */
 export const CHARS_PER_TOKEN = 2.8;
-const FULL_SEGMENTS = 8, MAX_ACTIONS = 10;
+const FULL_SEGMENTS = 8, MAX_ACTIONS = 10, MAX_CHECKS = 6, MAX_VERIFIED = 50;
 const ENDED: TaskStatus[] = ['done', 'failed', 'stopped'];
 const key = (t: string) => t.toLowerCase().normalize('NFC').replace(/[\s.,!?;:'"“”-]+/g, ' ').trim();
 const q = (t: string, n = 160) => `"${t.replace(/"/g, "'").replace(/\s+/g, ' ').trim().slice(0, n)}"`;
@@ -51,6 +57,8 @@ const q = (t: string, n = 160) => `"${t.replace(/"/g, "'").replace(/\s+/g, ' ').
 export class TaskContext {
   id = ''; goal = ''; segments: Segment[] = []; corrections: Correction[] = []; pending: PendingDecision[] = [];
   app: AppState = {}; screen: ScreenState | null = null; status: TaskStatus = 'listening';
+  /** Verification results by action id, oldest first (at most 50 kept). */
+  verified: Verification[] = [];
   /** When the task ended (done, failed or stopped); a follow-up within FOLLOW_WINDOW_MS continues it. */
   endedAt = 0;
   private n = 0; private tasks = 0; private ledger: () => ActionRecord[] = () => this.own; private own: ActionRecord[] = [];
@@ -64,11 +72,27 @@ export class TaskContext {
   /** A task is going on, or ended less than 2 minutes ago: new words continue it. */
   isActive(at = this.now()): boolean {
     if (!this.goal && !this.segments.some((s) => s.state !== 'cancelled' && (s.kind === 'new' || s.kind === 'follow_up'))) return false;
+    // The person said stop: whatever comes next is a new task, so the stopped task's words are never planned again.
+    if (this.status === 'stopped') return false;
     return !ENDED.includes(this.status) || at - this.endedAt <= FOLLOW_WINDOW_MS;
   }
-  reset() { this.id = `t${(++this.tasks).toString(36)}-${this.now().toString(36)}`; this.goal = ''; this.segments = []; this.corrections = []; this.pending = []; this.status = 'listening'; this.endedAt = 0; this.own = []; }
+  reset() { this.id = `t${(++this.tasks).toString(36)}-${this.now().toString(36)}`; this.goal = ''; this.segments = []; this.corrections = []; this.pending = []; this.verified = []; this.status = 'listening'; this.endedAt = 0; this.own = []; }
   setStatus(s: TaskStatus) { this.status = s; this.endedAt = ENDED.includes(s) ? this.now() : 0; }
+  /** The window (and page) being controlled now: replaces what was known. */
   setApp(a: AppState) { this.app = { ...a }; }
+  /** Part of it changed (a new URL in the same browser window): merges. */
+  updateApp(a: Partial<AppState>) { this.app = { ...this.app, ...Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)) }; }
+  /**
+   * What checking the screen found after an action: `ok` true (it happened), false (it did not) or null (could not tell). A
+   * later check of the same action replaces the earlier one. Shown to Qwen as "Checked:", so a follow-up plans from what is
+   * really on the screen, not from what was meant to happen.
+   */
+  setVerified(actionId: string, ok: boolean | null, detail = '') {
+    this.verified = this.verified.filter((v) => v.actionId !== actionId);
+    this.verified.push({ actionId, ok, detail: detail.replace(/\s+/g, ' ').trim(), at: this.now() });
+    if (this.verified.length > MAX_VERIFIED) this.verified.splice(0, this.verified.length - MAX_VERIFIED);
+  }
+  verification(actionId: string): Verification | undefined { return this.verified.find((v) => v.actionId === actionId); }
   setScreen(s: ScreenState | null) { this.screen = s; }
   ask(question: string, actionId?: string): PendingDecision { const d = { id: `d${++this.n}`, question, ...(actionId ? { actionId } : {}) }; this.pending.push(d); return d; }
   answered(id: string) { this.pending = this.pending.filter((d) => d.id !== id); }
@@ -78,10 +102,12 @@ export class TaskContext {
     const at = h.at ?? this.now(), none = { obsolete: [], cancelRunning: [] };
     if (c.kind === 'incomplete' && !h.final) return { segment: this.make(h, c, at, command, 'partial'), started: false, ...none };
     // The same words twice (overlapping audio windows, a partial and then its final, a typed repeat): one segment.
-    const k = key(h.normalized), dup = c.kind !== 'stop' && this.segments.find((s) => s.state !== 'cancelled' && key(s.normalized) === k && at - s.at < FOLLOW_WINDOW_MS);
+    // A clause that starts a new task is never a duplicate of the old task's words: after Stop, saying it again must work.
+    const starts = (c.kind === 'new' && (!!c.newTask || !this.isActive(at))) || ((c.kind === 'follow_up' || c.kind === 'question') && !this.isActive(at) && ENDED.includes(this.status));
+    const k = key(h.normalized), dup = !starts && c.kind !== 'stop' && this.segments.find((s) => s.state !== 'cancelled' && key(s.normalized) === k && at - s.at < FOLLOW_WINDOW_MS);
     if (dup) { if (h.final && dup.state === 'stable') dup.state = 'final'; return { segment: dup, started: false, duplicate: dup, ...none }; }
     let started = false;
-    if ((c.kind === 'new' && (c.newTask || !this.isActive(at))) || ((c.kind === 'follow_up' || c.kind === 'question') && !this.isActive(at) && ENDED.includes(this.status))) { if (this.segments.length) this.reset(); started = true; }
+    if (starts) { if (this.segments.length) this.reset(); started = true; }
     if (ENDED.includes(this.status) && c.kind !== 'stop') { this.status = 'listening'; this.endedAt = 0; }
     const seg = this.make(h, c, at, command, h.final ? 'final' : 'stable');
     if ((c.kind === 'new' || c.kind === 'follow_up' || c.kind === 'question') && !this.goal) this.goal = command || h.normalized;
@@ -106,7 +132,14 @@ export class TaskContext {
    * The person's own words in this task for the safety gate (`GateContext.words`). Cancelled segments are left out: after
    * "YouTube vendam" a youtube.com address no longer counts as one the person named. Qwen's rewrites are never included.
    */
-  personWords(): string { return this.live().flatMap((s) => (s.raw && s.raw !== s.normalized ? [s.normalized, s.raw] : [s.normalized])).join('\n'); }
+  personWords(): string {
+    // A correction's own words name what it took back ("YouTube vendam, Google open pannu"): only its replacement counts.
+    const own = (s: Segment) => s.kind !== 'correction' || !s.cancels?.length ? (s.raw && s.raw !== s.normalized ? [s.normalized, s.raw] : [s.normalized])
+      : [this.corrections.find((c) => c.segmentId === s.id)?.replacement ?? ''].filter(Boolean);
+    const said = this.live().flatMap(own), en = latinNames(said.join('\n'));
+    // A site named in Tamil script ("யூடியூப்") is named all the same: its Latin name is added so the gate recognises it.
+    return [...said, ...(en.length ? [en.join(' ')] : [])].join('\n');
+  }
 
   /** The block Qwen gets every turn: about `maxTokens` at most. The last 8 segments in full, older ones on one line each. */
   promptBlock(maxTokens = CONTEXT_TOKENS): string {
@@ -115,20 +148,31 @@ export class TaskContext {
     const full = (s: Segment) => `- ${s.id}${mark(s)}: ${q(s.normalized)}${s.raw && s.raw !== s.normalized ? ` (heard ${q(s.raw, 100)})` : ''}${s.command && key(s.command) !== key(s.normalized) ? ` = ${q(s.command, 100)}` : ''}`;
     const short = (s: Segment) => `- ${s.id}${mark(s)}: ${q(s.command || s.normalized, 50)}`;
     const acts = this.actions, line = (a: ActionRecord) => `${a.id} ${a.kind} ${a.target.slice(0, 60)}${a.detail ? ` (${a.detail.slice(0, 60)})` : ''}`;
-    const group = (label: string, states: ActionRecord['state'][]) => { const l = acts.filter((a) => states.includes(a.state)).slice(-MAX_ACTIONS); return l.length ? `${label}: ${l.map(line).join('; ')}` : ''; };
-    const app = this.app.title || this.app.process ? `Working in: ${this.app.process ?? ''}${this.app.title ? ` ${q(this.app.title, 80)}` : ''}${this.app.url ? ` at ${this.app.url.slice(0, 100)}` : ''}` : '';
+    const group = (label: string, states: ActionRecord['state'][], n: number) => { const l = acts.filter((a) => states.includes(a.state)).slice(-n); return l.length ? `${label}: ${l.map(line).join('; ')}` : ''; };
+    const checks = (n: number) => this.verified.slice(-n).map((v) => `${v.actionId} ${v.ok === true ? 'ok' : v.ok === false ? 'NOT done' : 'could not check'}${v.detail ? ` (${v.detail.slice(0, 60)})` : ''}`);
+    const app = this.app.title || this.app.process || this.app.url ? `Working in: ${this.app.process ?? ''}${this.app.title ? ` ${q(this.app.title, 80)}` : ''}${this.app.url ? ` at ${this.app.url.slice(0, 100)}` : ''}` : '';
     const corr = this.corrections.slice(-4).map((c) => `${c.segmentId} took back ${c.cancelled.join(', ') || 'nothing'}${c.replacement ? `, instead: ${q(c.replacement, 80)}` : ''}`);
-    const build = (old: Segment[]) => [
+    /** `old`: older segments on one line each; `fullN`: how many recent segments in full (the rest short); `n`: actions and checks per list. */
+    const build = (old: Segment[], fullN: number, n: number) => { const ch = checks(Math.min(n, MAX_CHECKS)); return [
       'Task so far (the person\'s words, newest last; later words override earlier ones):',
       this.goal ? `Goal: ${q(this.goal)}` : '',
-      ...(old.length ? ['Earlier:', ...old.map(short)] : []), ...recent.map(full),
+      ...(old.length ? ['Earlier:', ...old.map(short)] : []), ...recent.map((s, i) => (i >= recent.length - fullN ? full(s) : short(s))),
       corr.length ? `Corrections: ${corr.join(' | ')}` : '',
-      group('Done', ['done']), group('Running now', ['running']), group('Still to do', ['planned', 'validated']), group('Outcome unknown, check the screen', ['unknown']),
+      group('Done', ['done'], n), group('Running now', ['running'], n), group('Still to do', ['planned', 'validated'], n), group('Outcome unknown, check the screen', ['unknown'], n),
+      ch.length ? `Checked on the screen: ${ch.join('; ')}` : '',
       app, this.pending.length ? `Waiting for the person: ${this.pending.map((d) => q(d.question, 80)).join('; ')}` : '',
-    ].filter(Boolean).join('\n');
-    let out = build(older), drop = 0;
-    while (out.length / CHARS_PER_TOKEN > maxTokens && drop < older.length) out = build(older.slice(++drop));
-    return out.length / CHARS_PER_TOKEN > maxTokens ? out.slice(0, Math.floor(maxTokens * CHARS_PER_TOKEN)) : out;
+    ].filter(Boolean).join('\n'); };
+    // Over the cap, give up detail in this order: the full text of all but the 3 newest segments, long action lists (down to
+    // 4 each), the oldest one-line segments, the full text of all but the newest, then action lists down to 2. The newest
+    // segment, the current state (running, to do, checks, app) and pending questions are kept to the end.
+    const cap = Math.floor(maxTokens * CHARS_PER_TOKEN), fits = (t: string) => t.length <= cap;
+    let old = older, fullN = recent.length, n = MAX_ACTIONS, out = build(old, fullN, n);
+    while (!fits(out) && fullN > 3) out = build(old, --fullN, n);
+    while (!fits(out) && n > 4) out = build(old, fullN, --n);
+    while (!fits(out) && old.length) out = build(old = old.slice(1), fullN, n);
+    while (!fits(out) && fullN > 1) out = build(old, --fullN, n);
+    while (!fits(out) && n > 2) out = build(old, fullN, --n);
+    return fits(out) ? out : out.slice(0, cap);
   }
 
   private make(h: Heard, c: Classification, at: number, command: string | undefined, state: Segment['state']): Segment {

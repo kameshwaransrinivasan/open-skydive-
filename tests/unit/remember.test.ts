@@ -8,6 +8,6 @@ test('memory is offered only when the person asks to remember something', () => 
 });
 
 test('the action prompt tells the model to use set for field text', () => {
-  const p = systemPrompt({ guide: false, space: 'norm1000', image: true, custom: '', engines: false });
+  const p = systemPrompt({ guide: false, space: 'norm1000', image: true, custom: '' });
   expect(p).toContain("use set with the field's number"); expect(p).not.toContain('remember "');
 });

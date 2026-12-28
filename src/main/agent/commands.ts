@@ -19,8 +19,7 @@ export type Command =
   | ({ op: 'arrow'; from: { x: number; y: number } | null; at: Target; label?: string } & Colours)
   | ({ op: 'label'; at: Target; text: string } & Colours) | ({ op: 'step'; n: number; at: Target; label?: string } & Colours)
   | ({ op: 'pointer'; at: Target; label?: string } & Colours) | { op: 'clear'; what: ClearWhat }
-  | { op: 'say' | 'answer' | 'ask' | 'note' | 'remember' | 'done' | 'fail'; text: string }
-  | { op: 'investigate'; target: string; question: string } | { op: 'rebuild'; target: string; request: string };
+  | { op: 'say' | 'answer' | 'ask' | 'note' | 'remember' | 'done' | 'fail'; text: string };
 
  /** Optional colours on a drawing: `circle #3 "File" red`, `label #3 "Here" text white bg black`. */
 export interface Colours { color?: string; textColor?: string; background?: string }
@@ -35,7 +34,7 @@ function colours(words: string[]): Colours {
   }
   return out;
 }
-const PLACEHOLDERS = new Set(['window title', 'new text', 'text', 'label', 'note', 'status', 'question', 'sentence', 'summary', 'reason', 'preference', 'app path or web address', 'what to make', 'your answer']);
+const PLACEHOLDERS = new Set(['window title', 'new text', 'text', 'label', 'note', 'status', 'question', 'sentence', 'summary', 'reason', 'preference', 'your answer']);
 type Tok = { s: string } | { n: number; raw: string } | { id: number } | { w: string };
 function lex(line: string): Tok[] | null {
   const out: Tok[] = []; const re = /\s*(?:"((?:[^"\\]|\\.)*)"|#(\d+)|(-?\d+(?:\.\d+)?)(?=[\s,]|$)|([^\s",]+))[\s,]*/y; let i = 0;
@@ -96,18 +95,65 @@ export function parseLine(raw: string): Command | null {
     case 'step': { const at = ids.length ? { el: ids[0] } : nums.length >= 3 ? { x: nums[1], y: nums[2] } : null; return at ? { op, n: nums[0] ?? 1, at, label, ...colours(words) } : null; }
     case 'clear': { const w = (words[0] ?? strs[0] ?? 'all').toLowerCase(); const what = CLEAR[w]; return what ? { op, what } : null; }
     case 'say': case 'answer': case 'ask': case 'note': case 'remember': case 'done': case 'fail': return { op, text };
-    case 'investigate': return strs.length >= 2 ? { op, target: strs[0], question: strs[1] } : null;
-    case 'rebuild': return strs.length >= 2 ? { op, target: strs[0], request: strs[1] } : null;
   }
   return null;
 }
 
-/** Turns streamed text into commands the moment each line ends. */
+/**
+ * Turns streamed text into commands the moment each line ends. This parser is the schema every model action passes
+ * before dispatch: a line that is not exactly one command of the grammar above (prose, JSON, a copied menu line, a
+ * placeholder) is rejected and kept in `rejected` for feedback, never guessed at.
+ * Within one reply an action that changes the screen or its text (open, focus, go, set, type, click) is taken once only:
+ * an identical second copy is dropped into `duplicates` (a small model repeats lines; typing or submitting twice is harm).
+ */
 export class LineParser {
-  private buf = ''; rejected: string[] = [];
+  private buf = ''; private taken = new Set<string>(); rejected: string[] = []; duplicates: string[] = [];
   push(chunk: string): Command[] { this.buf += chunk; const parts = this.buf.split('\n'); this.buf = parts.pop()!; return parts.flatMap((l) => this.one(l)); }
   end(): Command[] { const l = this.buf; this.buf = ''; return this.one(l); }
-  private one(l: string): Command[] { const s = l.trim(); if (!s || /^```\w*$/.test(s)) return []; const c = parseLine(s); if (!c) this.rejected.push(s.slice(0, 400)); return c ? [c] : []; }
+  /** Throws away an unfinished last line (the reply was cut off); returns it. */
+  cut(): string { const l = this.buf; this.buf = ''; return l; }
+  private one(l: string): Command[] {
+    const s = l.trim(); if (!s || /^```\w*$/.test(s)) return []; const c = parseLine(s); if (!c) { this.rejected.push(s.slice(0, 400)); return []; }
+    if (ONCE.has(c.op)) { const k = JSON.stringify(c); if (this.taken.has(k)) { this.duplicates.push(s.slice(0, 200)); return []; } this.taken.add(k); }
+    return [c];
+  }
+}
+const ONCE = new Set(['open', 'focus', 'go', 'set', 'type', 'click']);
+
+/** What a reply looked like, for feedback to the model: stream signals from the adapter plus the parser's findings. */
+export interface ReplyShape { commands: number; rejected: string[]; duplicates?: string[]; guard?: string | null; empty?: boolean }
+/**
+ * The one-line notes that go back to the model in "What happened" after a reply that was not (only) valid commands.
+ * Empty, JSON, prose, cut-off and looping replies each get their own instruction, so the next reply can be corrected.
+ */
+export function replyFeedback(r: ReplyShape): string[] {
+  const out: string[] = [];
+  if (r.guard === 'repeat') out.push('Your last reply was cut off because it repeated the same line. Write a few short command lines only.');
+  else if (r.guard === 'stray_think') out.push('Your last reply lost its format and was cut off. Write command lines only.');
+  else if (r.guard) out.push('Your last reply was cut off because it ran too long; its unfinished last line was ignored. Write at most 6 short command lines.');
+  if (r.empty || (!r.commands && !r.rejected.length && !r.guard)) out.push('Your reply was empty. Write the next command lines, or done "summary" if the screen shows the task is finished, or fail "reason".');
+  else if (!r.commands && r.rejected.length) {
+    const first = r.rejected[0];
+    out.push(/^[[{]/.test(first) ? `Your reply was JSON ("${first.slice(0, 120)}"). JSON is not accepted: write plain command lines, one per line, like click #12.` : `Your reply was not valid commands: "${first.slice(0, 200)}". Reply with command lines only.`);
+  }
+  if (r.duplicates?.length) out.push(`You wrote "${r.duplicates[0]}" twice in one reply; it was done once only.`);
+  return out;
+}
+
+/**
+ * Repeated plans across turns. A turn's plan (its commands, without say/note/wait) is compared with the previous turn's,
+ * keyed together with the screen it was planned for (the caller passes e.g. the active window title and control names).
+ * `note` returns how many turns in a row planned exactly this on an unchanged screen: 1 the first time. The caller ends
+ * the task, or tells the model, when it reaches its limit (e.g. 3): the model is stuck and nothing it does changes anything.
+ */
+export class PlanHistory {
+  private last = ''; private n = 0;
+  note(commands: Command[], screen = ''): number {
+    const plan = commands.filter((c) => c.op !== 'say' && c.op !== 'note' && c.op !== 'wait');
+    if (!plan.length) { this.last = ''; this.n = 0; return 0; }
+    const k = `${screen}\u0000${JSON.stringify(plan)}`; this.n = k === this.last ? this.n + 1 : 1; this.last = k; return this.n;
+  }
+  reset() { this.last = ''; this.n = 0; }
 }
 
 const DRAW_OPS = new Set(['box', 'circle', 'highlight', 'arrow', 'point', 'pointer', 'label', 'note_on', 'step']);
@@ -144,7 +190,6 @@ export function describe(c: Command, name?: (el: number) => string): string {
     case 'type': return `Type “${short(c.text)}”`; case 'set': return `Fill ${at({ el: c.el })} with “${short(c.text)}”`;
     case 'press': return `Press ${c.keys.split('+').map((k) => k[0].toUpperCase() + k.slice(1)).join('+')}`; case 'wait': return 'Wait';
     case 'hold': return `Hold ${c.key}`; case 'release': return 'Release';
-    case 'investigate': return `Investigate ${c.target}`; case 'rebuild': return `Rebuild ${c.target}`;
     case 'box': case 'circle': case 'arrow': return `Point at ${at(('w' in c.at ? { x: c.at.x, y: c.at.y } : c.at) as Target)}`; case 'pointer': return `Point at ${at(c.at)}`;
     case 'label': case 'step': return `Mark ${at(c.at)}`; case 'clear': return c.what === 'all' ? 'Clear drawings' : `Clear ${c.what}`;
     default: return c.text;

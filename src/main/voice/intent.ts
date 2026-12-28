@@ -13,7 +13,7 @@
 import type { Adapter, ChatRequest } from '../providers/types';
 import { gate, isGuide, isStop, riskOf } from '../agent/decide';
 import type { Classification, SegmentKind, TaskContext } from '../agent/task-context';
-import { CLOSING_VERBS, CONTINUING_VERBS, CORRECTION_WORDS, NEW_TASK, REFERRING_WORDS, stripWake, THEN_WORDS } from '../spidy/language';
+import { CLOSING_VERBS, CONTINUING_VERBS, CORRECTION_WORDS, latinNames, NEW_TASK, REFERRING_WORDS, stripWake, THEN_WORDS } from '../spidy/language';
 
 // ------------------------------------------------------------------ STT events (Agent 1, src/main/spidy/voice.ts)
 export type UttId = string | number;
@@ -54,7 +54,7 @@ export const clauseKey = (t: string) => stripWake(t).toLowerCase().normalize('NF
 export function isComplete(t: string): boolean { const s = stripWake(t).trim(); return s.length > 1 && (CLOSE_END.test(s) || EN_DO.test(s) || QUESTION.test(s)); }
 
 const SPLIT_THEN = new RegExp(`[,\\s]*${B}(?:${alt(THEN_WORDS)})${E}[,\\s]*`, 'giu');
-const SPLIT_AFTER = new RegExp(`(${B}(?:${alt([...CLOSING_VERBS.filter((v) => !/^(?:open|close|play|start|launch|on|off|po|poo)$/.test(v)), ...CONTINUING_VERBS])})${E})[,]?\\s+(?=\\S)`, 'giu');
+const SPLIT_AFTER = new RegExp(`(${B}(?:${alt([...CLOSING_VERBS.filter((v) => !/^(?:open|close|play|start|launch|on|off|po|poo|ஓபன்|ப்ளே|பிளே|க்ளோஸ்|ஸ்டார்ட்)$/u.test(v)), ...CONTINUING_VERBS])})${E})[,]?\\s+(?=\\S)`, 'giu');
 const SPLIT_EN_AND = /\s*,?\s+and\s+(?=(?:open|launch|start|close|play|search|type|go to|click|press)\b)/gi;
 /** Splits text into clauses at sentence ends, at "then / apram / அப்புறம்", after a closing or continuing verb, and at "and open…". */
 export function splitClauses(text: string): string[] {
@@ -142,17 +142,52 @@ export interface Classified extends Classification {
 /** Sensitive-action review on the person's own words (raw and normalized), never on a rewrite. Uses decide.ts. */
 export const riskOfWords = (...personWords: string[]): string | null => { for (const w of personWords) { const r = w ? riskOf(w) : null; if (r) return r; } return null; };
 
+type Live = ReturnType<ClassifyContext['live']>;
+const actsOf = (live: Live) => live.filter((s) => s.kind === 'new' || s.kind === 'follow_up' || (s.kind === 'correction' && !!s.command));
+const hitOf = (acts: Live, ws: string[]) => [...acts].reverse().find((s) => ws.some((w) => `${s.normalized} ${s.raw} ${s.command ?? ''}`.toLowerCase().includes(w)));
+const content = (t: string) => words(t).filter((w) => w.length > 2 && !FILLER.test(w) && !VERBISH.test(w) && !MARKER_WORD.test(w));
+const MARKER_WORD = new RegExp(`^(?:${alt(CORRECTION_WORDS)})$`, 'iu');
+/** "vendam" and its spellings never mean anything but "I don't want that". */
+const STRONG = /^(?:vendam|vendaam|venaam|venam|vendaame|வேண்டாம்|வேணாம்)$/iu;
+const ILLAI = /^(?:illai|illa|ille|இல்லை|இல்ல)$/iu;
+/** "is not", "that is not", "do not": the sentence negates a description or a verb, it does not take a step back. */
+const AUX_BEFORE = /(?:^|[\s,])(?:is|are|was|were|am|be|been|do|does|did|can|could|should|would|will|has|have|had|it's|that's|which|who)\s*$/i;
+const LEAD_OK = /^(?:ok|okay|wait|sorry|hey|um+|uh+|ah+|so|oh|illai|illa|no|ஐயோ|அய்யோ)$/iu;
+/**
+ * The correction markers in `t` that really take something back. A marker word alone is not enough: "click the button that
+ * is not disabled", "type no thanks" and "search for no country for old men" are ordinary instructions. A marker counts when:
+ * - it is a form of "vendam" (always a refusal);
+ * - it begins the clause ("illai, Google open pannu", "no, not Notepad", "actually Edge", "not Notepad, WordPad");
+ * - "illai" ends a phrase and the word just before it names an earlier step ("YouTube illai, Google"; not "Chrome-la sound
+ *   illai", which says there is no sound);
+ * - "not" stands next to an earlier step and not after "is/do/that's…" ("open WordPad not Notepad");
+ * - "instead" ends the clause, or is "instead of" an earlier step.
+ */
+export function correctionMarkers(t: string, live: Live): RegExpMatchArray[] {
+  const acts = actsOf(live), out: RegExpMatchArray[] = [];
+  for (const m of t.matchAll(MARKER)) {
+    const w = m[1], before = t.slice(0, m.index), after = t.slice(m.index! + m[0].length);
+    const lead = before.split(/[,.;!?]/u).pop()!.trim(), start = !lead || lead.split(/\s+/).every((x) => LEAD_OK.test(x));
+    const end = /^\s*(?:[,.;!?]|$)/u.test(after), refBefore = !!hitOf(acts, words(lead).slice(-1).filter((w) => content(w).length)), refAfter = !!hitOf(acts, content(after.split(/[,.;!?]/u)[0] ?? '').slice(0, 3));
+    const ok = STRONG.test(w) || start || (ILLAI.test(w) && end && refBefore) || (/^not$/i.test(w) && refAfter && !AUX_BEFORE.test(before))
+      || (/^instead$/i.test(w) && (end || (/^\s+of\s/i.test(after) && refAfter)));
+    if (ok) out.push(m);
+  }
+  return out;
+}
+
 /** Which earlier segments a correction negates, and what replaces them. Exported for tests. */
 export function negated(text: string, live: ReturnType<ClassifyContext['live']>): { cancels: string[]; replacement?: string } {
-  const t = stripWake(text); const ms = [...t.matchAll(MARKER)]; if (!ms.length) return { cancels: [] };
+  const t = stripWake(text); const ms = correctionMarkers(t, live); if (!ms.length) return { cancels: [] };
   const last = ms[ms.length - 1], before = t.slice(0, last.index), after = t.slice(last.index! + last[0].length);
   // "no, not Notepad, open WordPad": after "not" comes the thing negated, then the replacement.
   const notX = /^(?:not|no)$/i.test(last[1]) ? /^[\s,]*([^,.]+)[,.]\s*(.*)$/u.exec(after) : null;
   const negWords = words(notX ? `${before} ${notX[1]}` : before).filter((w) => w.length > 2 && !FILLER.test(w) && !VERBISH.test(w) && !new RegExp(`^(?:${alt(CORRECTION_WORDS)})$`, 'iu').test(w));
   const restText = (notX ? notX[2] : after).replace(new RegExp(`^[\\s,.]*(?:(?:${alt([...CORRECTION_WORDS, 'wait'])})[\\s,.]+)*`, 'iu'), '').trim();
   const restWords = words(restText).filter((w) => w.length > 2 && !FILLER.test(w) && !VERBISH.test(w));
-  const acts = live.filter((s) => s.kind === 'new' || s.kind === 'follow_up' || (s.kind === 'correction' && !!s.command));
-  const hit = (ws: string[]) => [...acts].reverse().find((s) => ws.some((w) => `${s.normalized} ${s.raw} ${s.command ?? ''}`.toLowerCase().includes(w)));
+  const acts = actsOf(live), hit = (ws: string[]) => hitOf(acts, ws);
+  // "Edge open pannu instead": the words before the marker are the replacement, and the last step is what it replaces.
+  if (/^instead$/i.test(last[1]) && !after.replace(/[\s,.!?]+/g, '')) { const tgt = acts[acts.length - 1], rep = before.replace(/[\s,]+$/, '').trim(); return { cancels: tgt ? [tgt.id] : [], ...(rep ? { replacement: rep } : {}) }; }
   // The negated thing: a word said before the marker that an earlier step mentions; else one after it ("illai, vera video"
   // negates the last video step); else the last step.
   const target = hit(negWords) ?? hit(restWords) ?? acts[acts.length - 1];
@@ -165,12 +200,13 @@ export function classify(c: { raw: string; normalized: string; final: boolean },
   const n = stripWake(c.normalized), r = stripWake(c.raw), active = ctx.isActive(at), live = ctx.live();
   const risk = riskOfWords(n, r), guide = isGuide(n) || (!!r && isGuide(r));
   if (isStop(n) || isStop(r) || isStop(c.normalized)) return { kind: 'stop', guide: false, risk: null };
-  const marked = [...n.matchAll(MARKER)].length > 0;
+  const marked = correctionMarkers(n, live).length > 0;
   if (marked && active && live.length) {
     const g = negated(n, live);
     if (g.cancels.length) return { kind: 'correction', cancels: g.cancels, ...(g.replacement ? { replacement: g.replacement } : {}), guide, risk };
   }
-  const body = marked && !active ? n.replace(MARKER, ' ').replace(/^[\s,.]+/, '').trim() : n;
+  // No task to correct: "illai, Chrome open pannu" is just "Chrome open pannu".
+  const body = marked && !active ? correctionMarkers(n, []).reduceRight((t, m) => t.slice(0, m.index) + ' ' + t.slice(m.index! + m[0].length), n).replace(/^[\s,.]+/, '').replace(/\s+/g, ' ').trim() : n;
   if (QUESTION.test(body) || guide) return { kind: 'question', guide, risk, ...(NEW_TASK.test(n) ? { newTask: true } : {}) };
   if (!isComplete(body)) return { kind: 'incomplete', guide, risk };
   if (NEW_TASK.test(n)) return { kind: 'new', newTask: true, guide, risk };
@@ -218,16 +254,16 @@ export function checkRewrite(text: string, clause: { raw: string; normalized: st
 // ------------------------------------------------------------------ early start
 /** Apps opened early by name (nothing sent, deleted or paid). Keys are what people say; values the name `open` gets. */
 export const EARLY_APPS: Record<string, string> = {
-  chrome: 'Chrome', 'google chrome': 'Chrome', kurom: 'Chrome', 'குரோம்': 'Chrome', edge: 'Edge', 'microsoft edge': 'Edge', firefox: 'Firefox',
+  chrome: 'Chrome', 'google chrome': 'Chrome', kurom: 'Chrome', 'குரோம்': 'Chrome', 'கூகுள் குரோம்': 'Chrome', edge: 'Edge', 'microsoft edge': 'Edge', firefox: 'Firefox',
   notepad: 'Notepad', 'நோட்பேட்': 'Notepad', explorer: 'File Explorer', 'file explorer': 'File Explorer', 'files': 'File Explorer', calculator: 'Calculator', calc: 'Calculator',
   settings: 'Settings', 'vs code': 'Visual Studio Code', vscode: 'Visual Studio Code', 'visual studio code': 'Visual Studio Code', paint: 'Paint', 'ms paint': 'Paint',
   word: 'Word', excel: 'Excel', powerpoint: 'PowerPoint', spotify: 'Spotify', 'task manager': 'Task Manager', 'snipping tool': 'Snipping Tool', camera: 'Camera', clock: 'Clock',
 };
 /** Sites opened early by name, in the browser already in use. */
-export const EARLY_SITES: Record<string, string> = { youtube: 'youtube.com', 'யூடியூப்': 'youtube.com', google: 'google.com', 'கூகுள்': 'google.com', wikipedia: 'wikipedia.org', github: 'github.com', 'google maps': 'maps.google.com', maps: 'maps.google.com', 'chatgpt': 'chatgpt.com' };
+export const EARLY_SITES: Record<string, string> = { youtube: 'youtube.com', 'யூடியூப்': 'youtube.com', 'யுடியூப்': 'youtube.com', google: 'google.com', 'கூகுள்': 'google.com', 'கூகிள்': 'google.com', wikipedia: 'wikipedia.org', github: 'github.com', 'google maps': 'maps.google.com', maps: 'maps.google.com', 'chatgpt': 'chatgpt.com' };
 export type EarlyAction = { kind: 'open'; app: string } | { kind: 'go'; address: string };
 const OPEN_EN = /^(?:(?:please|now|then|and|also|can you|could you)\s+)*(?:open|launch|start|go\s+to)\s+(?:up\s+)?(?:the\s+)?(.+?)(?:\s+(?:app|application|website|site|page))?(?:\s+please)?[.!]*$/i;
-const OPEN_TG = /^(?:please\s+)?(.+?)(?:-?(?:a|ah|ai|ae|ya|va|ஐ|அ|ஆ|வை))?\s*(?:open|launch|start|திற|திறந்து)\s*(?:pannu|pannunga|panni\s+kudu|pannidu|pannu\s+da|pannu\s+pa|panni|பண்ணு|பண்ணுங்க|பண்ணிடு|பண்ணி|விடு)?[.!]*$/iu;
+const OPEN_TG = /^(?:please\s+)?(.+?)(?:-?(?:a|ah|ai|ae|ya|va|ஐ|அ|ஆ|வை))?\s*(?:open|launch|start|ஓபன்|திற|திறந்து)\s*(?:pannu|pannunga|panni\s+kudu|pannidu|pannu\s+da|pannu\s+pa|panni|பண்ணு|பண்ணுங்க|பண்ணிடு|பண்ணி|விடு)?[.!]*$/iu;
 const GO_TG = /^(.+?)(?:-?(?:ku|kku|க்கு))\s*(?:po|poo|போ|pongo)[.!]*$/iu;
 const DOMAIN = /^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?:\/\S*)?$/i;
 
@@ -247,7 +283,7 @@ export function earlyAction(seg: { raw: string; normalized: string; kind: Segmen
   else if (EARLY_SITES[name]) act = { kind: 'go', address: EARLY_SITES[name] };
   else { const d = DOMAIN.exec(name); if (d) act = { kind: 'go', address: d[1].toLowerCase() }; }
   if (!act) return null;
-  const words = [ctx.personWords ?? '', seg.normalized, seg.raw].join('\n');
+  const said = [ctx.personWords ?? '', seg.normalized, seg.raw].join('\n'), words = [said, ...latinNames(said)].join('\n');
   const v = gate({ op: 'open', name: act.kind === 'open' ? act.app : act.address }, { guide: false, elements: [], processName: ctx.processName ?? '', windowTitle: ctx.windowTitle ?? '', task: seg.normalized, private: !!ctx.private, words });
   return v.kind === 'allow' ? act : null;
 }

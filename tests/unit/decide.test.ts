@@ -125,8 +125,3 @@ test('a web address the person did not name asks first; one they named opens', (
 test('starting an email always asks first', () => {
   expect(v('open "mailto:ravi@example.com"', ctx([], { words: 'email ravi@example.com' }))).toBe('confirm');
 });
-test('investigating a website asks first; a program on this computer does not', () => {
-  expect(v('investigate "https://example.com" "how does login work"', ctx([]))).toBe('confirm');
-  expect(v('investigate "www.example.com" "how does login work"', ctx([]))).toBe('confirm');
-  expect(v('investigate "C:\\\\Tools\\\\app.exe" "how does it save"', ctx([]))).toBe('allow');
-});

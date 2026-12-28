@@ -24,7 +24,7 @@ export interface Settings {
   overlay: { text: string; background: string; accent: string; fontSize: number; companion: boolean };
   panelPosition: 'left' | 'center' | 'right';
   theme: 'system' | 'light' | 'dark';
-  /** Wake word only (a keyword spotter; there is no speech-to-text). Muted: the wake word hears nothing. */
+  /** Wake word (a keyword spotter). Muted: neither the wake word nor speech recognition hears anything. */
   wakeWord: boolean; micMuted: boolean;
   /** `displayId`: the monitor SPIDY looks at; null = the monitor of the active window. */
   capture: 'display' | 'app'; captureApp: string; displayId: number | null; sendScreenshots: boolean;
@@ -33,15 +33,14 @@ export interface Settings {
   customInstructions: string; memory: { enabled: boolean };
   models: ModelConfig[]; plannerId: string;
   consent: { screen: boolean; microphone: boolean; control: boolean };
-  projectsDir: string;
   spidy: { wakeRoot: string; bridge: boolean };
-  /** Voice input through the existing Parakeet STT (chunked rolling-window inference). Audio stays in memory unless keepAudio. */
-  voice: { sttRoot: string; device: string; endOfSpeechMs: number; earlyStart: boolean; keepAudio: boolean };
+  /** Voice input through the existing Parakeet STT (chunked rolling-window inference). Audio stays in the sidecar's memory and is never written. */
+  voice: { sttRoot: string; device: string; endOfSpeechMs: number; earlyStart: boolean; pauseForMedia: boolean };
 }
 
 export type RunState = 'idle' | 'observing' | 'thinking' | 'acting' | 'paused' | 'confirming' | 'stopped' | 'done' | 'failed';
 export interface TaskEvent { at: number; kind: 'user' | 'say' | 'answer' | 'action' | 'result' | 'error' | 'state' | 'note'; text: string; ok?: boolean; raw?: string; via?: 'voice' | 'text' | 'spidy'; pictures?: number }
-export interface Session { id: string; title: string; createdAt: number; updatedAt: number; state: RunState; events: TaskEvent[]; usage: { input: number; output: number; costUsd: number | null }; reaId?: string; rebuildId?: string }
+export interface Session { id: string; title: string; createdAt: number; updatedAt: number; state: RunState; events: TaskEvent[]; usage: { input: number; output: number; costUsd: number | null } }
 
 export interface Confirmation { id: string; title: string; detail: string }
 export interface PanelState {
@@ -66,18 +65,6 @@ export type Drawing =
   | ({ id: string; kind: 'line'; points: [number, number][]; ttl?: number } & DrawStyle);
 export interface OverlayUpdate { drawings?: Drawing[]; cursor?: { x: number; y: number; ms: number; visible: boolean; label?: string; click?: number }; style?: Settings['overlay'] }
 
-export interface Finding { title: string; detail: string; confidence: 'observed' | 'inferred' | 'unknown'; evidence: string[] }
-export interface Investigation {
-  id: string; target: string; question: string; createdAt: number; status: 'running' | 'done' | 'failed' | 'stopped';
-  steps: { tool: string; args: string; ok: boolean; ms: number; summary: string; evidenceId?: string }[];
-  findings: Finding[]; answer?: string; error?: string; targetHash?: string; folder: string; projectId?: string; engine: string;
-}
-export type RebuildStage = 'study' | 'build' | 'check' | 'ready';
-export interface Rebuild {
-  id: string; target: string; request: string; createdAt: number; folder: string | null; stage: RebuildStage; status: string; running: boolean; paused: boolean;
-  note?: string; error?: string; check?: unknown; activity: string[]; waiting: { id: string; kind: string; text: string; choices: string[] }[]; investigationId?: string; preview?: string;
-}
-export interface EngineStatus { rea: { installed: boolean; version: string; detail: string }; craft: { installed: boolean; version: string; detail: string; builder: string }; busy: string | null }
 
 /** One thing SPIDY COMPUTER remembers about the person. Text only; never screen or audio. */
 export interface MemoryItem { id: string; text: string; source: 'person' | 'agent' | 'spidy'; createdAt: number; updatedAt: number }

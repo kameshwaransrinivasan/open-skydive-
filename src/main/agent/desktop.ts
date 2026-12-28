@@ -34,3 +34,13 @@ export interface Desktop {
 }
 export type { Drawing };
 export const difference = (a: ArrayLike<number>, b: ArrayLike<number>) => { if (!a.length || a.length !== b.length) return 1; let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 6) n++; return n / a.length; };
+/** A drawing moved with its element: boxes and circles take the element's new rectangle; the rest move by the same offset. */
+export function shiftDrawing(d: Drawing, m: { dx: number; dy: number; rect: Rect }): Drawing {
+  const p = ([x, y]: [number, number]): [number, number] => [x + m.dx, y + m.dy];
+  switch (d.kind) {
+    case 'box': case 'circle': return { ...d, rect: m.rect };
+    case 'arrow': return { ...d, from: p(d.from), to: p(d.to) };
+    case 'line': return { ...d, points: d.points.map(p) };
+    default: return { ...d, at: p(d.at) };
+  }
+}
