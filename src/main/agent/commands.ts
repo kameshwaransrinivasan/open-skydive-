@@ -3,6 +3,7 @@
  * the model is still writing. This parser is SPIDY COMPUTER's own.
  */
 import type { Drawing } from '../../shared/types';
+import { clearMarks } from '../../shared/marks';
 
 export type Target = { el: number } | { x: number; y: number };
 /** What `clear` removes: pointers (kind 'pointer'), notes (kind 'label'), drawings (every other kind) or all of them. */
@@ -171,11 +172,9 @@ export function webAddress(raw: string): string | null {
   try { return new URL(`https://${s}`).href; } catch { return null; }
 }
 
-/** The drawings left after `clear <what>`. Pointers are kind 'pointer', notes are kind 'label', drawings are the rest. */
-export function afterClear(drawings: Drawing[], what: ClearWhat): Drawing[] {
-  if (what === 'all') return [];
-  return drawings.filter((d) => (what === 'pointers' ? d.kind !== 'pointer' : what === 'notes' ? d.kind !== 'label' : d.kind === 'pointer' || d.kind === 'label'));
-}
+/** The drawings left after `clear <what>`: the same groups as the panel's Clear drawings / pointers / notes buttons
+ *  (drawings = box, circle, line; pointers = arrow, pointer; notes = label, step). */
+export function afterClear(drawings: Drawing[], what: ClearWhat): Drawing[] { return clearMarks(drawings, what); }
 
 export const DRAWS = new Set(['box', 'circle', 'arrow', 'label', 'step', 'pointer', 'clear']);
 export const TALKS = new Set(['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail']);

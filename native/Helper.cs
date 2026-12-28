@@ -19,6 +19,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Automation;
+using System.Text.RegularExpressions;
 
 namespace Slipstream
 {
@@ -68,6 +69,11 @@ namespace Slipstream
         [DllImport("user32.dll")] public static extern short GetKeyState(int vk);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+        [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
@@ -497,19 +503,70 @@ namespace Slipstream
         {
             if (!Native.IsWindowVisible(h)) return false;
             int cloaked; if (Native.DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+            // An open drop-down or context menu is its own untitled tool window: listed (marked "menu") so a menu opening can be seen.
+            if (IsPopupMenu(h)) return true;
             int ex = Native.GetWindowLong(h, -20);
             if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return false;
             if (Title(h).Length == 0) return false;
             string c = Class(h); return c != "Progman" && c != "WorkerW" && c != "Shell_TrayWnd";
         }
+        // Popup menus. Win32 menus (context menus, menu-bar drop-downs) are top-level windows of class #32768. XAML apps (Windows 11
+        // Notepad's File menu: class Microsoft.UI.Content.PopupWindowSiteBridge, title "Pop-upHost") show menu flyouts in windowed popups of these classes, which also host tooltips and other
+        // flyouts: such a popup counts as a menu only when UI Automation finds a Menu or MenuItem in it (asked once per window; a
+        // "no" is asked again after 400 ms, as a flyout fills in after it is shown).
+        static readonly HashSet<string> XamlPopupClasses = new HashSet<string> { "Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge" };
+        static readonly Dictionary<long, Tuple<bool, long>> PopupCache = new Dictionary<long, Tuple<bool, long>>();
+        public static bool IsPopupMenu(IntPtr h)
+        {
+            string c = Class(h); if (c == "#32768") return true;
+            if (!XamlPopupClasses.Contains(c)) return false; // titled "Pop-upHost" (Windows 11 Notepad) or untitled
+            long now = Environment.TickCount, key = h.ToInt64(); Tuple<bool, long> hit;
+            lock (PopupCache) if (PopupCache.TryGetValue(key, out hit) && (hit.Item1 || now - hit.Item2 < 400)) return hit.Item1;
+            bool menu = false;
+            try
+            {
+                var cond = new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Menu), new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+                menu = AutomationElement.FromHandle(h).FindFirst(TreeScope.Subtree, cond) != null;
+            }
+            catch (Exception) { }
+            lock (PopupCache) { if (PopupCache.Count > 64) PopupCache.Clear(); PopupCache[key] = Tuple.Create(menu, now); }
+            return menu;
+        }
+        /** The open popup menus (see IsPopupMenu), optionally only those of one process. */
+        public static List<IntPtr> PopupMenus(int pid)
+        {
+            var res = new List<IntPtr>();
+            Native.EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                uint wp; Native.GetWindowThreadProcessId(h, out wp);
+                if ((pid == 0 || (int)wp == pid) && Native.IsWindowVisible(h) && IsPopupMenu(h)) { var r = Rect(h); if (r.Right - r.Left > 2 && r.Bottom - r.Top > 2) res.Add(h); }
+                return true;
+            }, IntPtr.Zero);
+            return res;
+        }
+        static readonly Dictionary<uint, string> ExeCache = new Dictionary<uint, string>();
+        /** Full path of the process image (PROCESS_QUERY_LIMITED_INFORMATION works for most processes); "" when denied. */
+        public static string ExePath(uint pid)
+        {
+            lock (ExeCache) { string c; if (ExeCache.TryGetValue(pid, out c)) return c; }
+            string path = ""; IntPtr ph = Native.OpenProcess(0x1000, false, pid);
+            if (ph != IntPtr.Zero) { try { var sb = new StringBuilder(1024); int n = sb.Capacity; if (Native.QueryFullProcessImageName(ph, 0, sb, ref n)) path = sb.ToString(); } finally { Native.CloseHandle(ph); } }
+            lock (ExeCache) { if (ExeCache.Count > 512) ExeCache.Clear(); ExeCache[pid] = path; } return path;
+        }
         public static Dictionary<string, object> Describe(IntPtr h)
         {
             uint pid; Native.GetWindowThreadProcessId(h, out pid);
             var r = Rect(h);
+            // The monitor the window is mostly on (MONITOR_DEFAULTTONEAREST), and whether it covers that monitor completely.
+            var mi = new Native.MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFOEX));
+            bool hasMon = Native.GetMonitorInfo(Native.MonitorFromWindow(h, 2), ref mi); var m = mi.rcMonitor;
+            bool iconic = Native.IsIconic(h), full = hasMon && !iconic && r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom;
             return new Dictionary<string, object> {
                 {"hwnd", h.ToInt64()}, {"title", Title(h)}, {"process", ProcessName(pid)}, {"pid", (int)pid}, {"className", Class(h)},
-                {"minimized", Native.IsIconic(h)}, {"foreground", h == Native.GetForegroundWindow()},
-                {"rect", new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top }} };
+                {"minimized", iconic}, {"foreground", h == Native.GetForegroundWindow()},
+                {"rect", new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top }},
+                {"exe", ExePath(pid)}, {"maximized", Native.IsZoomed(h)}, {"fullscreen", full}, {"visible", Native.IsWindowVisible(h)},
+                {"monitor", hasMon ? mi.szDevice : ""}, {"menu", IsPopupMenu(h)} };
         }
         public static List<object> List(HashSet<int> skip)
         {
@@ -625,18 +682,127 @@ namespace Slipstream
             return c;
         }
 
+        // ---- names Windows gives no source for ------------------------------------------------------------------------
+        // Controls of supported apps with NO name in UI Automation, MSAA or a label (checked 28 Dec 2026), keyed by process
+        // image and AutomationId. Kept to the minimum: each entry is one known, permanent control.
+        static readonly Dictionary<string, string> KnownNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+            { "excel.exe|13", "Name Box" }, { "excel.exe|1001", "Name Box" } };
+        // ---- spreadsheet grids ------------------------------------------------------------------------------------------
+        static readonly Regex CellName = new Regex(@"^([A-Z]{1,3})([1-9][0-9]{0,6})$", RegexOptions.Compiled);
+        static int ColIndex(string c) { int n = 0; foreach (char ch in c) n = n * 26 + (ch - 'A' + 1); return n; }
+        static string ColName(int n) { var s = ""; while (n > 0) { int m = (n - 1) % 26; s = (char)('A' + m) + s; n = (n - 1) / 26; } return s; }
+        // A spreadsheet grid (A1-style cell names) exposes only the cells that hold something, so "type in B5" has nothing
+        // to point at. The empty cells next to the data are added: one row below each column, one column right of each row,
+        // and the corner, placed by the columns' and rows' own measured positions. The selected cell (the grid's selection)
+        // is marked. Added cells are "inferred" (value "" means empty): acted on by place, never claimed as read.
+        static void InferGridCells(SnapState st, AutomationElement grid, System.Windows.Rect gr, int gen, int max)
+        {
+            var cells = new List<Dictionary<string, object>>();
+            lock (st) foreach (var o in st.List) { var d = o as Dictionary<string, object>; if (d == null || (string)d["role"] != "DataItem" || !CellName.IsMatch((string)d["name"])) continue; var r = (int[])d["rect"]; if (r[0] >= gr.Left - 2 && r[1] >= gr.Top - 2 && r[0] + r[2] <= gr.Right + 2 && r[1] + r[3] <= gr.Bottom + 2) cells.Add(d); }
+            var selected = new HashSet<string>();
+            try { foreach (AutomationElement s in ((SelectionPattern)grid.GetCurrentPattern(SelectionPattern.Pattern)).Current.GetSelection()) selected.Add(s.Current.Name); } catch (Exception) { }
+            foreach (var d in cells) if (selected.Contains((string)d["name"])) d["state"] = "Selected";
+            if (cells.Count == 0) return;
+            var cols = new SortedDictionary<int, int[]>(); var rows = new SortedDictionary<int, int[]>(); var have = new HashSet<string>();
+            foreach (var d in cells) { var m = CellName.Match((string)d["name"]); var r = (int[])d["rect"]; int c = ColIndex(m.Groups[1].Value), rw = int.Parse(m.Groups[2].Value); cols[c] = new[] { r[0], r[2] }; rows[rw] = new[] { r[1], r[3] }; have.Add((string)d["name"]); }
+            int lastC = cols.Keys.Max(), lastR = rows.Keys.Max(); var lc = cols[lastC]; var lr = rows[lastR];
+            var add = new List<Tuple<int, int, int[]>>();
+            foreach (var c in cols) add.Add(Tuple.Create(c.Key, lastR + 1, new[] { c.Value[0], lr[0] + lr[1], c.Value[1], lr[1] }));
+            foreach (var r in rows) add.Add(Tuple.Create(lastC + 1, r.Key, new[] { lc[0] + lc[1], r.Value[0], lc[1], r.Value[1] }));
+            add.Add(Tuple.Create(lastC + 1, lastR + 1, new[] { lc[0] + lc[1], lr[0] + lr[1], lc[1], lr[1] }));
+            foreach (var a in add)
+            {
+                string name = ColName(a.Item1) + a.Item2; var r = a.Item3; if (have.Contains(name) || r[0] + r[2] > gr.Right + 2 || r[1] + r[3] > gr.Bottom + 2) continue; have.Add(name);
+                lock (st)
+                {
+                    if (st.List.Count >= max) return;
+                    var d = new Dictionary<string, object> { { "id", gen + "." + st.List.Count }, { "role", "DataItem" }, { "name", name }, { "rect", r }, { "enabled", true }, { "value", "" }, { "inferred", true } };
+                    if (selected.Contains(name)) d["state"] = "Selected";
+                    st.List.Add(d);
+                }
+            }
+        }
+
         public static SnapState Begin(bool background) { return new SnapState { Gen = Interlocked.Increment(ref generation), Background = background }; }
+
+        // Only where the password fields of a window are, for masking a picture: one provider-side search for
+        // IsPassword=true, caching the bounding rectangle alone. Far cheaper than the full walk (no names, roles or patterns),
+        // so a window that just came to the front can be captured masked at once; the full read follows separately.
+        public static Dictionary<string, object> Passwords(IntPtr hwnd)
+        {
+            var sw = Stopwatch.StartNew(); var secure = new List<object>();
+            var root = AutomationElement.FromHandle(hwnd);
+            var c = new CacheRequest(); c.TreeScope = TreeScope.Element; c.AutomationElementMode = AutomationElementMode.None; c.Add(AutomationElement.BoundingRectangleProperty);
+            AutomationElementCollection found;
+            using (c.Activate()) found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsPasswordProperty, true));
+            foreach (AutomationElement e in found)
+            {
+                var r = (System.Windows.Rect)e.GetCachedPropertyValue(AutomationElement.BoundingRectangleProperty);
+                if (!r.IsEmpty && r.Width > 0 && r.Height > 0) secure.Add(new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height });
+            }
+            return new Dictionary<string, object> { { "secure", secure }, { "ms", sw.ElapsedMilliseconds } };
+        }
+        // The open popup menus (all, or one process's) with their items, for seeing that a menu opened and what it offers.
+        public static List<object> Menus(int pid)
+        {
+            var res = new List<object>();
+            foreach (var h in Windows.PopupMenus(pid))
+            {
+                uint wp; Native.GetWindowThreadProcessId(h, out wp); var r = Windows.Rect(h); var items = new List<object>();
+                try
+                {
+                    foreach (AutomationElement e in AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)))
+                        try
+                        {
+                            var c = e.Current; if (c.IsOffscreen) continue; var b = c.BoundingRectangle; if (b.IsEmpty) continue;
+                            items.Add(new Dictionary<string, object> { { "name", Cut(c.Name, 120) }, { "rect", new int[] { (int)b.X, (int)b.Y, (int)b.Width, (int)b.Height } }, { "enabled", c.IsEnabled } });
+                            if (items.Count >= 60) break;
+                        }
+                        catch (Exception) { }
+                }
+                catch (Exception) { }
+                res.Add(new Dictionary<string, object> { { "hwnd", h.ToInt64() }, { "pid", (int)wp }, { "className", Windows.Class(h) }, { "rect", new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top } }, { "items", items } });
+            }
+            return res;
+        }
         public static Dictionary<string, object> Snapshot(IntPtr hwnd, int max, int budgetMs, SnapState st)
         {
             var list = st.List; var secure = st.Secure; var refs = st.Refs;
             bool cut = false; int gen = st.Gen;
             var sw = st.Clock;
             var bounds = Windows.Rect(hwnd);
-            var queue = new Queue<AutomationElement>();
+            var queue = new Queue<AutomationElement>(); var grids = new List<Tuple<AutomationElement, System.Windows.Rect>>();
+            uint wpid; Native.GetWindowThreadProcessId(hwnd, out wpid); string image = Path.GetFileName(Windows.ExePath(wpid) ?? "");
             using (Cache().Activate())
             {
                 AutomationElement root;
                 try { root = AutomationElement.FromHandle(hwnd); } catch (Exception) { throw new HelperException("no_window", "That window has closed."); }
+                // An open popup menu of the same process (a drop-down from the menu bar, a context menu) is a separate top-level
+                // window, outside this window's tree: it is read first, the menu then its items, as it is what the person is choosing
+                // from. Its items are searched for directly: a XAML popup nests them under hidden, off-screen hosts.
+                foreach (var m in Windows.PopupMenus((int)wpid))
+                    try
+                    {
+                        var me = AutomationElement.FromHandle(m); var mr = Windows.Rect(m);
+                        string mid = gen + "." + list.Count;
+                        var md = new Dictionary<string, object> { {"id", mid}, {"role", "Menu"}, {"name", Cut(me.Cached.Name, 120)},
+                            {"rect", new int[] { mr.Left, mr.Top, mr.Right - mr.Left, mr.Bottom - mr.Top }}, {"enabled", true}, {"popup", true} };
+                        lock (st) { refs[mid] = me; list.Add(md); }
+                        foreach (AutomationElement e in me.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)))
+                            try
+                            {
+                                var info = e.Cached; var r = info.BoundingRectangle; if (info.IsOffscreen || r.IsEmpty || r.Width < 2 || r.Height < 2) continue;
+                                string id = gen + "." + list.Count; object pat;
+                                var d = new Dictionary<string, object> { {"id", id}, {"role", "MenuItem"}, {"name", Cut(info.Name, 120)},
+                                    {"rect", new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height }}, {"enabled", info.IsEnabled} };
+                                if (info.AutomationId.Length > 0 && info.AutomationId.Length < 60) d["automationId"] = info.AutomationId;
+                                if (e.TryGetCachedPattern(TogglePattern.Pattern, out pat)) try { d["state"] = ((TogglePattern)e.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState.ToString(); } catch { }
+                                lock (st) { refs[id] = e; list.Add(d); }
+                                if (list.Count >= max) break;
+                            }
+                            catch (Exception) { }
+                    }
+                    catch (Exception) { }
                 queue.Enqueue(root);
                 // Breadth first by level: a deep tree that runs out of time still yields the window's main controls.
                 while (queue.Count > 0)
@@ -652,25 +818,33 @@ namespace Slipstream
                             var info = e.Cached; var r = info.BoundingRectangle;
                             if (info.IsPassword && !r.IsEmpty)
                                 lock (st) secure.Add(new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height });
-                            if (info.IsOffscreen && info.ControlType != ControlType.Pane && info.ControlType != ControlType.Group) continue;
+                            // Off screen: skipped, except containers that hold visible items. A tree view's hidden root item (Explorer's
+                            // navigation pane: an invisible "Desktop" item with Home, Downloads, This PC… under it) has no rectangle but
+                            // visible children, so it is walked into without being listed.
+                            if (info.IsOffscreen && info.ControlType != ControlType.Pane && info.ControlType != ControlType.Group) { if (info.ControlType == ControlType.TreeItem && r.IsEmpty) queue.Enqueue(e); continue; }
                             if (!info.IsPassword) queue.Enqueue(e);
                             if (r.IsEmpty || r.Width < 2 || r.Height < 2) continue;
                             if (r.Right <= bounds.Left || r.Bottom <= bounds.Top || r.Left >= bounds.Right || r.Top >= bounds.Bottom) continue;
                             var type = info.ControlType;
+                            if (type == ControlType.DataGrid) grids.Add(Tuple.Create(e, r));
                             bool useful = Useful.Contains(type) || info.IsPassword;
                             object pat;
                             if (!useful && (type == ControlType.Group || type == ControlType.Custom || type == ControlType.Pane || type == ControlType.Image) && info.Name.Length > 0
                                 && e.TryGetCachedPattern(InvokePattern.Pattern, out pat)) useful = true;
                             if (!useful) continue;
                             if (type == ControlType.Text && info.Name.Trim().Length == 0) continue;
-                            string id = gen + "." + list.Count;
+                            string id = gen + "." + list.Count, name = info.Name;
+                            // Unnamed in every source Windows offers: a known name (see KnownNames).
+                            if (name.Trim().Length == 0) { string k; if (info.AutomationId.Length > 0 && KnownNames.TryGetValue(image + "|" + info.AutomationId, out k)) name = k; }
                             var d = new Dictionary<string, object> {
-                                {"id", id}, {"role", type.ProgrammaticName.Replace("ControlType.", "")}, {"name", Cut(info.Name, 120)},
+                                {"id", id}, {"role", type.ProgrammaticName.Replace("ControlType.", "")}, {"name", Cut(name, 120)},
                                 {"rect", new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height }}, {"enabled", info.IsEnabled} };
                             if (info.AutomationId.Length > 0 && info.AutomationId.Length < 60) d["automationId"] = info.AutomationId;
                             if (info.HasKeyboardFocus) d["focused"] = true;
                             if (info.IsPassword) d["password"] = true;
-                            else if ((type == ControlType.Edit || type == ControlType.ComboBox || type == ControlType.Document || type == ControlType.Spinner) && e.TryGetCachedPattern(ValuePattern.Pattern, out pat))
+                            // Hyperlink: browsers expose the link's address as its value (resolve.ts tells a video link from a channel link by it).
+                            // DataItem: a spreadsheet cell (Excel's grid) or a data grid row: its value is the cell's content.
+                            else if ((type == ControlType.Edit || type == ControlType.ComboBox || type == ControlType.Document || type == ControlType.Spinner || type == ControlType.Hyperlink || type == ControlType.DataItem) && e.TryGetCachedPattern(ValuePattern.Pattern, out pat))
                                 try { d["value"] = Cut(((ValuePattern)e.GetCurrentPattern(ValuePattern.Pattern)).Current.Value, 300); } catch { }
                             if (e.TryGetCachedPattern(TogglePattern.Pattern, out pat)) try { d["state"] = ((TogglePattern)e.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState.ToString(); } catch { }
                             else if (e.TryGetCachedPattern(SelectionItemPattern.Pattern, out pat)) try { if (((SelectionItemPattern)e.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected) d["state"] = "Selected"; } catch { }
@@ -682,6 +856,7 @@ namespace Slipstream
                     }
                 }
             }
+            if (!st.Stop) foreach (var g in grids) try { InferGridCells(st, g.Item1, g.Item2, gen, max + 24); } catch (Exception) { }
             // The deadline may have taken the partial result already; then this late finish is dropped.
             return Finish(st, cut, false);
         }
@@ -819,7 +994,7 @@ namespace Slipstream
                 Dictionary<string, object> req;
                 try { req = Json.Deserialize<Dictionary<string, object>>(line); } catch (Exception) { continue; }
                 string m = Str(req, "method");
-                if (m == "cancel" || m == "takeover" || m == "input.keepFocus" || m == "timing") Run(req); // never queued
+                if (m == "cancel" || m == "takeover" || m == "input.keepFocus" || m == "timing" || m == "foreground") Run(req); // never queued
                 else if (m.StartsWith("act.")) actions.Add(req);
                 else if (Str(req, "lane") == "background") { object po; if (req.TryGetValue("params", out po) && po is Dictionary<string, object>) ((Dictionary<string, object>)po)["_background"] = true; background.Add(req); }
                 else reads.Add(req);
@@ -979,6 +1154,9 @@ namespace Slipstream
                         object s; var skip = new HashSet<int>(); if (p.TryGetValue("skipPids", out s) && s is System.Collections.IEnumerable) foreach (var x in (System.Collections.IEnumerable)s) skip.Add(Convert.ToInt32(x));
                         return Windows.List(skip);
                     }
+                // One window by handle, listed or not: null when the handle no longer names a window (closed, or never was).
+                case "menus": return Bounded("menus", Int(p, "timeoutMs", 1500), 0, () => Uia.Menus(Int(p, "pid", 0)));
+                case "window": { var wh = new IntPtr(Convert.ToInt64(p["hwnd"])); return Native.IsWindow(wh) ? Windows.Describe(wh) : null; }
                 case "cursor": { Native.POINT q; Native.GetCursorPos(out q); return new int[] { q.X, q.Y }; }
                 case "apps": return Bounded("apps", Int(p, "timeoutMs", 10000), 0, () => Windows.Apps());
                 case "monitors": return Windows.Monitors();
@@ -991,6 +1169,9 @@ namespace Slipstream
                             () => Uia.Snapshot(new IntPtr(Long(p, "hwnd")), Int(p, "max", 220), budget, st),
                             () => { st.Stop = true; return Uia.Finish(st, true, true) ?? new Dictionary<string, object> { { "elements", new List<object>() }, { "secure", new List<object>() }, { "truncated", true }, { "timedOut", true }, { "ms", st.Clock.ElapsedMilliseconds } }; });
                     }
+                // The handle of the window in front, at once (one user32 call; never queued behind a slow read).
+                case "foreground": return Native.GetForegroundWindow().ToInt64();
+                case "passwords": return Bounded("passwords", Int(p, "timeoutMs", 1500), 0, () => Uia.Passwords(new IntPtr(Long(p, "hwnd"))));
                 case "elementRect": return Bounded("elementRect", Int(p, "timeoutMs", 1500), 0, () => Uia.Rect(Str(p, "element")));
                 case "focused": return Bounded("focused", Int(p, "timeoutMs", 1500), 0, () => Uia.Focused());
                 case "vault.set": Vault.Set(Str(p, "name"), Str(p, "secret")); return true;

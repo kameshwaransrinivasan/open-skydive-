@@ -27,7 +27,14 @@ import { EARLY_APPS, EARLY_SITES } from '../voice/intent';
 
 export type IntentKind = 'open_app' | 'go_site' | 'channel' | 'latest_video' | 'another_video' | 'nth_result' | 'play_named' | 'search' | 'click' | 'type' | 'cell' | 'scroll' | 'save' | 'question' | 'unknown';
 export interface Intent { kind: IntentKind; target?: string; text?: string; dir?: 'up' | 'down'; site?: string; app?: string;
-  /** nth_result: 1-based position, and what kind of result is counted. */ n?: number; of?: 'video' | 'channel' | 'any' }
+  /** nth_result: 1-based position, and what kind of result is counted. */ n?: number; of?: 'video' | 'channel' | 'any';
+  /** click: the person said "open" (a file or folder in a list opens with a double click). */ open?: boolean;
+  /** click: the kind of control the person named ("Shorts TAB", "Sign in BUTTON"): controls of that role are preferred. */ role?: RegExp }
+/** The control kind a trailing word names: "tab" → TabItem, "button" → Button, "link" → Hyperlink, "menu" → MenuItem. */
+function kindRole(s: string): RegExp | undefined {
+  const w = /\s(tab|button|link|menu)(?:-?(?:a|ai|ah))?$/i.exec(s.trim())?.[1]?.toLowerCase();
+  return w === 'tab' ? /^TabItem$/ : w === 'button' ? /^(?:Button|SplitButton)$/ : w === 'link' ? /^Hyperlink$/ : w === 'menu' ? /^(?:MenuItem|Menu|Button|SplitButton)$/ : undefined;
+}
 /** The control a suggestion acts on, as it was when the suggestion was made: checked again before it runs (`staleTarget`). */
 export interface TargetRef { id: string; name: string; rect: [number, number, number, number]; x: number; y: number }
 export interface Candidate { line: string; why: string; score: number; el?: number; target?: TargetRef }
@@ -58,7 +65,7 @@ const ANOTHER = /\b(?:vera|veru|another|other|different|next|innoru|inoru|adutha
 const QUESTION = /\?\s*$|(?<![\p{L}])(?:enna|enga|eppadi|evlo|edhu|yaaru|where|what|how|which|why|who|when|is there|are there)(?![\p{L}])|என்ன|எங்க|எது|யார்/iu;
 const ORDINAL: Record<string, number> = { first: 1, '1st': 1, mudhal: 1, modhal: 1, mudal: 1, onnavathu: 1, second: 2, '2nd': 2, rendavathu: 2, irandavathu: 2, randavathu: 2, third: 3, '3rd': 3, moonavathu: 3, munavathu: 3, fourth: 4, '4th': 4, naalavathu: 4, nalavathu: 4, fifth: 5, '5th': 5, anjavathu: 5, ainthavathu: 5 };
 const NTH = new RegExp(`(?:^|\\s)(${Object.keys(ORDINAL).join('|')}|[1-9](?:st|nd|rd|th)?)\\s+(?:search\\s+)?(result|video|channel|link)s?\\b`, 'i');
-const strip = (s: string) => s.replace(/^(?:the|a|an|my|on|that|this|andha|indha)\s+/i, '').replace(/\s+(?:button|link|tab|option|menu|icon|la|le|il|mela|mel)$/i, '').replace(/^["“']|["”']$/g, '').trim();
+const strip = (s: string) => s.replace(/^(?:the|a|an|my|on|that|this|andha|indha)\s+/i, '').replace(/\s+(?:button|link|tab|option|menu|icon|section|heading|file|folder|item|entry|la|le|il|mela|mel)$/i, '').replace(/^["“']|["”']$/g, '').trim();
 
 export function parseIntent(raw: string): Intent {
   const t = clean(raw), low = t.toLowerCase(), base = t.replace(POLITE, '').trim();
@@ -87,21 +94,28 @@ export function parseIntent(raw: string): Intent {
   if (m) return { kind: 'search', text: m[1] };
   // "Subscribe click pannu", "click the Sign in button", "Videos tab-a click pannu", "Sign in button press pannu"
   m = /^(?:click|press|tap|select)\s+(?:on\s+)?(.+)$/i.exec(base) ?? /^(.+?)\s*(?:-?(?:a|ai|ah|ya|va))?\s+(?:click|press|tap|select|amukku|thattu)$/i.exec(base);
-  if (m) return { kind: 'click', target: strip(m[1]) };
+  if (m) { const role = kindRole(m[1]); return { kind: 'click', target: strip(m[1]), ...(role ? { role } : {}) }; }
   // "Chrome open pannu", "YouTube open pannu", "open Notepad", "<video title> play pannu"
   m = new RegExp(`^(?:${OPEN_VERB}|go\\s+to)\\s+(?:the\\s+)?(.+?)(?:\\s+(?:app|website|site|page))?$`, 'iu').exec(base) ?? new RegExp(`^(.+?)(?:-?(?:a|ah|ai|ku|kku))?\\s*(?:${OPEN_VERB}|po|poo|ku\\s+po)$`, 'iu').exec(base);
-  if (m) return named(strip(m[1]));
+  if (m) {
+    // The Tanglish object ending ("YouTube-a open") is optional, so "Wikipedia open" also reads as "Wikipedi" + "-a": the
+    // whole word wins when it names a known app or site.
+    const whole = new RegExp(`^(.+?)\\s*(?:${OPEN_VERB}|po|poo|ku\\s+po)$`, 'iu').exec(base), a = named(strip(m[1]), true);
+    if (whole && whole[1] !== m[1]) { const b = named(strip(whole[1]), true); if (b.kind !== 'click' && a.kind === 'click') return b; }
+    const role = a.kind === 'click' ? kindRole(m[1]) : undefined;
+    return role ? { ...a, role } : a;
+  }
   m = new RegExp(`^(.+?)\\s+(?:video\\s+)?${PLAY_VERB}$`, 'iu').exec(base) ?? /^play\s+(.+)$/i.exec(base);
   if (m) return { kind: 'play_named', target: strip(m[1].replace(/\s+video$/i, '')) };
   return { kind: 'unknown' };
 }
-function named(name: string): Intent {
+function named(name: string, open = false): Intent {
   const k = name.toLowerCase();
   if (EARLY_SITES[k]) return { kind: 'go_site', target: name, site: EARLY_SITES[k] };
   if (EARLY_APPS[k]) return { kind: 'open_app', target: name, app: EARLY_APPS[k] };
   if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(k)) return { kind: 'go_site', target: name, site: k };
-  // Not a known app or site: on screen it may be a control (a tab, a menu, a link) of the same name.
-  return { kind: 'click', target: name, app: name };
+  // Not a known app or site: on screen it may be a control (a tab, a menu, a link, a file) of the same name.
+  return { kind: 'click', target: name, app: name, ...(open ? { open: true } : {}) };
 }
 
 // ------------------------------------------------------------------ matching names
@@ -198,7 +212,8 @@ export function videoTiles(els: UiElement[]): VideoTile[] {
     if (seen.has(key)) { const k = out.findIndex((t) => (t.url ?? '').replace(/&.*$/, '') === key); if (k >= 0 && e.name.length > out[k].name.length) out[k] = { ...out[k], el: i, name: e.name, age: age ?? out[k].age, url, ad: out[k].ad || ad, by: out[k].by ?? by }; return; }
     seen.add(key); out.push({ el: i, name: e.name, age, ...(url ? { url } : {}), ...(ad ? { ad } : {}), ...(by ? { by } : {}) });
   });
-  return out.filter((t) => !/^\d+:\d+/.test(t.name.trim()) || t.name.length > 12);
+  // A link whose whole name is its duration or its age ("12:41", "3 days ago") is not a title: the title link is listed too.
+  return out.filter((t) => (!/^\d+:\d+/.test(t.name.trim()) || t.name.length > 12) && videoName(t).replace(/[^\p{L}\p{N}]+/gu, '').length >= 3);
 }
 const videoName = (t: VideoTile) => t.name.replace(/\s+by\s+.+$/i, '').replace(AGE_IN, '').trim();
 
@@ -297,8 +312,11 @@ export function resolve(x: ResolveInput): Resolution {
       const name = intent.target!, handle = /youtube\.com\/(@[\w.-]+)/i.exec(x.url ?? '')?.[1];
       const hasVideosTab = els.some((e) => e.role === 'TabItem' && /^videos$/i.test(e.name.trim()));
       // Already on the channel's page: its title (or its @handle address) is the name, and the channel tabs are there.
-      // 0.95: a similarly named channel ("AI with Thiru Clips") is not this one.
-      if (hasVideosTab && (nameScore(pageTitle, name) >= 0.95 || (!!handle && nameScore(handle, name) >= 0.95))) { satisfied = `${name} channel is open`; add(`done "${name} channel is open"`, 'the channel page is in front', 1); break; }
+      // 0.95: a similarly named channel ("AI with Thiru Clips") is not this one. A search for the name has the same page
+      // title ("AI with Thiru - YouTube") and a "Videos" filter tab: results pages and pages listing that channel's own
+      // result card are not the channel page.
+      const results = /[?&]search_query=|\/results\b/i.test(x.url ?? '') || allChannelCards(els, offer).length > 0;
+      if (hasVideosTab && !results && (nameScore(pageTitle, name) >= 0.95 || (!!handle && nameScore(handle, name) >= 0.95))) { satisfied = `${name} channel is open`; add(`done "${name} channel is open"`, 'the channel page is in front', 1); break; }
       if (channelStep(name, 0.95, '')) break;
       // Not on this screen: the site's own search box (never a made-up channel address).
       const box = searchBox(els, offer), boxVal = box >= 0 ? els[box].value ?? '' : '';
@@ -372,9 +390,20 @@ export function resolve(x: ResolveInput): Resolution {
       break;
     }
     case 'click': {
-      const hits = best(intent.target!, undefined, 0.8);
-      for (const r of hits.slice(0, 3)) add(`click #${r.i}`, `${label(r.i)} has that name`, 0.9 * r.s, r.i);
+      const named = best(intent.target!, undefined, 0.8), typed = intent.role ? named.filter((r) => intent.role!.test(els[r.i].role)) : [];
+      // "Shorts tab": when a control of the named kind matches, only those are offered (YouTube's sidebar "Shorts" link is
+      // not the channel's Shorts tab).
+      const hits = typed.length ? typed : named;
+      // "Open" on an item of a file or folder list (File Explorer, an Open dialog): a double click opens it; a single click
+      // only selects it. Navigation-pane entries (TreeItem) and links open with one click.
+      const opens = (i: number) => !!intent.open && els[i].role === 'ListItem' && (/^explorer$/i.test(x.active?.process ?? '') || /\.[a-z0-9]{2,5}$/i.test(els[i].name.trim()));
+      for (const r of hits.slice(0, 3)) add(`${opens(r.i) ? 'double' : 'click'} #${r.i}`, `${label(r.i)} has that name${opens(r.i) ? '; a double click opens it' : ''}`, 0.9 * r.s, r.i);
       if (!hits.length && intent.target === 'Pause' && onYouTube(x)) add('press k', 'k pauses a YouTube video', 0.7);
+      // File Explorer: a standard folder that is not listed on screen opens from the address bar by its name.
+      if (!hits.length && /^explorer$/i.test(x.active?.process ?? '') && /^(?:Desktop|Documents|Downloads|Music|Pictures|Videos)$/i.test(intent.target ?? '')) {
+        const bar = els.findIndex((e, i) => offer.has(i) && usable(e) && e.role === 'Edit' && /^address bar$/i.test(e.name.trim()));
+        if (bar >= 0) add(`set #${bar} ${q(intent.target!)}\npress enter`, `${intent.target} is not listed on screen: File Explorer opens it by name from ${label(bar)}`, 0.7, bar);
+      }
       if (!hits.length && intent.app) { const site = EARLY_SITES[intent.app.toLowerCase()]; if (site) add(`go "${site}"`, 'a site', 0.6); }
       break;
     }
@@ -387,7 +416,9 @@ export function resolve(x: ResolveInput): Resolution {
     }
     case 'cell': {
       const cell = els.findIndex((e, i) => offer.has(i) && usable(e) && /^(?:DataItem|Edit|ListItem)$/.test(e.role) && new RegExp(`^"?${intent.target}"?(?:\\s|$)`, 'i').test(e.name.trim()));
-      const box = els.findIndex((e, i) => offer.has(i) && usable(e) && e.role === 'Edit' && /name box/i.test(e.name));
+      // Excel's Name Box: named "Name Box", or (Excel 2016 lists it with no name) the edit with automation id 1001 inside it.
+      const box = [(e: UiElement) => /name box/i.test(e.name), (e: UiElement) => /^excel$/i.test(x.active?.process ?? '') && e.automationId === '1001' && !e.name.trim()]
+        .map((f) => els.findIndex((e, i) => offer.has(i) && usable(e) && e.role === 'Edit' && f(e))).find((i) => i >= 0) ?? -1;
       if (cell >= 0) add(`click #${cell}\ntype ${q(intent.text!)}\npress enter`, `${label(cell)} is cell ${intent.target}`, 0.9, cell);
       else if (box >= 0) add(`set #${box} "${intent.target}"\npress enter\ntype ${q(intent.text!)}\npress enter`, `${label(box)} goes to a cell by its name`, 0.85, box);
       break;

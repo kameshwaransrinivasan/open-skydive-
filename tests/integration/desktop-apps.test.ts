@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { Helper } from '../../src/main/helper';
+import { waitForWindow } from '../../src/main/windows/locate';
 import { requireIdle } from './idle';
 import type { Rect, UiElement, WindowInfo } from '../../src/shared/types';
 
@@ -20,7 +21,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mid = (r: Rect) => ({ x: Math.round(r[0] + r[2] / 2), y: Math.round(r[1] + r[3] / 2) });
 const ps = (script: string) => execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', timeout: 20_000 }).trim();
 const UIA = 'Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $A=[Windows.Automation.AutomationElement];';
-const windowBy = (f: (w: WindowInfo) => boolean, timeout = 15_000) => vi.waitFor(async () => { const w = (await h.call<WindowInfo[]>('windows')).find(f); if (!w) throw new Error('not yet'); return w; }, { timeout, interval: 250 });
+/** A window by a condition, through the common module (windows/locate.ts waitForWindow): retried, typed failure. */
+const windowBy = async (f: (w: WindowInfo) => boolean, timeout = 15_000) => { const r = await waitForWindow(() => h.call<WindowInfo[]>('windows'), { where: f, minimized: 'include', minSize: [0, 0] }, { timeoutMs: timeout }); if (!r.ok) throw new Error(`${r.error}: ${r.detail}`); return r.window; };
 const els = async (hwnd: number) => (await h.call<{ elements: UiElement[] }>('elements', { hwnd })).elements;
 /** The text area of a Notepad window: the largest Document or Edit control. */
 const editor = async (hwnd: number) => (await els(hwnd)).filter((e) => (e.role === 'Document' || e.role === 'Edit') && !e.password).sort((a, b) => b.rect[2] * b.rect[3] - a.rect[2] * a.rect[3])[0];

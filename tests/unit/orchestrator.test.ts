@@ -33,9 +33,21 @@ type Turn = string | (() => AsyncGenerator<string>);
 /** `turns` feed the planner; `checks` feed the done-verification request (the same model, told apart by its system prompt). */
 let desk: Desk, turns: Turn[], checks: (string | Error)[], checked: ChatRequest[], seen: ChatRequest[], answers: string[], states: string[], ok: boolean, confirms: string[];
 const isCheck = (r: ChatRequest) => r.system.startsWith('You check whether a computer task is finished');
+/** Frame-comparison requests (agent/compare.ts locate): answered from `locates`, recorded in `located`. */
+let locates: ((r: ChatRequest) => string)[] = [], located: ChatRequest[] = [];
+const isLocate = (r: ChatRequest) => r.system.startsWith('You find windows in screenshots');
+/** Screen-change questions (agent/changes.ts, one per frame): answered from `probes`, recorded in `probed`. */
+let probes: ((r: ChatRequest) => string)[] = [], probed: ChatRequest[] = [];
+const isProbe = (r: ChatRequest) => r.system.startsWith('You look at one screenshot');
+/** Grounded-choice requests (agent/choose.ts): answered from `picks` (default {"option":0}: free planning), recorded in `chose`. */
+let picks: string[] = [], chose: ChatRequest[] = [];
+const isChoice = (r: ChatRequest) => r.system.startsWith('You choose the next step');
 const adapter = (id = 'm', coords: 'auto' | 'pixels' | 'norm1000' = 'pixels'): Adapter => ({
   config: { id, label: id, kind: 'ollama', model: 'qwen3.5:2b-q4_K_M', hasKey: false, coords },
   async *stream(req) {
+    if (isChoice(req)) { chose.push(req); if (req.signal?.aborted) throw err('cancelled'); yield { type: 'text', text: picks.shift() ?? '{"option":0}' }; return; }
+    if (isLocate(req)) { located.push(req); if (req.signal?.aborted) throw err('cancelled'); const f = locates.shift(); yield { type: 'text', text: f ? f(req) : '{"found":false,"box":[0,0,1,1]}' }; return; }
+    if (isProbe(req)) { probed.push(req); if (req.signal?.aborted) throw err('cancelled'); const f = probes.shift(); yield { type: 'text', text: f ? f(req) : '{}' }; return; }
     if (isCheck(req)) { checked.push(req); const c = checks.shift() ?? 'YES'; if (c instanceof Error) throw c; yield { type: 'text', text: c }; return; }
     seen.push(req); const t = turns.shift() ?? 'done "ok"'; if (typeof t === 'string') yield { type: 'text', text: t }; else for await (const s of t()) yield { type: 'text', text: s };
   },
@@ -50,7 +62,7 @@ const make = (h: Partial<Hooks> = {}) => new Orchestrator(desk, {
 const prompt = (i: number) => (seen[i].messages[0] as { text: string }).text;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const acts = () => desk.log.filter((l) => l !== 'observe');
-beforeEach(() => { desk = new Desk(); turns = []; checks = []; checked = []; seen = []; answers = []; states = []; confirms = []; ok = true; });
+beforeEach(() => { picks = []; chose = []; locates = []; located = []; probes = []; probed = []; desk = new Desk(); turns = []; checks = []; checked = []; seen = []; answers = []; states = []; confirms = []; ok = true; });
 
 test('observes, acts, observes again, then finishes after the model checks the screen', async () => {
   turns = ['click #0\n', 'done "Applied"'];
@@ -257,6 +269,33 @@ test('resolve.ts hints reach the turn prompt as options and nothing runs from th
   expect(acts()).toEqual([]); // the planner said done; the hint did not click anything
 });
 
+test('grounded choice: Qwen picks a checked option (schema, low temperature) and its lines run without a free plan', async () => {
+  picks = ['{"option":1}']; turns = ['done "Applied"'];
+  const o = make(); await o.instruct('click Apply');
+  expect(chose.length).toBeGreaterThanOrEqual(1); // turn 2 is offered a choice again (answered 0 here)
+  const r = chose[0], t = (r.messages[0] as { text: string }).text;
+  expect(r.schema).toBeTruthy(); expect(r.temperature).toBe(0.2);
+  expect(t).toContain('Option 1:'); expect(t).toMatch(/click #0/); expect(t).toContain('Option 0: none of these');
+  expect(acts()).toContain('click 30,20'); // the chosen option ran
+  expect(prompt(0)).toContain('Click “Apply”: done'); // the first free planning request came only on the next turn
+  expect(o.choices[0]).toMatchObject({ picked: 1, options: ['click #0'] });
+});
+test('grounded choice: option 0 or an unreadable reply falls back to free planning', async () => {
+  picks = ['{"option":0}']; turns = ['done "fine"'];
+  const o = make(); await o.instruct('click Apply'); expect(acts()).toEqual([]); expect(seen).toHaveLength(1); expect(o.choices[0].picked).toBe(0);
+  picks = ['garbage']; turns = ['done "fine"']; seen = []; await o.instruct('click Apply'); expect(seen).toHaveLength(1);
+});
+test('grounded choice: Stop during the choice request ends the turn with nothing done', async () => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  const base = adapter(); const slow: Adapter = { ...base, async *stream(req) { if (isChoice(req)) { chose.push(req); await held; if (req.signal?.aborted) throw err('cancelled'); yield { type: 'text', text: '{"option":1}' }; return; } yield* base.stream(req); } };
+  const o = make({ planner: async () => slow }), run = o.instruct('click Apply');
+  for (let i = 0; i < 50 && !chose.length; i++) await wait(10);
+  expect(chose).toHaveLength(1); expect(chose[0].signal?.aborted).toBe(false);
+  const stopping = o.stop('Stopped'); release(); await stopping; await run;
+  expect(chose[0].signal?.aborted).toBe(true); expect(acts()).toEqual([]); expect(seen).toHaveLength(0); expect(o.state).toBe('stopped');
+});
+
 test('no hints when the instruction names nothing on the screen', async () => {
   turns = ['done "ok"'];
   const o = make(); await o.instruct('what time is it in Tokyo');
@@ -269,7 +308,7 @@ type VF = import('../../src/main/agent/video').VideoSourceFrame & { actionId?: s
 class FakeObserver {
   frames: VF[] = []; seq = 0; resets = 0; modes: string[] = [];
   constructor(private d: VDesk) {}
-  private push(phase: 'before' | 'after' | 'change', id?: string) { this.frames.push({ seq: ++this.seq, at: Date.now(), jpeg: `R${this.seq}`, width: 1000, height: 500, signature: this.d.screen, title: this.d.title, hwnd: 7, phase, ...(id ? { actionId: id, action: id } : {}) }); }
+  private push(phase: 'before' | 'after' | 'change', id?: string) { this.frames.push({ seq: ++this.seq, at: Date.now(), jpeg: `R${this.seq}`, width: 1000, height: 500, signature: this.d.screen, title: this.d.title, hwnd: 7, phase, ...(this.d.rect ? { rect: [...this.d.rect] as Rect } : {}), ...(id ? { actionId: id, action: id } : {}) }); }
   async beginAction(id: string) { this.push('before', id); }
   async endAction(id: string) { await wait(5); this.push('after', id); }
   timeline() { return []; } reset() { this.resets++; this.frames = []; } setMode(m: string) { this.modes.push(m); }
@@ -278,9 +317,9 @@ class FakeObserver {
 }
 /** A desk whose screen changes when something is clicked, and whose frame time can be set. */
 class VDesk extends Desk {
-  screen = [10]; title = 'App'; frameAt: (() => number) | null = null; observes = 0;
-  async observe(o: Parameters<Desktop['observe']>[0]) { const r = await super.observe(o); this.observes++; return { ...r, frame: { ...r.frame, at: this.frameAt?.() ?? Date.now(), signature: this.screen }, active: { ...r.active!, title: this.title } }; }
-  async act<T>(kind: string, epoch: number, p: Record<string, unknown> = {}): Promise<T> { const r = await super.act<T>(kind, epoch, p); if (kind === 'click') { this.screen = [200]; this.title = 'Next page'; } return r; }
+  screen = [10]; title = 'App'; frameAt: (() => number) | null = null; observes = 0; rect: Rect | null = null; moveOnClick: Rect | null = null;
+  async observe(o: Parameters<Desktop['observe']>[0]) { const r = await super.observe(o); this.observes++; return { ...r, frame: { ...r.frame, at: this.frameAt?.() ?? Date.now(), signature: this.screen }, active: { ...r.active!, title: this.title, ...(this.rect ? { rect: [...this.rect] as Rect } : {}) } }; }
+  async act<T>(kind: string, epoch: number, p: Record<string, unknown> = {}): Promise<T> { const r = await super.act<T>(kind, epoch, p); if (kind === 'click') { if (this.moveOnClick) { this.screen = [200]; this.rect = this.moveOnClick; } else { this.screen = [200]; this.title = 'Next page'; } } return r; }
 }
 const imgs = (r: ChatRequest) => r.messages.flatMap((m) => (m.role === 'user' ? (m.images ?? []).map((i) => i.base64) : []));
 const last = (r: ChatRequest) => r.messages.at(-1) as { text: string; images?: { base64: string }[] };
@@ -336,4 +375,98 @@ test('SCR-02: earlier frames are downsized, the current one is sent as captured;
   seen = []; sizes.length = 0; turns = ['click #0\n', 'say "x"\n', 'done "ok"']; r = vmake({ planner: async () => ({ ...adapter(), config: { ...adapter().config, local: { speed: 'fastest' } } }) });
   r.o.scaler = async (j, edge) => { sizes.push(edge); return { jpeg: `S${edge}`, width: edge, height: edge / 2 }; };
   await r.o.instruct('apply it'); expect(imgs(seen[1])).toEqual(['S512', 'AAAA']); expect(sizes).toEqual([512]);
+});
+
+// ---------- SCR-02: earlier/current frame comparison inside the planning turn (agent/compare.ts, wired in video()) ----------
+/** Qwen's located box for a frame, keyed by the frame's picture: R1 = before the move, the rest = after it. */
+const box = (b1: number[], b2: number[]) => (r: ChatRequest) => JSON.stringify({ found: true, box: (r.messages[0] as any).images[0].base64 === 'R1' ? b1 : b2 });
+function moving(to: Rect = [400, 200, 600, 400]) { const r = vmake(); r.d.rect = [700, 400, 600, 400]; r.d.moveOnClick = to; return r; }
+
+test('SCR-02 compare: a window moved since the last look → Qwen locates it in the earlier and the current frame, and the plan gets its answer', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"']; locates = Array.from({ length: 6 }, () => box([350, 400, 650, 800], [200, 200, 500, 600]));
+  const { o } = moving(); await o.instruct('apply it');
+  // 3 samples per frame, one picture per request, earlier frame first, at temperature 0.2 with the JSON schema.
+  expect(located).toHaveLength(6); expect(located.map((r) => (r.messages[0] as any).images.map((i: any) => i.base64)).flat()).toEqual(['R1', 'R1', 'R1', 'R2', 'R2', 'R2']);
+  expect(located.every((r) => r.temperature === 0.2 && !!r.schema && (r.messages[0] as any).text.includes('"App"'))).toBe(true);
+  expect(located.every((r) => !/x=|measured|moved|\bup\b|\bdown\b|to the (?:left|right)|700|400, 600/.test((r.messages[0] as any).text))).toBe(true); // no measurement, no direction
+  const c = o.comparisons[0]; expect(o.comparisons).toHaveLength(1);
+  expect(c).toMatchObject({ turn: 2, target: 'App', earlier: { rect: [700, 400, 600, 400] }, current: { rect: [400, 200, 600, 400], marked: false }, measured: { horizontal: 'left', vertical: 'up' }, verdict: 'correct', corrected: false });
+  expect(c.answer).toMatchObject({ change_detected: true, horizontal_direction: 'left', vertical_direction: 'up' }); expect(c.earlier.at).toBeLessThan(c.current.at);
+  expect(last(seen[1]).text).toMatch(/Your comparison of the earlier frame \(t-[\d.]+s\) with the screen now: window "App" moved left and up \(located at \[350, 400, 650, 800\] then \[200, 200, 500, 600\]/);
+  expect(JSON.stringify(o.session)).not.toMatch(/"R\d"/);
+});
+test('SCR-02 compare: an answer that disagrees with the measured move is located ONCE more, and if still wrong the plan is told it is unreliable (never the measurement as Qwen\'s answer)', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"']; locates = Array.from({ length: 16 }, () => box([200, 200, 500, 600], [350, 400, 650, 800])); // says right+down
+  const { o } = moving(); await o.instruct('apply it');
+  expect(located).toHaveLength(16); expect(located.slice(6).map((r) => (r.messages[0] as any).images[0].base64)).toEqual(['R1', 'R1', 'R1', 'R1', 'R1', 'R2', 'R2', 'R2', 'R2', 'R2']); expect((located[6].messages[0] as any).text).toMatch(/rejected because it does not agree/); expect((located[6].messages[0] as any).text).not.toMatch(/moved|\bup\b|\bdown\b|to the (?:left|right)/);
+  expect(o.comparisons[0]).toMatchObject({ verdict: 'incorrect', corrected: true, answer: { horizontal_direction: 'right', vertical_direction: 'down' } });
+  expect(last(seen[1]).text).toMatch(/did not give a reliable answer for window "App"; rely on the measured change above/); expect(last(seen[1]).text).not.toMatch(/Your comparison[^\n]*moved/);
+});
+test('SCR-02 compare: nothing moved (content or title change) → no comparison requests', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"']; const { o } = vmake(); await o.instruct('apply it');
+  expect(located).toHaveLength(0); expect(o.comparisons).toHaveLength(0);
+});
+test('SCR-02 compare: never for a model that is not on the local Ollama, and not in Fastest mode', async () => {
+  for (const cfg of [{ kind: 'openai', baseUrl: 'https://api.example.com/v1' }, { kind: 'ollama', baseUrl: 'http://10.0.0.5:11434' }, { kind: 'ollama', local: { speed: 'fastest' } }] as const) {
+    located = []; seen = []; turns = ['click #0\n', 'say "x"\n', 'done "ok"']; const r = moving(); desk = r.d;
+    const o = new Orchestrator(r.d, { planner: async () => ({ ...adapter(), config: { ...adapter().config, ...cfg } as any }), options: async () => ({ ...OPTS }), state: () => {}, answer: () => {}, saved: () => {}, confirm: async () => true });
+    o.observer = r.ob; await o.instruct('apply it');
+    expect(located, JSON.stringify(cfg)).toHaveLength(0);
+  }
+});
+test('SCR-02 compare: Stop during the comparison aborts its requests; nothing is planned or done afterwards', async () => {
+  turns = ['click #0\n', 'say "never"\n']; const { o, d } = moving(); let stopAt = 0;
+  locates = [() => '{"found":true,"box":[350,400,650,800]}', () => { stopAt = Date.now(); void o.stop('Stopped'); return '{"found":true,"box":[350,400,650,800]}'; }];
+  const before = d.log.length; await o.instruct('apply it');
+  expect(stopAt).toBeGreaterThan(0); expect(o.state).toBe('stopped'); expect(located.length).toBeLessThanOrEqual(3);
+  expect(seen).toHaveLength(1); expect(o.comparisons).toHaveLength(0); expect(d.log.slice(before).filter((l) => l !== 'observe')).toEqual(['click 30,20']);
+});
+
+// ---------- SCR-02: every other change type (agent/changes.ts, wired in video() → interpret()) ----------
+/** The earlier frame is the click's before-frame (R1): the ring is emptied when a task starts. */
+function watched() { return vmake(); }
+test('SCR-02 changes: a title change → Qwen reads the title in the earlier and the current frame (one picture each), and the plan gets its interpretation', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"'];
+  probes = [() => '{"title":"App"}', () => '{"title":"Next page"}'];
+  const { o } = watched(); await o.instruct('apply it');
+  expect(probed).toHaveLength(2); expect(probed.map((r) => (r.messages[0] as any).images.length)).toEqual([1, 1]);
+  expect((probed[0].messages[0] as any).images[0].base64).toBe('R1'); // the frame the previous turn saw, first
+  expect(probed.every((r) => r.temperature === 0.2 && !!r.schema && !/Next page|App"|measured|changed/.test((r.messages[0] as any).text))).toBe(true); // no measured value in the question
+  const e = o.changeLog()[0];
+  expect(e).toMatchObject({ turn: 2, type: 'title_change', measured: 'the title changed from "App" to "Next page"', verdict: 'agrees', first: 'agrees', corrected: false, requests: 2 });
+  expect(e.earlier.at).toBeLessThanOrEqual(e.current.at); expect(e.answers?.[1].value).toEqual({ title: 'Next page' }); expect(e).toHaveProperty('action');
+  expect(last(seen[1]).text).toMatch(/Your comparison of the earlier frame \(t-[\d.]+s\) with the screen now: the title of the window in front changed from "App" to "Next page"; this agrees with the change measured on this computer\./);
+});
+test('SCR-02 changes: answers that contradict the measurement get ONE corrective round, then the plan is told they are unreliable (the measurement is never passed off as Qwen\'s)', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"'];
+  probes = Array.from({ length: 4 }, () => () => '{"title":"Next page"}'); // reads the new title in both frames
+  const { o } = watched(); await o.instruct('apply it');
+  expect(probed).toHaveLength(4); expect((probed[2].messages[0] as any).text).toMatch(/rejected/);
+  expect(o.changeEvents[0]).toMatchObject({ type: 'title_change', verdict: 'disagrees', corrected: true });
+  expect(last(seen[1]).text).toMatch(/did not give a reliable answer about this change \(title change\); rely on the measured change above/);
+  expect(last(seen[1]).text).not.toMatch(/Your comparison[^\n]*changed from/);
+});
+test('SCR-02 changes: text typed inside the same window (too few pixels for a frame segment) is still measured from the accessibility state and asked about', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"'];
+  probes = [() => '{"summary":"an empty notes box"}', () => '{"summary":"a shopping list with milk and bread"}'];
+  const r = watched(); r.d.elements = [...r.d.elements, { id: '1.2', role: 'Edit', name: 'Notes', rect: [10, 90, 200, 80], enabled: true, value: '' }];
+  // The click changes only the Notes text: same window, same title, same screen signature.
+  r.d.act = async <T,>(kind: string, epoch: number, p: Record<string, unknown> = {}) => { const x = await Desk.prototype.act.call(r.d, kind, epoch, p); if (kind === 'click') r.d.elements = r.d.elements.map((e) => (e.name === 'Notes' ? { ...e, value: 'milk, bread' } : e)); return x as T; };
+  await r.o.instruct('apply it');
+  expect(probed).toHaveLength(2); expect(probed.every((q) => !/milk|bread|changed|measured/.test((q.messages[0] as any).text))).toBe(true);
+  expect(r.o.changeLog()[0]).toMatchObject({ turn: 2, type: 'content_update', verdict: 'agrees' });
+  expect(last(seen[1]).text).toMatch(/Changes measured on this computer since the previous turn: content in "App" changed\.\nYour comparison of the earlier frame/);
+  expect(JSON.stringify(r.o.changeLog())).not.toMatch(/milk, bread/); // the typed text itself is not kept in the event (only Qwen's own summary)
+});
+test('SCR-02 changes: none for a remote model or Fastest; Stop during the questions ends the turn with nothing done after', async () => {
+  for (const cfg of [{ kind: 'ollama', baseUrl: 'http://10.0.0.5:11434' }, { kind: 'ollama', local: { speed: 'fastest' } }] as const) {
+    probed = []; seen = []; turns = ['click #0\n', 'say "x"\n', 'done "ok"']; const r = watched(); desk = r.d;
+    const o = new Orchestrator(r.d, { planner: async () => ({ ...adapter(), config: { ...adapter().config, ...cfg } as any }), options: async () => ({ ...OPTS }), state: () => {}, answer: () => {}, saved: () => {}, confirm: async () => true });
+    o.observer = r.ob; await o.instruct('apply it'); expect(probed, JSON.stringify(cfg)).toHaveLength(0);
+  }
+  probed = []; seen = []; turns = ['click #0\n', 'say "never"\n']; const { o, d } = watched(); let stopAt = 0;
+  probes = [() => { stopAt = Date.now(); void o.stop('Stopped'); return '{"title":"App"}'; }];
+  const before = d.log.length; await o.instruct('apply it');
+  expect(stopAt).toBeGreaterThan(0); expect(o.state).toBe('stopped'); expect(seen).toHaveLength(1); expect(o.changeEvents).toHaveLength(0);
+  expect(d.log.slice(before).filter((l) => l !== 'observe')).toEqual(['click 30,20']);
 });

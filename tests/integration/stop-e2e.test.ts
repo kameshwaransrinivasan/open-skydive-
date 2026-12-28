@@ -78,11 +78,20 @@ function make(desk: HelperDesk, planner: Adapter, o: Partial<RunOptions> = {}, e
 }
 const until = (f: () => boolean, ms = 20_000) => vi.waitFor(() => { if (!f()) throw new Error('not yet'); }, { timeout: ms, interval: 5 });
 /** Empties the Name and Notes fields and resets the counters' baseline. */
-async function clean() {
-  await h.cancel('clean'); await h.act('focusWindow', h.epoch, { hwnd: win.hwnd });
-  // Element ids stay valid for the last 8 snapshots only, so the field is looked up again before it is emptied.
-  const now = (await h.call<{ elements: UiElement[] }>('elements', { hwnd: win.hwnd })).elements, f = now.find((e) => e.role === 'Edit' && !e.password && e.name !== 'Notes')!;
-  await h.act('setValue', h.epoch, { element: f.id, text: '' }); await vi.waitFor(() => expect(state().name ?? '').toBe(''), { timeout: 2000, interval: 30 });
+const personInputs: { at: number; kind: string }[] = [], cleanRetries: unknown[] = [];
+async function clean(retry = true): Promise<void> {
+  try {
+    await h.cancel('clean'); await h.act('focusWindow', h.epoch, { hwnd: win.hwnd });
+    // Element ids stay valid for the last 8 snapshots only, so the field is looked up again before it is emptied.
+    const now = (await h.call<{ elements: UiElement[] }>('elements', { hwnd: win.hwnd })).elements, f = now.find((e) => e.role === 'Edit' && !e.password && e.name !== 'Notes')!;
+    await h.act('setValue', h.epoch, { element: f.id, text: '' }); await vi.waitFor(() => expect(state().name ?? '').toBe(''), { timeout: 2000, interval: 30 });
+  } catch (e) {
+    // A person-input event landing during this SETUP step (not the measured run) cancels it as a takeover. It is recorded
+    // with the inputs the hook saw, and the setup is done once more after input has been quiet; a second failure fails.
+    if (!retry || (e as { code?: string }).code !== 'cancelled') throw e;
+    cleanRetries.push({ at: Math.round(performance.now()), why: String((e as Error).message), recentInputs: personInputs.slice(-4) });
+    await sleep(1200); return clean(false);
+  }
 }
 
 /**
@@ -129,12 +138,18 @@ beforeAll(async () => {
   expect((await h.start()).hooks).toBe(true); fx = spawn(bin('spidy-fixture.exe'), [file, 'SPIDY test window']);
   win = await vi.waitFor(async () => { const w = (await h.call<WindowInfo[]>('windows')).find((x) => x.title === 'SPIDY test window'); if (!w) throw new Error('not yet'); return w; }, { timeout: 8000 });
   await vi.waitFor(() => state(), { timeout: 5000 }); await h.act('focusWindow', h.epoch, { hwnd: win.hwnd });
-  els = (await h.call<{ elements: UiElement[] }>('elements', { hwnd: win.hwnd })).elements;
-  apply = els.findIndex((e) => e.name === 'Apply' && e.role === 'Button'); nameField = els.findIndex((e) => e.role === 'Edit' && !e.password && e.name !== 'Notes');
+  // The fixture's controls can take a moment to be exposed (first start, a busy machine): read until Apply is there.
+  await vi.waitFor(async () => {
+    els = (await h.call<{ elements: UiElement[] }>('elements', { hwnd: win.hwnd })).elements;
+    apply = els.findIndex((e) => e.name === 'Apply' && e.role === 'Button'); nameField = els.findIndex((e) => e.role === 'Edit' && !e.password && e.name !== 'Notes');
+    if (apply < 0 || nameField < 0) throw new Error(`fixture controls not exposed yet (${els.length} elements)`);
+  }, { timeout: 15_000, interval: 500 });
+  // Every input the hook attributes to a person, with its time: a takeover nobody asked for is then visible in the record.
+  h.on('user_input', (e: { kind?: string }) => personInputs.push({ at: Math.round(performance.now()), kind: String(e?.kind ?? '') }));
   expect(apply).toBeGreaterThanOrEqual(0); expect(nameField).toBeGreaterThanOrEqual(0);
 }, 80_000);
 afterAll(() => {
-  fx?.kill(); h.stop(); rmSync(dir, { recursive: true, force: true });
+  fx?.kill(); h.stop(); rmSync(dir, { recursive: true, force: true }); results.harness = { personInputs: personInputs.slice(-60), cleanRetries };
   mkdirSync('test-results', { recursive: true }); const f = 'test-results/stop-e2e.json';
   const prev = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; writeFileSync(f, JSON.stringify({ ...prev, ...results }, null, 2));
 });

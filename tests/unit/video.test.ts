@@ -86,7 +86,7 @@ describe('change facts measured locally', () => {
     const a = fr(1, NOW - 2000, 0, { hwnd: 1, title: 'Notepad', rect: [60, 50, 420, 270] });
     expect(changeFact(a, { ...a, seq: 2, hwnd: 2, title: 'Chrome' })).toBe('app in front changed from "Notepad" to "Chrome"');
     expect(changeFact(a, { ...a, seq: 2, title: 'notes.txt - Notepad' })).toBe('title of the window in front changed to "notes.txt - Notepad"');
-    expect(changeFact(a, { ...a, seq: 2, rect: [520, 230, 420, 270] })).toBe('window "Notepad" moved by (+460, +180) px');
+    expect(changeFact(a, { ...a, seq: 2, rect: [520, 230, 420, 270] })).toBe('window "Notepad" moved 460 px right and 180 px down, by (+460, +180) px');
     expect(changeFact(a, { ...a, seq: 2, rect: [60, 50, 800, 500] })).toBe('window "Notepad" resized from 420x270 to 800x500 px');
     const p0 = { ...a, rect: undefined, signature: page(0) }, p1 = { ...p0, seq: 2, signature: page(10) };
     expect(changeFact(p0, p1)).toBe('content in "Notepad" scrolled down about 19% of the screen');
@@ -97,9 +97,9 @@ describe('change facts measured locally', () => {
   });
   test('captions carry the measured fact', async () => {
     const s = (await buildSegment([fr(1, NOW - 2000, 0, { hwnd: 1, title: 'Notepad', rect: [60, 50, 420, 270] }), fr(2, NOW - 1000, 0.5, { hwnd: 1, title: 'Notepad', rect: [520, 230, 420, 270] })], { now: NOW }))!;
-    expect(s.frames[1].caption).toMatch(/measured: window "Notepad" moved by \(\+460, \+180\) px$/);
+    expect(s.frames[1].caption).toMatch(/measured: window "Notepad" moved 460 px right and 180 px down, by \(\+460, \+180\) px$/);
     const q = segmentMessages(s, 'What changed?').at(-1)!;
-    expect(q.text).toBe('Changes measured on this computer between the frames, oldest first:\n- frame 1 -> 2 (t-1.0s): window "Notepad" moved by (+460, +180) px\n\nWhat changed?');
+    expect(q.text).toBe('Changes measured on this computer between the frames, oldest first:\n- frame 1 -> 2 (t-1.0s): window "Notepad" moved 460 px right and 180 px down, by (+460, +180) px\n\nWhat changed?');
   });
 });
 
@@ -163,7 +163,7 @@ describe('turnVideo: the pictures of one planning turn (SCR-02 in the running ag
   });
   test('actionChange: the measured change between an action\'s before and after frames', () => {
     const b = fr(1, NOW - 1000, 0, { hwnd: 1, title: 'Notepad', rect: [60, 50, 420, 270] });
-    expect(actionChange(b, { ...b, seq: 2, rect: [520, 230, 420, 270] })).toBe('window "Notepad" moved by (+460, +180) px');
+    expect(actionChange(b, { ...b, seq: 2, rect: [520, 230, 420, 270] })).toBe('window "Notepad" moved 460 px right and 180 px down, by (+460, +180) px');
     expect(actionChange(b, { ...b, seq: 2 })).toBe('nothing on the screen changed');
     expect(actionChange(b, null)).toBeNull(); expect(actionChange(null, b)).toBeNull();
   });

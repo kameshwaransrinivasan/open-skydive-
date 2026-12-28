@@ -109,7 +109,7 @@ export function verticalShift(a: ArrayLike<number>, b: ArrayLike<number>, region
 }
 /**
  * What changed between two frames, measured on this computer (window list and signatures), not guessed by the model:
- * `app in front changed from "A" to "B"`, `window "A" moved by (+460, +180) px`, `window "A" resized`,
+ * `app in front changed from "A" to "B"`, `window "A" moved 460 px right and 180 px down, by (+460, +180) px`, `window "A" resized`,
  * `content in "A" scrolled down about 23% of the screen`, or `content in "A" changed`. Null when nothing is known.
  */
 export function changeFact(prev: VideoSourceFrame, cur: VideoSourceFrame, screen?: { width: number; height: number }): string | null {
@@ -120,7 +120,9 @@ export function changeFact(prev: VideoSourceFrame, cur: VideoSourceFrame, screen
   if (prev.rect && cur.rect) {
     const [x0, y0, w0, h0] = prev.rect, [x1, y1, w1, h1] = cur.rect;
     if (Math.abs(w1 - w0) > 8 || Math.abs(h1 - h0) > 8) return `window "${short(t1, 40)}" resized from ${w0}x${h0} to ${w1}x${h1} px`;
-    if (Math.abs(x1 - x0) > 8 || Math.abs(y1 - y0) > 8) return `window "${short(t1, 40)}" moved by (${x1 - x0 >= 0 ? '+' : ''}${x1 - x0}, ${y1 - y0 >= 0 ? '+' : ''}${y1 - y0}) px`;
+    // Plain words first: Qwen3.5-2B misread signed offsets alone ("NO, left" for a window that moved left; scr02-live, 28 Dec).
+    if (Math.abs(x1 - x0) > 8 || Math.abs(y1 - y0) > 8) { const dx = x1 - x0, dy = y1 - y0, words = [Math.abs(dx) > 8 ? `${Math.abs(dx)} px ${dx < 0 ? 'left' : 'right'}` : '', Math.abs(dy) > 8 ? `${Math.abs(dy)} px ${dy < 0 ? 'up' : 'down'}` : ''].filter(Boolean).join(' and ');
+      return `window "${short(t1, 40)}" moved ${words}, by (${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}) px`; }
   }
   const sw = screen?.width ?? cur.width, sh = screen?.height ?? cur.height;
   const r = cur.rect, region = r ? { x0: Math.max(0, Math.floor((r[0] / sw) * SW)), y0: Math.max(0, Math.floor((r[1] / sh) * SH)), x1: Math.min(SW, Math.ceil(((r[0] + r[2]) / sw) * SW)), y1: Math.min(SH, Math.ceil(((r[1] + r[3]) / sh) * SH)) } : undefined;
@@ -205,7 +207,11 @@ export const TURN_VIDEO: Record<'default' | 'fastest', { maxFrames: number; long
   fastest: { maxFrames: 2, longEdge: 512, tokenBudget: 900 },
 };
 /** What the previous planning turn looked at: the observer's newest seq then, and that screen's signature, window and time. */
-export interface LookMeta { seq: number; at: number; signature: ArrayLike<number>; title?: string; hwnd?: number | null; rect?: [number, number, number, number] }
+export interface LookMeta { seq: number; at: number; signature: ArrayLike<number>; title?: string; hwnd?: number | null; rect?: [number, number, number, number];
+  /** What that look measured (window list, dialogs, menu, browser address/tab, text anchors): agent/changes.ts detectChange. */
+  state?: import('./changes').LookState;
+  /** That look's own picture (the frame it planned on): the earlier picture for a change when the ring kept none. */
+  jpeg?: string | null }
 export interface TurnVideo {
   /** Whether the screen changed since the previous turn (false on the first turn: there is nothing to compare with). */
   changed: boolean;

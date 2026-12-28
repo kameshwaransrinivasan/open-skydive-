@@ -84,7 +84,7 @@ export function listed(elements: UiElement[], max: number): number[] {
 const PRIORITY: Record<string, number> = { Edit: 0, Button: 1, MenuItem: 1, ComboBox: 1, CheckBox: 1, RadioButton: 1, TabItem: 1, Hyperlink: 1, ListItem: 1, SplitButton: 1, Document: 1, TreeItem: 3, DataItem: 3, Text: 5 };
 export function elementLines(elements: UiElement[], max: number): string[] {
   return listed(elements, max).map((i) => ({ e: elements[i], i }))
-    .map(({ e, i }) => `#${i} ${e.role} "${e.name.replace(/"/g, "'").slice(0, 80)}"${e.password ? ' (password: never touch)' : e.value ? ` value="${e.value.replace(/"/g, "'").slice(0, 120)}"` : ''}${e.state ? ` [${e.state}]` : ''}${e.focused ? ' [has cursor]' : ''}${e.enabled ? '' : ' [disabled]'}`);
+    .map(({ e, i }) => `#${i} ${e.role} "${e.name.replace(/"/g, "'").slice(0, 80)}"${e.password ? ' (password: never touch)' : e.value && e.role !== 'Hyperlink' ? ` value="${e.value.replace(/"/g, "'").slice(0, 120)}"` : ''}${e.state ? ` [${e.state}]` : ''}${e.focused ? ' [has cursor]' : ''}${e.enabled ? '' : ' [disabled]'}`);
 }
 
 export interface TurnContext { startedAt?: number; task: string; updates: string[];

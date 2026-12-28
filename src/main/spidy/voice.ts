@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
+import { constants } from 'node:os';
 import { join } from 'node:path';
 import { JsonlProcess } from './sidecar';
 
@@ -82,6 +83,9 @@ export class SpidyStt extends EventEmitter {
     this.root = opts.root ?? DEFAULT_STT_ROOT; this.maxRestarts = opts.maxRestarts ?? 3;
     const env: Record<string, string> = { SPIDY_STT_ROOT: this.root, SPIDY_STT_THREADS: String(Math.min(4, Math.max(1, opts.threads ?? 4))), ...(opts.endMs ? { SPIDY_STT_END_MS: String(opts.endMs) } : {}), ...opts.env };
     this.proc = opts.proc ?? new JsonlProcess('SPIDY STT', sttPython(this.root), ['-u', join(opts.sidecars, 'spidy_stt_service.py')], env, this.root);
+    // Measured: with Qwen and the screen observer busy at once, STT lag doubled (p50 384 → 665 ms, p95 547 → 1125 ms;
+    // docs/FINAL_PERFORMANCE_REPORT.md). The person's voice comes first, so the recognizer gets the CPU before them.
+    if (this.proc instanceof JsonlProcess) this.proc.priority = constants.priority.PRIORITY_ABOVE_NORMAL;
     this.proc.on('event', (e: SttEvent) => this.onEvent(e));
     this.proc.on('exit', (code: number) => this.onExit(code));
   }

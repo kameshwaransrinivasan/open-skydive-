@@ -1,7 +1,13 @@
 export type Rect = [x: number, y: number, w: number, h: number];
 
-export interface WindowInfo { hwnd: number; title: string; process: string; pid: number; className: string; minimized: boolean; foreground: boolean; rect: Rect }
-export interface UiElement { id: string; role: string; name: string; rect: Rect; enabled: boolean; automationId?: string; focused?: boolean; password?: boolean; value?: string; state?: string }
+export interface WindowInfo {
+  hwnd: number; title: string; process: string; pid: number; className: string; minimized: boolean; foreground: boolean; rect: Rect;
+  /** Full path of the process image ('' when Windows denies it); window state; the monitor it is mostly on. Helper 0.3+. */
+  exe?: string; maximized?: boolean; fullscreen?: boolean; visible?: boolean; monitor?: string;
+  /** An open popup menu (a Win32 #32768 menu window, or a XAML flyout holding menu items): untitled, never an app window. */
+  menu?: boolean;
+}
+export interface UiElement { id: string; role: string; name: string; rect: Rect; enabled: boolean; automationId?: string; focused?: boolean; password?: boolean; value?: string; state?: string; /** The open popup menu itself (its items follow it). */ popup?: boolean }
 
 /** The only runtime: Ollama on this computer, serving Qwen3.5-2B. */
 export type ProviderKind = 'ollama';
@@ -51,6 +57,8 @@ export interface PanelState {
   muted: boolean; wake: string;
   /** Voice input (Parakeet STT, chunked rolling window): live text while the person speaks. Raw and normalized are kept apart. */
   listening: boolean; heard: { committed: string; tentative: string; normalized: string } | null;
+  /** How many drawings, pointers and notes are on the overlay now: the panel shows a Clear button for each group present. */
+  marks?: { drawings: number; pointers: number; notes: number };
 }
 
 // Everything drawn on the overlay, in physical screen pixels.
