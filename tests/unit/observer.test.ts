@@ -96,3 +96,30 @@ test('neighbours: same row left and right, same column above and below, nearest 
   expect(neighbourLines(els, n)[0]).toBe('left of #2 MenuItem "Edit": #1 MenuItem "File" (5 px)');
   expect(neighbourLines([el('Alone', [0, 0, 10, 10])], neighbours([el('Alone', [0, 0, 10, 10])], 0)!)[0]).toMatch(/^nothing is next to #0/);
 });
+
+test('memoryBytes counts what the frame ring really holds, and drops with the frames', async () => {
+  let now = 1_000_000; const f = fake({ uia: true }); const big = 'J'.repeat(150_000);
+  f.src.still = async () => ({ jpeg: big, width: 1024, height: 576, at: now, signature: f.sig });
+  const o = new VisualObserver(f.src, { manual: true, now: () => now });
+  for (let i = 0; i < 30; i++) { now += 500; await o.beginAction(`a${i}`); }
+  const m = o.memoryBytes(); expect(m.frames).toBe(24);
+  expect(m.bytes).toBeGreaterThanOrEqual(24 * (150_000 + N)); expect(m.bytes).toBeLessThan(24 * (150_000 + N + 1024));
+  now += 61_000; o.list(); expect(o.memoryBytes()).toEqual({ frames: 0, bytes: 0 });
+});
+
+test('every kept frame carries the time it was seen, and the timeline says how long ago', async () => {
+  let now = 5_000_000; const f = fake(); f.src.still = async () => ({ jpeg: 'JPEG', width: 1024, height: 576, at: now, signature: f.sig });
+  const o = new VisualObserver(f.src, { manual: true, now: () => now }); f.src.knownMask = () => ({ hwnd: 7, secure: [], signature: f.sig });
+  await o.beginAction('a', 'Open chrome'); now += 1200; await o.endAction('a');
+  const { before, after } = o.around('a'); expect(before!.at).toBe(5_000_000); expect(after!.at).toBe(5_001_200);
+  now += 800; expect(o.timeline()).toEqual(['[-2.0s] before "Open chrome": "New Tab - Google Chrome"', '[-0.8s] after "Open chrome": "New Tab - Google Chrome", 0% of the screen differs']);
+});
+
+test('shiftDrawing: boxes take the element\'s new rectangle; every other kind moves by the same offset', async () => {
+  const { shiftDrawing } = await import('../../src/main/agent/desktop');
+  const m = { dx: 30, dy: -10, rect: [130, 90, 50, 20] as Rect };
+  expect(shiftDrawing({ id: 'b', kind: 'box', rect: [100, 100, 40, 20], el: 'x' }, m)).toMatchObject({ rect: [130, 90, 50, 20] });
+  expect(shiftDrawing({ id: 'a', kind: 'arrow', from: [0, 0], to: [100, 100] }, m)).toMatchObject({ from: [30, -10], to: [130, 90] });
+  expect(shiftDrawing({ id: 'p', kind: 'pointer', at: [5, 5] }, m)).toMatchObject({ at: [35, -5] });
+  expect(shiftDrawing({ id: 'l', kind: 'line', points: [[0, 0], [1, 1]] }, m)).toMatchObject({ points: [[30, -10], [31, -9]] });
+});

@@ -9,12 +9,12 @@ export function testImage(): string {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', h), chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: n }, () => row)))), chunk('IEND', Buffer.alloc(0))]).toString('base64');
 }
 /**
- * Really talks to the model: streaming (chunks and time to first text), a text reply, a picture, a tool call and structured
+ * Really talks to the model: streaming (chunks and time to first text; the adapter passes text on line by line), a text reply, a picture, a tool call and structured
  * output. Declared abilities are never taken as proof; each one is tried and reported as it behaved.
  */
 export async function testModel(a: Adapter): Promise<{ ok: boolean; message: string; capabilities: Capabilities; ms: number }> {
   const signal = AbortSignal.timeout(150_000), t = Date.now(); let text = '', chunks = 0, first = 0;
-  for await (const c of withRetry(a, { system: 'Follow the instruction exactly.', messages: [{ role: 'user', text: 'Count from 1 to 40, numbers separated by spaces, nothing else.' }], signal, maxTokens: 2000 })) if (c.type === 'text' && c.text) { chunks++; first ||= Date.now() - t; text += c.text; }
+  for await (const c of withRetry(a, { system: 'Follow the instruction exactly.', messages: [{ role: 'user', text: 'Count from 1 to 40, one number per line, nothing else.' }], signal, maxTokens: 2000 })) if (c.type === 'text' && c.text) { chunks++; first ||= Date.now() - t; text += c.text; }
   const ms = Date.now() - t; if (!text.trim()) throw new Error('The model connected but sent an empty reply.');
   const caps = await a.capabilities(signal).catch((): Capabilities => ({ text: true, streaming: 'unknown', tools: 'unknown', structured: 'unknown', images: 'unknown', audioInput: 'unknown', realtimeAudio: false, realtimeVideo: false }));
   caps.text = true; caps.streaming = chunks > 1; caps.streamChunks = chunks; caps.firstTokenMs = first;

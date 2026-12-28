@@ -6,7 +6,7 @@ import type { Frame } from './desktop';
  * aligned descriptions was copied back word for word (0–3 clean replies in 20); bare commands, one per line, with one worked
  * example from a different screen gave 57 clean replies in 60. Keep this shape: bare commands, short rules, one example.
  */
-export function systemPrompt(o: { guide: boolean; space: 'pixels' | 'norm1000'; image: boolean; custom: string; engines: boolean; oneApp?: boolean; memory?: string; remember?: boolean }): string {
+export function systemPrompt(o: { guide: boolean; space: 'pixels' | 'norm1000'; image: boolean; custom: string; oneApp?: boolean; memory?: string; remember?: boolean }): string {
   const marks = o.image ? 'The screenshot has a yellow tag with a number on each listed control: tag 12 is #12.' : 'You have no screenshot. Use the controls list.';
   const where = o.space === 'norm1000' ? 'X Y on a 0-1000 grid over the screenshot (0 0 top-left, 1000 1000 bottom-right)' : 'X Y in screenshot pixels';
   const rules = `Rules:
@@ -48,12 +48,12 @@ say "status"
 ask "question"
 answer "sentence"
 done "summary"
-fail "reason"${o.remember ? '\nremember "preference"' : ''}${o.engines ? '\ninvestigate "app path or web address" "question"\nrebuild "app path or web address" "what to make"' : ''}
+fail "reason"${o.remember ? '\nremember "preference"' : ''}
 ${rules}
 - Write only the next commands you are sure of (at most 6). ${o.oneApp ? 'You can only work inside the window that is in front.' : 'The window you need is usually already in front: do not open or focus it again. To open an app use open, never the Start menu.'}
 - To change the text in a field use set with the field's number, like the example; type only adds text at the cursor.${o.oneApp ? '' : '\n- New words from the person continue the same task in the same app and tab. To visit a website in the browser that is already open, use go, e.g. go "youtube.com"; do not open the browser again.'}
 - Do not write done in the same reply as an action: you will see the screen again first. Write done only when the screen shows the result.
-- Never send, delete, buy or post anything the person did not ask for.${o.remember ? '\n- remember only when the person asks you to remember something.' : ''}${o.engines ? '\n- investigate studies how software works (REA); rebuild recreates an app or site (Craft Anything). Use them only when asked.' : ''}
+- Never send, delete, buy or post anything the person did not ask for.${o.remember ? '\n- remember only when the person asks you to remember something.' : ''}
 Example (for a different screen):
 set #9 "Chennai"
 click #12

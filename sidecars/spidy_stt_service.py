@@ -1,8 +1,8 @@
 """SPIDY COMPUTER speech service: Parakeet Tamil Kili INT8 (ONNX, CPU) + SPIDY Tanglish Normalizer.
 
-The engine workspace (SPIDY_STT_ROOT, default G:\\My Drive\\SPIDY-STT) is used read-only and unmodified: this file
-imports its Kili inference code (kili.infer.onnx_run) and its normalizer (spidy_normalizer). Nothing is copied,
-retrained or written there.
+The engine workspace (SPIDY_STT_ROOT, default C:\\SPIDY-STT; the older copy at G:\\My Drive\\SPIDY-STT also works) is
+used read-only and unmodified: this file imports its Kili inference code (kili.infer.onnx_run) and its normalizer
+(spidy_normalizer). Nothing is copied, retrained or written there.
 
 Recognition is CHUNKED ROLLING-WINDOW inference. It is not native streaming: the Kili encoder is stateless (its ONNX
 export has no cache inputs), so every step re-encodes a bounded window of audio. Only the TDT decoder's state
@@ -10,7 +10,7 @@ export has no cache inputs), so every step re-encodes a bounded window of audio.
 
 Pipeline (one process; an audio callback thread and one worker thread that does VAD and inference in order):
     WASAPI microphone (Realtek preferred, 48 kHz mono int16, 50 ms blocks, raw: no gain, no normalisation)
-      -> bounded queue (drops when full, never blocks the audio thread)
+      -> bounded queue (drops when full, never blocks the audio thread; drops are counted, see health)
       -> energy VAD: 400 ms pre-roll, 90 ms to start, END_MS (default 550) of quiet to end, MAX_S maximum
       -> every STEP_S (1 s) of new audio: encode LEFT_S (6 s) back + the new audio, the last RIGHT_S (2 s) of it
          being look-ahead (window <= ~9 s, so memory stays bounded)
@@ -22,21 +22,50 @@ Pipeline (one process; an audio callback thread and one worker thread that does 
          revision event says so.
       -> SPIDY Tanglish Normalizer: raw and normalized text are always kept apart.
 
+Listening modes (start {"mode": ...} or the mode op; one microphone stream either way, switching never reopens it):
+    command  every utterance gets rolling partials/commits and a final (the default).
+    wake     the same VAD-gated path, so the model runs only while someone speaks; rolling steps run only for the
+             first WAKE_STEP_S (default 3 s) of each utterance (enough to see a wake phrase early), then only the final.
+             There is no wake-word engine: the app spots "Spidy" / "Hey Spidy" in these TRANSCRIPTS, and the words after
+             the wake phrase are in the same utterance. Switching to command mid-utterance resumes partials at once.
+    Every listening/speaking/partial/commit/revision/final/discarded event carries listen: the listening mode when it
+    was emitted (final.mode stays the decode kind, as before).
+
 Protocol: JSON Lines. Commands on stdin, events on stdout, logs on stderr. Every event carries t (ms, monotonic).
-  in : {"op":"start","device":"Realtek"} | {"op":"stop"} | {"op":"mute","on":true} | {"op":"devices"}
-       {"op":"file","path":"x.wav","realtime":false} | {"op":"decode","path":"x.wav"} | {"op":"stats"}
+  in : {"op":"start","device":"Realtek","endMs":550,"mode":"command"|"wake"} | {"op":"stop"}
+       {"op":"mode","mode":"wake"|"command"}       switch the listening mode in place
+       {"op":"mute","on":true}                     the model hears silence; an utterance in progress ends normally
+       {"op":"pause","discard":false} | {"op":"resume"}
+                                                   paused: microphone audio is dropped before the VAD. An utterance in
+                                                   progress is finalized (or, with discard, dropped: event discarded)
+       {"op":"health"} | {"op":"devices"} | {"op":"stats"}
+       {"op":"file","path":"x.wav","realtime":false,"mode":"command"} | {"op":"decode","path":"x.wav"}
+       {"op":"cancel"}                             stop the file/decode in flight (see cancelled)
        {"op":"shutdown"}
-  out: ready, devices, listening, level, speaking, partial, commit, revision, final, timing, stopped, muted,
-       file_done, decoded, stats, error
-    partial  {utt, seq, committed, tentative, normalized, at}        committed/tentative are raw text
-    commit   {utt, seq, words:[{w,start,end}], raw, normalized}      only words not committed before
-    revision {utt, before, after}                                    final differs from committed words
-    final    {utt, raw, normalized, corrections, requiresConfirmation, words, audioMs, decodeMs, at, mode}
+  out: ready, devices, listening, level, speaking, partial, commit, revision, final, timing, stopped, muted, paused,
+       mode, discarded, health, file_done, decoded, cancelled, stats, error
+    partial  {utt, seq, committed, tentative, normalized, at, listen} committed/tentative are raw text
+    commit   {utt, seq, words:[{w,start,end}], raw, normalized, listen} only words not committed before
+    revision {utt, before, after, listen}                              final differs from committed words
+    final    {utt, raw, normalized, corrections, requiresConfirmation, words, audioMs, decodeMs, at,
+              mode ('full'|'rolling'|'too-short'), listen, confidence, script}
+    mode     {listen}                                                  answer to the mode op
+    discarded {utt, audioMs, listen}                                   pause with discard dropped this utterance
     timing   {utt, seq, stepMs, encodeMs, audioMs, lagMs}            lagMs: now minus arrival of the newest audio used
+    confidence {mean, min, tokens, kind:"greedy-token-softmax"} | null
+             softmax probability of each token the greedy TDT decoder chose, taken from the decoder's own joint logits
+             (read through a pass-through wrapper; the engine code is not changed). Not calibrated: a ranking signal
+             only. null when no token was emitted or the final came from the rolling decode.
+    script   {tamil, latin, other, tamilShare, label:"tamil"|"latin"|"mixed"|"none", basis:"word-script-estimate"}
+             counts words by writing system. A SCRIPT estimate, not language identification: romanized Tamil
+             ("open pannu") counts as Latin.
+    health   {loaded, listening, listen, paused, muted, device, index, rssMb, lastError, queueDepth, queueMax,
+              droppedBlocks, droppedTotal, busy, utterance, uptimeMs, listeningMs}
+    cancelled {op:"file"|"decode"|null, path}                         op null: nothing was in flight
   at = ms of utterance audio covered. Word times (start, end) are seconds from the utterance start (pre-roll included).
 
-Privacy: audio lives in memory only and is dropped when its utterance ends. Nothing is written to disk; the file op
-only reads a recording (tests). Nothing is sent anywhere.
+Privacy: audio lives in memory only and is dropped when its utterance ends. Nothing is written to disk; the file and
+decode ops only read a recording (tests). Nothing is sent anywhere.
 """
 from __future__ import annotations
 
@@ -49,7 +78,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-ROOT = Path(os.environ.get("SPIDY_STT_ROOT", r"G:\My Drive\SPIDY-STT"))
+ROOT = Path(os.environ.get("SPIDY_STT_ROOT", r"C:\SPIDY-STT"))
 sys.path.insert(0, str(ROOT / "third_party" / "parakeet-tamil-kili"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -61,6 +90,8 @@ RATIO = CAPTURE_RATE // MODEL_RATE  # 3
 HOP16 = 1280  # 16 kHz samples per encoder frame (10 ms hop x 8 subsampling)
 HOP48 = HOP16 * RATIO
 FRAME_MS = 80
+QUEUE_MAX = 200  # 10 s of 50 ms blocks
+MODES = ("command", "wake")
 
 
 def _env_f(name: str, default: float) -> float:
@@ -77,7 +108,9 @@ LEFT_S = _env_f("SPIDY_STT_LEFT_S", 6.0)
 RIGHT_S = _env_f("SPIDY_STT_RIGHT_S", 2.0)
 FINAL_CAP_S = _env_f("SPIDY_STT_FINAL_CAP_S", 20.0)
 MAX_S = _env_f("SPIDY_STT_MAX_S", 30.0)
+WAKE_STEP_S = _env_f("SPIDY_STT_WAKE_STEP_S", 3.0)
 MIN_UTT_S = 0.35
+GREEDY_SLICE = 25  # frames (2 s) per greedy slice in cancellable decodes
 
 STEP_F = max(1, round(STEP_S * 1000 / FRAME_MS))
 LEFT_F = max(0, round(LEFT_S * 1000 / FRAME_MS))
@@ -85,6 +118,7 @@ RIGHT_F = max(0, round(RIGHT_S * 1000 / FRAME_MS))
 
 _out_lock = threading.Lock()
 _T0 = time.monotonic()
+_last_error: dict | None = None
 
 
 def now_ms() -> float:
@@ -92,6 +126,9 @@ def now_ms() -> float:
 
 
 def emit(kind: str, **data) -> None:
+    global _last_error
+    if kind == "error":
+        _last_error = {"message": str(data.get("message", ""))[:400], "stage": data.get("stage"), "t": round(now_ms(), 1)}
     with _out_lock:
         sys.stdout.write(json.dumps({"type": kind, "t": round(now_ms(), 1), **data}, ensure_ascii=False) + "\n")
         sys.stdout.flush()
@@ -102,6 +139,10 @@ def log(msg: str) -> None:
     sys.stderr.flush()
 
 
+class Cancelled(Exception):
+    pass
+
+
 def resample(x48: np.ndarray) -> np.ndarray:
     from scipy.signal import resample_poly
     return resample_poly(x48.astype(np.float32) / 32768.0, 1, RATIO).astype(np.float32)
@@ -110,6 +151,57 @@ def resample(x48: np.ndarray) -> np.ndarray:
 def plain(s: str) -> str:
     """Lower case, letters and digits only: for comparing transcripts without punctuation or case."""
     return " ".join("".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in s.lower()).split())
+
+
+def script_estimate(text: str) -> dict:
+    """Words counted by writing system (Tamil block U+0B80-U+0BFF vs Latin letters). Not language identification."""
+    tamil = latin = other = 0
+    for word in text.split():
+        ta = sum(1 for c in word if "\u0b80" <= c <= "\u0bff")
+        la = sum(1 for c in word if c.isascii() and c.isalpha())
+        if not ta and not la:
+            if any(unicodedata.category(c)[0] == "L" for c in word):
+                other += 1
+            continue
+        if ta >= la:
+            tamil += 1
+        else:
+            latin += 1
+    n = tamil + latin
+    share = round(tamil / n, 3) if n else 0.0
+    label = "none" if not n else "tamil" if share >= 0.8 else "latin" if share <= 0.2 else "mixed"
+    return {"tamil": tamil, "latin": latin, "other": other, "tamilShare": share, "label": label,
+            "basis": "word-script-estimate"}
+
+
+class ScoredDecoder:
+    """Pass-through wrapper around Kili's decoder: same joint and prediction calls, same results. It only remembers the
+    last joint output so that, when tdt_greedy emits a label (and therefore calls pred with it), the softmax probability
+    of that label among the token logits can be recorded. The engine code is not modified."""
+
+    def __init__(self, dec, blank: int):
+        self.dec, self.v1, self.last, self.probs = dec, blank + 1, None, []
+
+    def init_state(self, blank: int):
+        return self.dec.init_state(blank)
+
+    def joint(self, f_t, g):
+        self.last = self.dec.joint(f_t, g)
+        return self.last
+
+    def pred(self, label: int, state):
+        if self.last is not None:
+            lo = np.asarray(self.last[:self.v1], dtype=np.float64)
+            m = lo.max()
+            self.probs.append(float(np.exp(lo[label] - m) / np.exp(lo - m).sum()))
+        return self.dec.pred(label, state)
+
+
+def confidence_of(probs: list[float]) -> dict | None:
+    if not probs:
+        return None
+    return {"mean": round(float(np.mean(probs)), 4), "min": round(float(np.min(probs)), 4), "tokens": len(probs),
+            "kind": "greedy-token-softmax"}
 
 
 class Vad:
@@ -190,25 +282,46 @@ class Utterance:
         y = resample(self.audio48(a - pa, b + pb))
         return np.ascontiguousarray(y[pa // RATIO: len(y) - pb // RATIO])
 
+    def drop(self) -> None:
+        self.blocks, self.arrivals = [], []
+
 
 class Service:
     def __init__(self) -> None:
         self.asr = None
         self.normalizer = None
         self.stream = None
-        self.blocks: "queue.Queue[tuple[float, np.ndarray] | None]" = queue.Queue(maxsize=200)  # 10 s at most
+        self.blocks: "queue.Queue[tuple[float, np.ndarray] | None]" = queue.Queue(maxsize=QUEUE_MAX)
         self.model_lock = threading.Lock()
         self.muted = False
+        self.paused = False
+        self.pause_discard = False
+        self.mode = "command"
         self.running = False
-        self.busy_file = False
+        self.busy: str | None = None  # 'file' | 'decode' while a recording is being processed
+        self.busy_path: str | None = None
+        self.cancel = threading.Event()
         self.next_uid = 0
+        self.cur_uid: int | None = None
         self.worker: threading.Thread | None = None
+        self.device: tuple[int, str] | None = None
+        self.dropped = 0  # this listening session
+        self.dropped_total = 0
+        self.listen_t: float | None = None
+        self.end_ms = END_MS
 
     # ------------------------------------------------------------------ model
     def load(self) -> None:
-        from kili.infer.onnx_run import OnnxASR
-        from spidy_normalizer import TextNormalizer
         t = time.perf_counter()
+        # Load every native library now, on the main thread, before ready: on Windows a DLL loaded by another thread
+        # while this one is blocked reading the stdin pipe can deadlock (seen with scipy's BLAS), so nothing may be
+        # imported lazily later. Doing it before ready also means the first command after ready is answered at once
+        # (from the Google Drive workspace these imports took several seconds).
+        import scipy.signal  # noqa: F401
+        import soundfile  # noqa: F401
+        import sounddevice  # noqa: F401
+        from kili.infer.onnx_run import OnnxASR, new_state, tdt_greedy  # noqa: F401
+        from spidy_normalizer import TextNormalizer
         enc = MODEL_DIR / "encoder_int8.onnx.data"
         if not enc.is_file() or enc.stat().st_size < 100_000_000:
             raise RuntimeError(f"Parakeet weights missing or a Git LFS pointer: {enc}")
@@ -218,7 +331,9 @@ class Service:
         emit("ready", loadMs=round((time.perf_counter() - t) * 1000), threads=THREADS, model=str(MODEL_DIR),
              rssMb=rss_mb(), mode="chunked-rolling-window",
              config={"stepS": STEP_S, "leftS": LEFT_S, "rightS": RIGHT_S, "endMs": END_MS, "finalCapS": FINAL_CAP_S,
-                     "maxS": MAX_S})
+                     "maxS": MAX_S, "wakeStepS": WAKE_STEP_S},
+             features={"pause": True, "health": True, "cancel": True, "modes": list(MODES),
+                       "confidence": "greedy-token-softmax", "script": "word-script-estimate"})
 
     def normalize(self, raw: str) -> dict:
         if not raw:
@@ -229,6 +344,25 @@ class Service:
                     "requiresConfirmation": bool(r.requires_confirmation)}
         except Exception as e:  # noqa: BLE001  raw text is never lost if the normalizer fails
             return {"normalized": raw, "corrections": [{"error": str(e)}], "requiresConfirmation": True}
+
+    def decode_scored(self, x16: np.ndarray, cancel: threading.Event | None = None):
+        """The same computation as Kili's decode_offline (encode the whole audio, greedy TDT from frame 0), with token
+        probabilities recorded and the greedy loop run in slices so a cancel takes effect between slices.
+        Returns (text, words, confidence)."""
+        from kili.infer.onnx_run import new_state, tdt_greedy
+        asr = self.asr
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        with self.model_lock:
+            f, n = asr.encode(x16)
+        sc = ScoredDecoder(asr.dec, asr.blank)
+        st = new_state(asr.dec, asr.blank)
+        t = 0
+        while t < n:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            t = tdt_greedy(sc, f, t, min(n, t + GREEDY_SLICE), st, asr.blank, asr.durations, asr.max_symbols)
+        return asr.text(st["ids"]), asr.words(st["ids"], st["ts"]), confidence_of(sc.probs)
 
     # ------------------------------------------------------------------ rolling window
     def step(self, u: Utterance, last: bool = False) -> None:
@@ -272,10 +406,11 @@ class Service:
             u.emitted.extend(new)
             raw_new = " ".join(w for w, _, _ in new)
             emit("commit", utt=u.uid, seq=u.seq, words=[{"w": w, "start": s, "end": e} for w, s, e in new],
-                 raw=raw_new, normalized=self.normalize(raw_new)["normalized"], source=u.source)
+                 raw=raw_new, normalized=self.normalize(raw_new)["normalized"], source=u.source, listen=self.mode)
         if not last:
             emit("partial", utt=u.uid, seq=u.seq, committed=committed, tentative=tentative,
-                 normalized=self.normalize(f"{committed} {tentative}".strip())["normalized"], at=at, source=u.source)
+                 normalized=self.normalize(f"{committed} {tentative}".strip())["normalized"], at=at, source=u.source,
+                 listen=self.mode)
         step_ms = (time.perf_counter() - t_step) * 1000
         emit("timing", utt=u.uid, seq=u.seq, stepMs=round(step_ms), encodeMs=round(enc_ms),
              audioMs=round(len(x16) / MODEL_RATE * 1000), lagMs=round(now_ms() - u.arrival_of(nf * HOP48)),
@@ -283,65 +418,97 @@ class Service:
         u.last_step_f = nf
 
     def maybe_step(self, u: Utterance) -> None:
+        if self.mode == "wake" and u.n48 > WAKE_STEP_S * CAPTURE_RATE:
+            return  # wake mode: partials only for the start of an utterance, where a wake phrase would be
         if u.n48 // HOP48 - u.last_step_f >= STEP_F:
             self.step(u)
 
-    def finish(self, u: Utterance) -> None:
+    def finish(self, u: Utterance, cancel: threading.Event | None = None) -> None:
         """End of speech: authoritative final, revision check, then the audio is dropped."""
         dur = u.n48 / CAPTURE_RATE
         if dur < MIN_UTT_S:
             emit("final", utt=u.uid, raw="", normalized="", corrections=[], requiresConfirmation=False, words=[],
-                 audioMs=round(dur * 1000), decodeMs=0, at=round(dur * 1000), mode="too-short", source=u.source)
-            u.blocks, u.arrivals = [], []
+                 audioMs=round(dur * 1000), decodeMs=0, at=round(dur * 1000), mode="too-short", listen=self.mode,
+                 confidence=None, script=script_estimate(""), source=u.source)
+            u.drop()
             return
         t = time.perf_counter()
-        if dur <= FINAL_CAP_S:
-            with self.model_lock:
-                raw, ws = self.asr.transcribe_words(resample(u.audio48()))
-            mode = "full"
-        else:  # too long for one dense pass: finish the rolling decode instead
-            self.step(u, last=True)
-            raw, ws = self.asr.text(u.st["ids"]), u.emitted
-            mode = "rolling"
+        conf = None
+        try:
+            if dur <= FINAL_CAP_S:
+                raw, ws, conf = self.decode_scored(resample(u.audio48()), cancel)
+                kind = "full"
+            else:  # too long for one dense pass: finish the rolling decode instead
+                self.step(u, last=True)
+                raw, ws = self.asr.text(u.st["ids"]), u.emitted
+                kind = "rolling"
+        except Cancelled:
+            u.drop()
+            raise
         dec_ms = round((time.perf_counter() - t) * 1000)
-        if mode == "full" and u.emitted:
+        if kind == "full" and u.emitted:
             cut = u.emitted[-1][2]
             before = " ".join(w for w, _, _ in u.emitted)
             after = " ".join(w for w, s, e in ws if (s + e) / 2 < cut)
             if plain(before) != plain(after):
-                emit("revision", utt=u.uid, before=before, after=after, source=u.source)
+                emit("revision", utt=u.uid, before=before, after=after, source=u.source, listen=self.mode)
         n = self.normalize(raw)
         emit("final", utt=u.uid, raw=raw, normalized=n["normalized"], corrections=n["corrections"],
              requiresConfirmation=n["requiresConfirmation"], words=[{"w": w, "start": s, "end": e} for w, s, e in ws],
-             audioMs=round(dur * 1000), decodeMs=dec_ms, at=round(dur * 1000), mode=mode, source=u.source)
-        u.blocks, u.arrivals = [], []  # audio freed
+             audioMs=round(dur * 1000), decodeMs=dec_ms, at=round(dur * 1000), mode=kind, listen=self.mode,
+             confidence=conf, script=script_estimate(raw), source=u.source)
+        u.drop()  # audio freed
 
     # ------------------------------------------------------------------ audio path (microphone and file share it)
     def run_path(self, feed, source: str) -> None:
         """feed yields (arrival ms, int16 block). VAD, rolling steps and finals, all on this thread, in order."""
-        vad, u, last_level = Vad(END_MS, MAX_S), None, 0.0
-        for arrival, b in feed:
-            if self.muted and source == "microphone":
-                b = np.zeros_like(b)
-            level, ev, out = vad.push(b)
-            t = now_ms()
-            if source == "microphone" and t - last_level > 100:
-                emit("level", value=round(min(1.0, level * 9), 3))
-                last_level = t
-            if ev == "started":
-                self.next_uid += 1
-                u = Utterance(self.next_uid, self.asr, source)
-                emit("speaking", utt=u.uid, source=source)
+        mic = source == "microphone"
+        cancel = None if mic else self.cancel
+        vad, u, last_level = Vad(self.end_ms if mic else END_MS, MAX_S), None, 0.0
+        try:
+            for arrival, b in feed:
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                if mic and self.paused:
+                    if u is not None:  # pausing ends the utterance in progress
+                        if self.pause_discard:
+                            emit("discarded", utt=u.uid, audioMs=round(u.n48 / CAPTURE_RATE * 1000), source=source,
+                                 listen=self.mode)
+                            u.drop()
+                        else:
+                            self.finish(u)
+                        u = None
+                        self.cur_uid = None
+                    vad = Vad(self.end_ms, MAX_S)
+                    continue
+                if self.muted and mic:
+                    b = np.zeros_like(b)
+                level, ev, out = vad.push(b)
+                t = now_ms()
+                if mic and t - last_level > 100:
+                    emit("level", value=round(min(1.0, level * 9), 3))
+                    last_level = t
+                if ev == "started":
+                    self.next_uid += 1
+                    u = Utterance(self.next_uid, self.asr, source)
+                    self.cur_uid = u.uid
+                    emit("speaking", utt=u.uid, source=source, listen=self.mode)
+                if u is not None:
+                    for blk in out:
+                        u.add(blk, arrival)
+                    if ev == "ended":
+                        self.finish(u, cancel)
+                        u, self.cur_uid = None, None
+                    else:
+                        self.maybe_step(u)
+            if u is not None:  # input ended mid-utterance
+                self.finish(u, cancel)
+        except Cancelled:
             if u is not None:
-                for blk in out:
-                    u.add(blk, arrival)
-                if ev == "ended":
-                    self.finish(u)
-                    u = None
-                else:
-                    self.maybe_step(u)
-        if u is not None:  # input ended mid-utterance
-            self.finish(u)
+                u.drop()
+            raise
+        finally:
+            self.cur_uid = None
 
     def mic_feed(self):
         while self.running:
@@ -367,15 +534,56 @@ class Service:
                 arrival = now_ms()
             yield arrival, x[i:i + BLOCK]
 
-    def run_file(self, path: str, realtime: bool) -> None:
+    def run_file(self, path: str, realtime: bool, mode: str) -> None:
+        self.mode = mode
         try:
             self.run_path(self.file_feed(path, realtime), source="file")
             emit("file_done", path=path)
+        except Cancelled:
+            emit("cancelled", op="file", path=path)
+            emit("file_done", path=path, cancelled=True)
         except Exception as e:  # noqa: BLE001
             emit("error", message=str(e), stage="file", path=path)
             emit("file_done", path=path, failed=True)
         finally:
-            self.busy_file = False
+            self.mode = "command"
+            self.busy = self.busy_path = None
+
+    def run_decode(self, path: str) -> None:
+        try:
+            t = time.perf_counter()
+            x16 = resample(read_48k(path))
+            if len(x16) <= 120 * MODEL_RATE:  # Kili's transcribe() decodes up to 120 s in one pass
+                raw, _, conf = self.decode_scored(x16, self.cancel)
+            else:
+                if self.cancel.is_set():
+                    raise Cancelled()
+                with self.model_lock:
+                    raw = self.asr.transcribe(x16)
+                conf = None
+                if self.cancel.is_set():
+                    raise Cancelled()
+            emit("decoded", path=path, raw=raw, decodeMs=round((time.perf_counter() - t) * 1000), confidence=conf,
+                 script=script_estimate(raw))
+        except Cancelled:
+            emit("cancelled", op="decode", path=path)
+        except Exception as e:  # noqa: BLE001
+            emit("error", message=str(e), stage="decode", op="decode", path=path)
+        finally:
+            self.busy = self.busy_path = None
+
+    def begin(self, kind: str, path: str, target, *args) -> None:
+        if self.running or self.busy:
+            raise RuntimeError("busy: stop listening or wait for the current file")
+        self.busy, self.busy_path = kind, path
+        self.cancel.clear()
+        threading.Thread(target=target, args=(path, *args), daemon=True).start()
+
+    def cancel_work(self) -> None:
+        if self.busy:
+            self.cancel.set()  # the worker emits cancelled when it stops
+        else:
+            emit("cancelled", op=None, path=None)
 
     # ------------------------------------------------------------------ microphone
     def devices(self):
@@ -399,28 +607,42 @@ class Service:
             return devs[0]["index"], devs[0]["name"]
         raise RuntimeError("No WASAPI microphone was found.")
 
-    def start(self, device: str) -> None:
+    def set_mode(self, mode) -> None:
+        if mode not in MODES:
+            raise RuntimeError(f"mode must be one of {MODES}, not {mode!r}")
+        self.mode = mode
+
+    def start(self, device: str, end_ms: int | None = None, mode: str | None = None) -> None:
         import sounddevice as sd
-        if self.busy_file:
+        if mode is not None and mode not in MODES:
+            raise RuntimeError(f"mode must be one of {MODES}, not {mode!r}")
+        if self.busy:
             raise RuntimeError("A recording is being transcribed; try again when it is done.")
-        self.stop(quiet=True)
+        # End of speech for this listening session (Settings > Voice), 300-1500 ms; the default comes from SPIDY_STT_END_MS.
+        self.end_ms = min(1500, max(300, int(end_ms))) if end_ms else END_MS
+        self.stop(quiet=True)  # this process owns at most one microphone stream
+        self.mode = mode or "command"
         idx, name = self.pick(device)
-        self.blocks = queue.Queue(maxsize=200)
+        self.blocks = queue.Queue(maxsize=QUEUE_MAX)
+        self.dropped = 0
         q = self.blocks
 
         def cb(indata, frames, t, status):
             try:
                 q.put_nowait((now_ms(), indata[:, 0].copy()))
             except queue.Full:
-                pass  # backpressure: drop rather than grow without bound
+                self.dropped += 1  # backpressure: drop rather than grow without bound
+                self.dropped_total += 1
 
         self.stream = sd.InputStream(device=idx, samplerate=CAPTURE_RATE, channels=1, dtype="int16", blocksize=BLOCK,
                                      callback=cb)
         self.stream.start()
         self.running = True
+        self.device = (idx, name)
+        self.listen_t = now_ms()
         self.worker = threading.Thread(target=self.run_path, args=(self.mic_feed(), "microphone"), daemon=True)
         self.worker.start()
-        emit("listening", device=name, index=idx, rate=CAPTURE_RATE)
+        emit("listening", device=name, index=idx, rate=CAPTURE_RATE, listen=self.mode)
 
     def stop(self, quiet: bool = False) -> None:
         was = self.stream is not None
@@ -439,8 +661,18 @@ class Service:
         if self.worker is not None:
             self.worker.join(timeout=5)
             self.worker = None
+        self.listen_t = None
         if was and not quiet:
             emit("stopped")
+
+    def health(self) -> dict:
+        return {"loaded": self.asr is not None, "listening": self.running, "listen": self.mode, "paused": self.paused,
+                "muted": self.muted, "device": self.device[1] if self.device and self.running else None,
+                "index": self.device[0] if self.device and self.running else None, "rssMb": rss_mb(),
+                "lastError": _last_error, "queueDepth": self.blocks.qsize(), "queueMax": QUEUE_MAX,
+                "droppedBlocks": self.dropped, "droppedTotal": self.dropped_total, "busy": self.busy,
+                "utterance": self.cur_uid, "uptimeMs": round(now_ms()),
+                "listeningMs": round(now_ms() - self.listen_t) if self.listen_t is not None else 0}
 
 
 def read_48k(path: str) -> np.ndarray:
@@ -486,12 +718,6 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         emit("error", message=f"Parakeet could not load: {e}", stage="load", fatal=True)
         return
-    # Load every native library now, on the main thread. On Windows a DLL loaded by another thread while this one is
-    # blocked reading the stdin pipe can deadlock (seen with scipy's BLAS), so nothing may be imported lazily later.
-    import scipy.signal  # noqa: F401
-    import soundfile  # noqa: F401
-    import sounddevice  # noqa: F401
-    from kili.infer.onnx_run import new_state, tdt_greedy  # noqa: F401
     while True:
         raw_line = sys.stdin.buffer.readline()  # one command at a time; iterating sys.stdin reads ahead
         if not raw_line:
@@ -504,26 +730,34 @@ def main() -> None:
             c = json.loads(line)
             op = c.get("op")
             if op == "start":
-                s.start(str(c.get("device") or ""))
+                s.start(str(c.get("device") or ""), c.get("endMs"), c.get("mode"))
             elif op == "stop":
                 s.stop()
+            elif op == "mode":
+                s.set_mode(c.get("mode"))
+                emit("mode", listen=s.mode)
             elif op == "mute":
                 s.muted = bool(c.get("on"))
                 emit("muted", on=s.muted)
+            elif op == "pause":
+                s.pause_discard, s.paused = bool(c.get("discard")), True
+                emit("paused", on=True, discard=s.pause_discard)
+            elif op == "resume":
+                s.paused = False
+                emit("paused", on=False, discard=False)
+            elif op == "health":
+                emit("health", **s.health())
             elif op == "devices":
                 emit("devices", list=s.devices())
             elif op == "file":
-                if s.running or s.busy_file:
-                    raise RuntimeError("busy: stop listening or wait for the current file")
-                s.busy_file = True
-                threading.Thread(target=s.run_file, args=(str(c["path"]), bool(c.get("realtime"))), daemon=True).start()
+                mode = c.get("mode") or "command"
+                if mode not in MODES:
+                    raise RuntimeError(f"mode must be one of {MODES}, not {mode!r}")
+                s.begin("file", str(c["path"]), s.run_file, bool(c.get("realtime")), mode)
             elif op == "decode":  # whole recording in one offline pass (tests compare finals with it)
-                if s.running or s.busy_file:
-                    raise RuntimeError("busy: stop listening or wait for the current file")
-                t = time.perf_counter()
-                with s.model_lock:
-                    raw = s.asr.transcribe(resample(read_48k(str(c["path"]))))
-                emit("decoded", path=c["path"], raw=raw, decodeMs=round((time.perf_counter() - t) * 1000))
+                s.begin("decode", str(c["path"]), s.run_decode)
+            elif op == "cancel":
+                s.cancel_work()
             elif op == "stats":
                 emit("stats", rssMb=rss_mb())
             elif op == "shutdown":
@@ -532,6 +766,7 @@ def main() -> None:
                 raise RuntimeError(f"unknown op {op!r}")
         except Exception as e:  # noqa: BLE001
             emit("error", message=str(e), stage="command", op=op)
+    s.cancel.set()
     s.stop(quiet=True)
 
 

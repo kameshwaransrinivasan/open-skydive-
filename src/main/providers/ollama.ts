@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { freemem, totalmem } from 'node:os';
 import { LOCAL_DEFAULTS, type Capabilities, type ModelConfig, type OllamaStatus } from '../../shared/types';
-import { GUARD_DEFAULTS, StreamGuard } from './guard';
+import { CUTS_LINE, GUARD_DEFAULTS, StreamGuard } from './guard';
 import { lines, request, statusError } from './http';
 import { ProviderError, type Adapter, type ChatRequest } from './types';
 
@@ -69,15 +69,30 @@ export class OllamaAdapter implements Adapter {
       const loop = new AbortController(), signal = req.signal ? AbortSignal.any([req.signal, loop.signal]) : loop.signal;
       // The first request loads the model. Measured: a cold load with ~0.7 GB RAM free took 4 min 20 s, so allow 7 minutes.
       const r = await request(`${self.base}/api/chat`, { method: 'POST', body: body(ctx), signal }, 420_000);
-      let n = 0; const guard = new StreamGuard(GUARD_DEFAULTS);
+      let n = 0, seen = false, tail = ''; const guard = new StreamGuard(GUARD_DEFAULTS);
+      // Text is passed on up to its last line break; the unfinished line waits for its end. When the reply is cut off
+      // mid-line (the guard's text limits, or Ollama's num_predict cap) that line is dropped, never parsed: `click #12`
+      // cut after `click #1` would be a valid but wrong command. Commands run per line, so holding the tail costs nothing.
+      const lineful = (t: string) => { const s = tail + t, i = s.lastIndexOf('\n'); tail = s.slice(i + 1); return s.slice(0, i + 1); };
       try {
         for await (const l of lines(r, signal)) {
-          if (!l.trim()) continue; const j = JSON.parse(l); if (j.error) throw statusError(500, JSON.stringify(j), null);
+          if (!l.trim()) continue; let j: any; try { j = JSON.parse(l); } catch { throw new ProviderError('server', `Ollama sent a line that is not JSON: ${l.slice(0, 120)}`); } if (j.error) throw statusError(500, JSON.stringify(j), null);
           // `message.thinking` is never read: thinking text must not reach the command parser.
-          if (j.message?.content) { const t = guard.push(j.message.content as string); if (t) yield { type: 'text' as const, text: t }; }
-          if (guard.stopped) { yield { type: 'raw' as const, raw: { guard: guard.stopped } }; loop.abort(); return; }
-          for (const c of j.message?.tool_calls ?? []) yield { type: 'call' as const, call: { id: `o${n++}`, name: c.function.name, args: c.function.arguments ?? {} } };
-          if (j.done) { const t = guard.end(); if (t) yield { type: 'text' as const, text: t }; yield { type: 'usage' as const, usage: { input: j.prompt_eval_count ?? 0, output: j.eval_count ?? 0, costUsd: 0 }, timing: { loadMs: ns(j.load_duration), promptMs: ns(j.prompt_eval_duration), evalMs: ns(j.eval_duration), totalMs: ns(j.total_duration) } }; }
+          if (j.message?.content) { const t = guard.push(j.message.content as string); if (t.trim()) seen = true; const done = lineful(t); if (done) yield { type: 'text' as const, text: done }; }
+          if (guard.stopped) {
+            if (!CUTS_LINE.has(guard.stopped) && tail) yield { type: 'text' as const, text: tail }; // repeat / stray </think>: the line before it is whole
+            yield { type: 'raw' as const, raw: { guard: guard.stopped, ...(CUTS_LINE.has(guard.stopped) && tail ? { dropped: tail.slice(0, 200) } : {}) } }; loop.abort(); return;
+          }
+          for (const c of j.message?.tool_calls ?? []) { seen = true; yield { type: 'call' as const, call: { id: `o${n++}`, name: c.function.name, args: typeof c.function?.arguments === 'object' && c.function.arguments ? c.function.arguments : {} } }; }
+          if (j.done) {
+            const t = guard.end(); if (t.trim()) seen = true; const rest = tail + t; tail = '';
+            // Ollama's output cap (num_predict) ended the reply mid-way: its last line is unfinished and must not be parsed.
+            if (j.done_reason === 'length') { const i = rest.lastIndexOf('\n'); if (i >= 0) yield { type: 'text' as const, text: rest.slice(0, i + 1) }; yield { type: 'raw' as const, raw: { guard: 'truncated', ...(rest.slice(i + 1).trim() ? { dropped: rest.slice(i + 1).slice(0, 200) } : {}) } }; }
+            else if (rest) yield { type: 'text' as const, text: rest };
+            // Nothing visible at all (an empty reply, or only thinking text): the caller tells the model, it is never a plan.
+            if (!seen) yield { type: 'raw' as const, raw: { empty: true, droppedThinking: guard.dropped } };
+            yield { type: 'usage' as const, usage: { input: j.prompt_eval_count ?? 0, output: j.eval_count ?? 0, costUsd: 0 }, timing: { loadMs: ns(j.load_duration), promptMs: ns(j.prompt_eval_duration), evalMs: ns(j.eval_duration), totalMs: ns(j.total_duration) } };
+          }
         }
       } catch (e) { if (loop.signal.aborted && !req.signal?.aborted) return; throw e; }
     }

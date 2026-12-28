@@ -112,9 +112,7 @@ export function gate(c: Command, x: GateContext): Verdict {
         if (!h || !(said.includes(h) || (site.length > 2 && said.includes(site)))) return confirm(`Open ${c.name.slice(0, 120)}.`, 'is a web address you did not name, so it may have come from the screen');
       }
       return allow;
-    case 'investigate': return /^(?:https?:|www\.)/i.test(c.target) ? confirm(`Investigate the website ${c.target.slice(0, 100)} with REA.`, 'loads and records that site in a browser') : allow;
     case 'focus': case 'scroll': case 'hold': return allow;
-    case 'rebuild': return confirm(`Start rebuilding ${c.target}.`, 'runs Craft Anything with Qwen3.5-2B, which writes and builds code in your projects folder');
   }
   return { kind: 'refuse', why: 'Unknown command.' };
 }

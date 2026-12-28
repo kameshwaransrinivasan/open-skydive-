@@ -19,7 +19,7 @@ export const isStopPhrase = (t: string) => { const s = t.trim().replace(/[.!?,]+
 /** Taking something back: "YouTube vendam", "illai, vera video", "no, not Notepad", "actually Edge", "வேண்டாம்". */
 export const CORRECTION_WORDS = ['vendam', 'vendaam', 'venaam', 'venam', 'vendaame', 'illai', 'illa', 'ille', 'no', 'not', 'actually', 'instead', 'வேண்டாம்', 'வேணாம்', 'இல்லை', 'இல்ல'];
 /** Tanglish and Tamil verb endings that close a command ("Chrome open pannu", "news podu", "கூகுள் திற"). */
-export const CLOSING_VERBS = ['pannu', 'pannunga', 'pannidu', 'pannu da', 'pannu pa', 'panniru', 'panni kudu', 'podu', 'pottu vidu', 'podunga', 'kudu', 'kaattu', 'kaatu', 'po', 'poo', 'paaru', 'open', 'close', 'play', 'start', 'launch', 'on', 'off', 'திற', 'திறந்து விடு', 'பண்ணு', 'பண்ணுங்க', 'பண்ணிடு', 'போடு', 'காட்டு', 'மூடு', 'போ'];
+export const CLOSING_VERBS = ['pannu', 'pannunga', 'pannidu', 'pannu da', 'pannu pa', 'panniru', 'panni kudu', 'podu', 'pottu vidu', 'podunga', 'kudu', 'kaattu', 'kaatu', 'po', 'poo', 'paaru', 'open', 'close', 'play', 'start', 'launch', 'on', 'off', 'ஓபன்', 'ப்ளே', 'பிளே', 'க்ளோஸ்', 'ஸ்டார்ட்', 'திற', 'திறந்து விடு', 'பண்ணு', 'பண்ணுங்க', 'பண்ணிடு', 'போடு', 'காட்டு', 'மூடு', 'போ'];
 /** Verb forms that mean "…and then": the step before them is complete ("Excel open panni sheet create pannu"). */
 export const CONTINUING_VERBS = ['panni', 'pannitu', 'pannittu', 'pannittu', 'pottu', 'பண்ணி', 'பண்ணிட்டு', 'திறந்து', 'போட்டு'];
 /** Words between steps: "Chrome open pannu, apram YouTube open pannu". */
@@ -28,6 +28,15 @@ export const THEN_WORDS = ['then', 'and then', 'after that', 'apram', 'appuram',
 export const REFERRING_WORDS = ['adha', 'adhai', 'adhu', 'adhula', 'adhukku', 'adhoda', 'idha', 'idhai', 'idhu', 'idhula', 'anga', 'inga', 'andha', 'indha', 'it', 'that', 'this', 'there', 'அதை', 'அது', 'அதுல', 'அதுக்கு', 'இதை', 'இது', 'இதுல', 'அங்க', 'இங்க', 'அந்த', 'இந்த'];
 /** Starting over on purpose. */
 export const NEW_TASK = /(?:^|\s)(?:new task|pudhu task|puthu task|vera task|புது task|புதிய வேலை|start over)(?=$|[\s,.!?])/iu;
+
+/**
+ * App and site names people say in Tamil script, with the Latin name the rest of SPIDY knows. A Tamil-script name is still
+ * the person's own word: "யூடியூப் ஓபன் பண்ணு" names youtube.com as much as "YouTube open pannu" does.
+ */
+export const TAMIL_NAMES: Record<string, string> = { 'யூடியூப்': 'youtube', 'யுடியூப்': 'youtube', 'கூகுள்': 'google', 'கூகிள்': 'google', 'குரோம்': 'chrome',
+  'நோட்பேட்': 'notepad', 'ஜிமெயில்': 'gmail', 'விக்கிபீடியா': 'wikipedia', 'கிட்ஹப்': 'github', 'ஸ்பாட்டிஃபை': 'spotify', 'எக்செல்': 'excel', 'வேர்ட்': 'word' };
+/** The Latin names of the Tamil-script app and site names in `t` ("யூடியூப் ஓபன் பண்ணு" → ["youtube"]). */
+export const latinNames = (t: string): string[] => Object.entries(TAMIL_NAMES).filter(([ta]) => t.normalize('NFC').includes(ta)).map(([, en]) => en);
 
 // ---------------------------------------------------------------- show me / where is (guide mode: draw, never click)
 const GUIDE_TANGLISH = /\b(?:enga(?:\s+)?(?:irukku|iruku|irukkum|irukkuthu)|eppadi\s+(?:pannanum|panradhu|pannuvathu|use pannanum)|kaattu|kaatu|kaminga|kaamichu|show pannu|point pannu|highlight pannu|enna\s+(?:idhu|ithu|panum|pannum))\b/i;
@@ -53,7 +62,22 @@ export const RISK_MULTI: [RegExp, string][] = [
 export const riskMulti = (text: string): string | null => RISK_MULTI.find(([r]) => r.test(text))?.[1] ?? null;
 
 // ---------------------------------------------------------------- wake phrase at the start of an instruction
-// "Hey Spidy, open Chrome" said in one breath: the wake word engine has already fired, so the phrase is dropped from the
-// instruction. "Spidy" is written many ways in both scripts; only those spellings are removed, never other words.
-const WAKE_PREFIX = /^\s*(?:(?:hey|hi|hai|ey|ஹே|ஹேய்|ஹாய்|ஏய்)[,\s]*)?(?:spidy|spidey|spidi|spydy|spadey|spady|spadi|ஸ்பைடி|ஸ்பைடீ|ஸ்பிடி|ஸ்வரிடி|ஸ்விடி|ஸ்பாடி)(?![\p{L}\p{N}])[,.!\s]*/iu;
+// "Hey Spidy, open Chrome" said in one breath: the wake phrase is dropped from the instruction. "Spidy" is written many ways
+// in both scripts; only those spellings are removed, never other words.
+/** Spellings of "Spidy" the Parakeet engine writes (measured), Latin and Tamil script. */
+export const SPIDY_NAMES = ['spidy', 'spidey', 'spidi', 'spydy', 'spadey', 'spady', 'spadi', 'ஸ்பைடி', 'ஸ்பைடீ', 'ஸ்பிடி', 'ஸ்வரிடி', 'ஸ்விடி', 'ஸ்பாடி'];
+const NAMES = SPIDY_NAMES.join('|');
+/** A hum or filler sound before the wake phrase (a noise burst before "Hey Spidy" was measured to come out as "ம்."). */
+const LEAD_FILLER = '(?:(?:(?:ம்)+|(?:ஹ்ம்)+|hm+|um+|uh+|ah+|aa+)[\\s,.!?…]+)*';
+const WAKE_PREFIX = new RegExp(`^\\s*${LEAD_FILLER}(?:(?:hey|hi|hai|ey|ஹே|ஹேய்|ஹாய்|ஏய்)[,\\s]*)?(?:${NAMES})(?![\\p{L}\\p{N}])[,.!\\s]*`, 'iu');
 export const stripWake = (t: string) => t.replace(WAKE_PREFIX, '').trim();
+
+// ---------------------------------------------------------------- wake phrase that opens a voice session (wake mode)
+// Approved wake phrases ONLY: "Spidy" and "Hey Spidy". The engine writes "Hey" as hey/hay/ஹே/ஹேய்/ஏய். Nothing else wakes
+// ("hi Spidy", "dey Spidy", "ok Spidy" do not), and the phrase must begin the utterance. A hum or filler sound before it is
+// allowed: a noise burst before "Hey Spidy" was measured to come out as "ம்.".
+const WAKE_OPEN = new RegExp(`^[\\s,.!?…"'“”-]*${LEAD_FILLER}(?:(?:hey|hay|ஹே|ஹேய்|ஏய்)[,.!\\s]*)?(?:${NAMES})(?![\\p{L}\\p{N}\\p{M}])[,.!?\\s]*`, 'iu');
+/** The utterance begins with an approved wake phrase ("Spidy", "Hey Spidy"). */
+export const startsWithWake = (t: string) => WAKE_OPEN.test(t.normalize('NFC'));
+/** The words after the wake phrase ("Hey Spidy, Chrome open pannu" → "Chrome open pannu"); null when there is no wake phrase. */
+export const afterWake = (t: string): string | null => { const n = t.normalize('NFC'), m = WAKE_OPEN.exec(n); return m ? n.slice(m[0].length).trim() : null; };

@@ -28,3 +28,8 @@ Desktop.ini
 
 # Graphify (development tool) cache; graph.html, graph.json and GRAPH_REPORT.md are kept
 graphify-out/cache/
+
+# Python bytecode
+__pycache__/
+*.pyc
+graphify-out/

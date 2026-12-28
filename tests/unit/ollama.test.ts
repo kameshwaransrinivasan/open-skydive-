@@ -42,7 +42,7 @@ test('a request larger than the context limit is refused with the numbers, never
 
 test('one request at a time per server: a second waits, a third is refused as busy, a stopped waiter leaves the queue', async () => {
   let running = 0, peak = 0; const s = await ollama(() => { running++; peak = Math.max(peak, running); setTimeout(() => running--, 300); return { lines: [{ message: { content: 'a' } }, { message: { content: 'b' } }, { done: true }], gapMs: 100 }; });
-  const a = createAdapter(cfg(s.base)), first = all(a.stream(req())); await new Promise((r) => setTimeout(r, 30)); const second = all(a.stream(req())); await new Promise((r) => setTimeout(r, 30));
+  const a = createAdapter(cfg(s.base)); await a.capabilities(); /* /api/show answered first, so the three requests reach the lane in the order they were made, even on a loaded machine */ const first = all(a.stream(req())); await new Promise((r) => setTimeout(r, 30)); const second = all(a.stream(req())); await new Promise((r) => setTimeout(r, 30));
   await expect(all(a.stream(req()))).rejects.toThrow(/busy with another request/); await first; await second; expect(peak).toBe(1);
   const one = all(a.stream(req())); await new Promise((r) => setTimeout(r, 30)); const ac = new AbortController(), queued = all(a.stream(req('x', { signal: ac.signal }))); await new Promise((r) => setTimeout(r, 20)); ac.abort();
   await expect(queued).rejects.toThrow(/Stopped/); await one; await all(a.stream(req())); // the lane is free again
@@ -84,4 +84,39 @@ test('usage and Ollama\'s own timings come back with the last chunk', async () =
 test('pictures go to Ollama only when the model reports vision', async () => {
   const s = await ollama(() => ok('x')); await all(createAdapter(cfg(s.base)).stream({ system: 's', messages: [{ role: 'user', text: 'look', images: [{ mediaType: 'image/jpeg', base64: 'QUJD' }] }] }));
   expect(s.hits.find((h) => h.url === '/api/chat')!.body.messages[1]).toEqual({ role: 'user', content: 'look', images: ['QUJD'] });
+});
+
+// ---- hardening: bounded output, cut-off lines, empty and malformed replies ----
+const texts = (out: ChatChunk[]) => out.filter((c) => c.type === 'text').map((c: any) => c.text).join('');
+test('output is bounded: num_predict is the smaller of the request and the setting, and a reply cut by it loses its unfinished last line', async () => {
+  const s = await ollama(() => ({ lines: [{ message: { content: 'open "Chrome"\ncli' } }, { message: { content: 'ck #1' } }, { done: true, done_reason: 'length', eval_count: 400 }] }));
+  const out = await all(createAdapter(cfg(s.base)).stream(req('x', { maxTokens: 400 })));
+  expect(s.hits.find((h) => h.url === '/api/chat')!.body.options.num_predict).toBe(400);
+  expect(texts(out)).toBe('open "Chrome"\n'); // "click #1" was really "click #12…": never passed on
+  expect(out.find((c) => c.type === 'raw')).toEqual({ type: 'raw', raw: { guard: 'truncated', dropped: 'click #1' } });
+});
+test('a reply that ends normally without a final line break keeps its last line', async () => {
+  const s = await ollama(() => ({ lines: [{ message: { content: 'open "Chrome"\ndone "o' } }, { message: { content: 'k"' } }, { done: true, done_reason: 'stop' }] }));
+  const out = await all(createAdapter(cfg(s.base)).stream(req()));
+  expect(texts(out)).toBe('open "Chrome"\ndone "ok"'); expect(out.some((c) => c.type === 'raw')).toBe(false);
+});
+test('the guard\'s own size limit also drops the unfinished line it cut', async () => {
+  const s = await ollama(() => ({ lines: [{ message: { content: 'say "a"\n' } }, { message: { content: `answer "${'z'.repeat(1300)}` } }, { done: true }] }));
+  const out = await all(createAdapter(cfg(s.base)).stream(req()));
+  expect(texts(out)).toBe('say "a"\n'); expect((out.find((c) => c.type === 'raw') as any).raw.guard).toBe('long_line');
+});
+test('an empty reply, or one that is only thinking, is reported as empty, never as a plan', async () => {
+  for (const lines of [[{ done: true }], [{ message: { content: '  \n' } }, { done: true }], [{ message: { content: '<think>click #4\npress enter</think>' } }, { done: true }]]) {
+    const s = await ollama(() => ({ lines })); const out = await all(createAdapter(cfg(s.base)).stream(req()));
+    expect(texts(out).trim()).toBe(''); expect(out.find((c) => c.type === 'raw')).toMatchObject({ raw: { empty: true } });
+  }
+});
+test('a line from the server that is not JSON is a clear server error', async () => {
+  const s = await ollama(() => ({ body: '{"message":{"content":"click #1\\n"}}\n<html>proxy error</html>\n' }));
+  await expect(all(createAdapter(cfg(s.base)).stream(req()))).rejects.toMatchObject({ code: 'server', message: expect.stringMatching(/not JSON: <html>proxy error/) });
+});
+test('tool-call arguments that are not an object become {} (the strict parser then rejects the call)', async () => {
+  const s = await ollama(() => ({ lines: [{ message: { content: '', tool_calls: [{ function: { name: 'click', arguments: '{"el":' } }] } }, { done: true }] }));
+  const out = await all(createAdapter(cfg(s.base)).stream({ ...req(), tools: [{ name: 'click', description: 'Click', schema: { type: 'object' } }] }));
+  expect(out.find((c) => c.type === 'call')).toMatchObject({ call: { name: 'click', args: {} } });
 });

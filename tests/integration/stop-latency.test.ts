@@ -56,10 +56,27 @@ async function oneRun(trigger: () => Promise<unknown>) {
   return { code, typedSomething: t.lastInjectAt > started, latency: Math.max(0, t.lastInjectAt - triggerAt), cancelEffect: t.cancelAt - triggerAt, ack: acked - at, rtt, grewAfter: later - len, typed: len };
 }
 
-async function series(name: string, trigger: () => Promise<unknown>) {
+/**
+ * A long mouse move (the glide is capped at 650 ms; speed 0.2 makes every move that long) across the fixture window, stopped
+ * 200 ms in. Nothing may move the pointer after the stop: its position is read again 150 ms and 500 ms later.
+ */
+async function oneMove(trigger: () => Promise<unknown>) {
+  const [x, y, w, hgt] = win.rect, a = { x: x + 40, y: y + 60 }, b = { x: x + w - 40, y: y + hgt - 40 };
+  await h.act('move', h.epoch, { ...a, speed: 4 });
+  const { offset, rtt } = await h.clockOffset(5);
+  const started = performance.now() + offset;
+  const run = h.act('move', h.epoch, { ...b, speed: 0.2 }).then(() => 'finished', (e) => e.code as string);
+  await sleep(200);
+  const at = performance.now(); await trigger(); const acked = performance.now();
+  const code = await run; const t = await h.timing();
+  await sleep(150); const p1 = await h.call<[number, number]>('cursor'); await sleep(350); const p2 = await h.call<[number, number]>('cursor');
+  return { code, typedSomething: t.lastInjectAt > started, latency: Math.max(0, t.lastInjectAt - (at + offset)), cancelEffect: t.cancelAt - (at + offset), ack: acked - at, rtt, grewAfter: Math.abs(p2[0] - p1[0]) + Math.abs(p2[1] - p1[1]), typed: p2[0] === b.x && p2[1] === b.y ? TEXT.length : 0 };
+}
+
+async function series(name: string, trigger: () => Promise<unknown>, one: (t: () => Promise<unknown>) => ReturnType<typeof oneRun> = oneRun) {
   const lat: number[] = [], effect: number[] = [], ack: number[] = [];
   for (let i = 0; i < RUNS; i++) {
-    const r = await oneRun(trigger);
+    const r = await one(trigger);
     expect(r.code).toBe('cancelled'); expect(r.typedSomething).toBe(true); expect(r.typed).toBeLessThan(TEXT.length); expect(r.grewAfter).toBe(0);
     lat.push(r.latency); effect.push(r.cancelEffect); ack.push(r.ack);
   }
@@ -76,5 +93,10 @@ test('Stop: trigger → last injected input, p95 under 100 ms', async () => {
 test('the person pressing a key: trigger → last injected input, p95 under 100 ms', async () => {
   // The person's key is simulated at the hook (as in desktop.test.ts): it is real input that SPIDY did not tag.
   const out = await series('personKey', () => h.call('test.person', { kind: 'keys', keys: 'esc' }));
+  expect(out.triggerToLastInjectMs.p95).toBeLessThan(P95_LIMIT_MS);
+}, 180_000);
+
+test('Stop during a long mouse move: trigger → last injected move, p95 under 100 ms, pointer never moves after', async () => {
+  const out = await series('stopDuringMove', () => h.cancel('latency probe'), oneMove);
   expect(out.triggerToLastInjectMs.p95).toBeLessThan(P95_LIMIT_MS);
 }, 180_000);

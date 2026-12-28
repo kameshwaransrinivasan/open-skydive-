@@ -1,10 +1,10 @@
 import type { BrowserWindow } from 'electron';
 import { desktopCapturer, ipcMain, screen } from 'electron';
 import { randomUUID } from 'node:crypto';
-import type { OverlayUpdate, Rect, UiElement, WindowInfo } from '../../shared/types';
-import type { Helper } from '../helper';
+import type { Drawing, OverlayUpdate, Rect, UiElement, WindowInfo } from '../../shared/types';
+import type { Helper, MonitorInfo } from '../helper';
 import { webAddress } from './commands';
-import { difference, type Desktop, type Frame, type Observation } from './desktop';
+import { difference, shiftDrawing, type Desktop, type Frame, type Observation } from './desktop';
 import type { ObserverSource } from './observer';
 import { isWindowOf } from './orchestrator';
 
@@ -21,17 +21,72 @@ export class LiveDesktop implements Desktop {
   private streamFor = ''; private apps: { name: string; id: string }[] | null = null; private streamLock: Promise<unknown> = Promise.resolve();
   onCapture: (active: boolean) => void = () => {}; maxEdge = 1366;
   /**
-   * Whether the helper's background read lane keeps the element ids of the foreground lane valid. Until it does, the
-   * observer must not read UI Automation itself: a snapshot replaces the ids the running plan clicks by.
+   * Whether the observer may read UI Automation on the helper's background lane. Safe since helper protocol 2: the helper
+   * keeps the element ids of the last 8 snapshots of each lane, so a background read no longer voids the ids the running
+   * plan clicks by.
    */
-  backgroundUia = false;
+  backgroundUia = true;
+  /**
+   * The drawings on screen now (main.ts's list, which the panel's clear buttons also change). When set, drawings that
+   * follow an element are moved from this list, so a drawing removed from the panel is never brought back. Unset: the last
+   * list passed to `overlay()` is used.
+   */
+  drawingsNow: (() => Drawing[]) | null = null;
+  /** How often a followed element's rectangle is read while drawings are on it. */
+  followMs = 250;
+  private drawn: Drawing[] = []; private followTimer: ReturnType<typeof setInterval> | null = null; private following = false;
+  /** Per followed element id: its rectangle when last seen, when following began, and whether it has gone. */
+  private anchors = new Map<string, { rect: Rect | null; since: number; gone: boolean }>();
+  /** The last UI Automation read of a window, reused while that window and the screen have not changed (see observe). */
+  private snapCache: { hwnd: number; title: string; rect: Rect; stream: string; signature: number[]; at: number; snap: Snap } | null = null;
+  /** How long a cached read may be reused when nothing on screen changed. Every action clears it. */
+  snapCacheMs = 3000;
+  /** Last observation timings (ms), for reports: UI Automation read, picture grab, and whether the read came from the cache. */
+  lastTimings: { uiaMs: number; grabMs: number; cached: boolean; elements: number; truncated: boolean; timedOut: boolean } | null = null;
   /** The captured region and password rects of the last full observation, for the observer's pictures. */
   private region: Rect | null = null; private mask: { hwnd: number; secure: Rect[]; signature: number[] } | null = null;
   constructor(private helper: Helper, private capture: () => BrowserWindow | null, private paint: (u: OverlayUpdate) => void, private ownPids: () => number[]) {}
   get epoch() { return this.helper.epoch; }
-  overlay(u: OverlayUpdate) { this.paint(u); }
-  cancel(reason: string) { return this.helper.cancel(reason); }
-  act<T>(kind: string, epoch: number, params: Record<string, unknown> = {}): Promise<T> { return kind === 'rect' ? this.helper.call<T>('elementRect', params) : this.helper.act<T>(kind, epoch, params); }
+  overlay(u: OverlayUpdate) { if (u.drawings) this.drawn = u.drawings; this.paint(u); this.syncFollow(); }
+  cancel(reason: string) { this.snapCache = null; return this.helper.cancel(reason); }
+  act<T>(kind: string, epoch: number, params: Record<string, unknown> = {}): Promise<T> { if (kind === 'rect') return this.helper.call<T>('elementRect', params); this.snapCache = null; return this.helper.act<T>(kind, epoch, params); }
+
+  private current(): Drawing[] { return this.drawingsNow?.() ?? this.drawn; }
+  /** Starts or stops following, by whether any drawing on screen is tied to an element. */
+  private syncFollow() {
+    const els = new Set(this.current().map((d) => d.el).filter((e): e is string => !!e));
+    for (const k of [...this.anchors.keys()]) if (!els.has(k)) this.anchors.delete(k);
+    const live = [...els].some((e) => !this.anchors.get(e)?.gone);
+    if (live && !this.followTimer) { this.followTimer = setInterval(() => void this.followTick(), this.followMs); this.followTimer.unref?.(); }
+    else if (!live && this.followTimer) { clearInterval(this.followTimer); this.followTimer = null; }
+  }
+  /**
+   * Drawings follow their element: its rectangle is read again (background lane, so the executor's reads never wait) and
+   * when it moved or changed size the drawings on it move with it. An element that is gone, or a drawing past its time,
+   * stops being followed and stays where it was last seen.
+   */
+  async followTick(): Promise<boolean> {
+    if (this.following) return false; this.following = true;
+    try {
+      const list = this.current(), now = Date.now(); let moved = false; const delta = new Map<string, { dx: number; dy: number; rect: Rect }>();
+      for (const d of list) {
+        if (!d.el) continue; let a = this.anchors.get(d.el);
+        if (!a) { a = { rect: d.kind === 'box' || d.kind === 'circle' ? d.rect : null, since: now, gone: false }; this.anchors.set(d.el, a); }
+        if (a.gone || delta.has(d.el) || (d.ttl && now - a.since > d.ttl)) continue;
+        const r = await this.helper.call<Rect>('elementRect', { element: d.el }, 1500, { lane: 'background' }).catch((e: { code?: string }) => (e?.code === 'stale_target' ? 'gone' as const : null));
+        if (r === 'gone') { a.gone = true; continue; } if (!r) continue;
+        if (!a.rect) { a.rect = r; continue; }
+        const dx = r[0] - a.rect[0], dy = r[1] - a.rect[1];
+        if (dx || dy || r[2] !== a.rect[2] || r[3] !== a.rect[3]) { delta.set(d.el, { dx, dy, rect: r }); a.rect = r; moved = true; }
+      }
+      if (moved) {
+        // The list may have changed while the rectangles were read: move the drawings on screen now, not the old copies.
+        const next = this.current().map((d) => (d.el && delta.has(d.el) ? shiftDrawing(d, delta.get(d.el)!) : d));
+        this.drawn = next; this.paint({ drawings: next });
+      }
+      this.syncFollow(); return moved;
+    } finally { this.following = false; }
+  }
   focused() { return this.helper.call('focused'); }
   async windows(): Promise<WindowInfo[]> { const own = new Set(this.ownPids()); return (await this.helper.call<WindowInfo[]>('windows')).filter((w) => !(own.has(w.pid) && OWN_TITLE.test(w.title))); }
 
@@ -59,25 +114,40 @@ export class LiveDesktop implements Desktop {
    * Rotation: Electron reports `bounds` as shown, i.e. already swapped for 90°/270°, and the capture stream delivers the
    * picture as shown too, so picture (u, v) maps linearly onto this rect with no extra rotation.
    */
-  private physical(d: Electron.Display): Rect { const r = screen.dipToScreenRect(null, d.bounds); return [r.x, r.y, r.width, r.height]; }
+  private physical(d: Electron.Display): Rect {
+    const r = screen.dipToScreenRect(null, d.bounds);
+    // DIP → physical rounds at fractional scales (Windows text size 107% gave 1921×1081 for a 1920×1080 panel). The helper
+    // reads the monitor's own physical rectangle; when they agree within a few pixels, the helper's is the true one.
+    const m = this.mons?.list.find((x) => Math.abs(x.rect[0] - r.x) <= 2 && Math.abs(x.rect[1] - r.y) <= 2 && Math.abs(x.rect[2] - r.width) <= 3 && Math.abs(x.rect[3] - r.height) <= 3);
+    return m ? [...m.rect] as Rect : [r.x, r.y, r.width, r.height];
+  }
+  private mons: { at: number; list: MonitorInfo[] } | null = null;
+  /** The helper's monitor list, read at most every 10 s (cheap: no UI Automation). */
+  private async refreshMonitors() { if (this.mons && Date.now() - this.mons.at < 10_000) return; this.mons = { at: Date.now(), list: await this.helper.monitors().catch(() => this.mons?.list ?? []) }; }
   private displayOf(rect: Rect | null): Electron.Display {
     if (!rect) return screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const cx = rect[0] + rect[2] / 2, cy = rect[1] + rect[3] / 2; return screen.getAllDisplays().find((d) => { const [x, y, w, h] = this.physical(d); return cx >= x && cy >= y && cx < x + w && cy < y + h; }) ?? screen.getPrimaryDisplay();
   }
   /** The displays that can be chosen for capture, in physical pixels. */
   async displays(): Promise<{ id: number; label: string; rect: Rect; scale: number; rotation: number; primary: boolean }[]> {
-    const primary = screen.getPrimaryDisplay().id;
+    await this.refreshMonitors(); const primary = screen.getPrimaryDisplay().id;
     return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: d.label || `Display ${i + 1}`, rect: this.physical(d), scale: d.scaleFactor, rotation: d.rotation, primary: d.id === primary }));
   }
   async observe(o: { image: boolean; appHwnd: number | null; displayId?: number | null; mark?: (elements: UiElement[]) => number[] }): Promise<Observation> {
-    const windows = await this.windows(), own = new Set(this.ownPids());
+    const [windows] = await Promise.all([this.windows(), this.refreshMonitors()]), own = new Set(this.ownPids());
     // When our own panel has the focus, the window the person means is the topmost one that is not ours.
     const active = o.appHwnd ? windows.find((w) => w.hwnd === o.appHwnd) ?? null : windows.find((w) => w.foreground && !own.has(w.pid)) ?? windows.find((w) => !w.minimized && !own.has(w.pid)) ?? null;
     if (o.appHwnd && !active) throw new Error('The app you limited me to is closed. Open it, or change this in Settings.');
-    const read = () => this.helper.call<{ elements: UiElement[]; secure: Rect[]; truncated: boolean }>('elements', { hwnd: active!.hwnd }).catch(() => null);
-    let snap = active && !active.minimized ? await read() : null;
-    // Chromium-based apps build their accessibility tree only once somebody asks, so the first answer can be empty.
-    for (let i = 0; i < 2 && snap && snap.elements.length < 3; i++) { await new Promise((r) => setTimeout(r, 300)); snap = await read(); }
+    const read = () => this.helper.call<Snap>('elements', { hwnd: active!.hwnd }).catch(() => null);
+    const t0 = performance.now(); let cached = false;
+    let snap = active && !active.minimized ? await this.cachedSnap(active) : null;
+    if (snap) cached = true;
+    else if (active && !active.minimized) {
+      snap = await read();
+      // Chromium-based apps build their accessibility tree only once somebody asks, so the first answer can be empty.
+      for (let i = 0; i < 2 && snap && snap.elements.length < 3; i++) { await new Promise((r) => setTimeout(r, 300)); snap = await read(); }
+    }
+    const uiaMs = performance.now() - t0;
     const chosen = o.appHwnd || o.displayId == null ? undefined : screen.getAllDisplays().find((d) => d.id === o.displayId);
     if (!o.appHwnd && o.displayId != null && !chosen) throw new Error('The display chosen for SPIDY is not connected. Choose another in Settings.');
     const display = chosen ?? this.displayOf(active?.minimized ? null : active?.rect ?? null), region = o.appHwnd ? active!.rect : this.physical(display);
@@ -94,11 +164,26 @@ export class LiveDesktop implements Desktop {
       const x1 = Math.max(e.rect[0], rx), y1 = Math.max(e.rect[1], ry), x2 = Math.min(e.rect[0] + e.rect[2], rx + rw), y2 = Math.min(e.rect[1] + e.rect[3], ry + rh);
       if (x2 - x1 < 2 || y2 - y1 < 2) continue; marks.push({ n, r: norm([x1, y1, x2 - x1, y2 - y1]) });
     }
+    const t1 = performance.now();
     const g = await this.ask<{ jpeg: string | null; width: number; height: number; at: number; signature: number[] }>('capture:grab', { image, maxEdge: this.maxEdge, mask, marks });
     const frame: Frame = { ...g, region, marked: g.jpeg ? marks.map((m) => m.n) : [] };
     this.region = region; this.mask = active && snap ? { hwnd: active.hwnd, secure: snap.secure, signature: g.signature } : null;
+    this.lastTimings = { uiaMs: Math.round(uiaMs), grabMs: Math.round(performance.now() - t1), cached, elements: snap?.elements.length ?? 0, truncated: !!snap?.truncated, timedOut: !!snap?.timedOut };
+    // A complete read is kept for reuse while the window and the screen stay as they are.
+    if (active && snap && !cached && !snap.timedOut && snap.elements.length >= 3) this.snapCache = { hwnd: active.hwnd, title: active.title, rect: active.rect, stream: this.streamFor, signature: g.signature, at: Date.now(), snap };
     return { frame, windows: windows.filter((w) => !own.has(w.pid)), active, elements, truncated: snap?.truncated ?? false };
   }
+  /**
+   * The cached read of this window, if it may be reused: same window, title and place, read under 3 s ago from the same
+   * stream, no action since, and the live picture has hardly changed (under 0.4% of the 96×54 signature).
+   */
+  private async cachedSnap(w: WindowInfo): Promise<Snap | null> {
+    const c = this.snapCache; if (!c || !this.streamFor || c.stream !== this.streamFor) return null;
+    if (c.hwnd !== w.hwnd || c.title !== w.title || c.rect.some((v, i) => v !== w.rect[i]) || Date.now() - c.at > this.snapCacheMs) return null;
+    const sig = await this.ask<{ signature: number[] }>('capture:peek', null).then((r) => r.signature, () => null);
+    return sig && difference(c.signature, sig) < 0.004 ? c.snap : null;
+  }
+
   async settle(since: number[], maxMs: number, signal?: AbortSignal) {
     const start = Date.now(); let last: number[] = [], sig: number[] = since, calm = 0;
     await new Promise((r) => setTimeout(r, 90));
@@ -128,6 +213,7 @@ export class LiveDesktop implements Desktop {
    * inline completion) → Enter, all under `epoch`, so Stop voids every step. Then verified from the title and address bar.
    */
   async navigate(address: string, epoch: number, signal: AbortSignal): Promise<{ ok: boolean; detail: string }> {
+    this.snapCache = null;
     const url = webAddress(address); if (!url) return { ok: false, detail: 'only web addresses (http, https or a site name such as youtube.com) can be opened this way' };
     const own = new Set(this.ownPids()), usable = (w: WindowInfo) => BROWSERS.test(w.process) && !own.has(w.pid) && w.rect[2] > 200 && w.rect[3] > 150 && w.title.trim() !== '';
     let all = await this.windows(); if (signal.aborted) return { ok: false, detail: 'stopped' };
@@ -171,6 +257,7 @@ export class LiveDesktop implements Desktop {
     return this.apps!.find((a) => names.includes(a.name.toLowerCase())) ?? (exact ? undefined : this.apps!.filter((a) => !bad.test(a.name)).sort((a, b) => a.name.length - b.name.length).find((a) => { const n = a.name.toLowerCase(); return n.startsWith(q) || (q.length > 2 && words.every((w) => n.includes(w))); }));
   }
   async open(name: string, epoch: number, signal: AbortSignal, exact = false) {
+    this.snapCache = null;
     const url = /^(?:https?:\/\/|mailto:|ms-settings:)/i.test(name) ? name : /^(?:www\.)?[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|gov|edu|co|in|uk|app|ai)(?:\/\S*)?$/i.test(name) ? `https://${name}` : null;
     const before = await this.windows(), fg = before.find((w) => w.foreground)?.hwnd;
     let app: { name: string; id: string } | undefined;
@@ -194,3 +281,5 @@ export class LiveDesktop implements Desktop {
     return { ok: false, detail: `asked Windows to open ${app?.name ?? url}, but no window appeared within 12 seconds` };
   }
 }
+
+type Snap = { elements: UiElement[]; secure: Rect[]; truncated: boolean; timedOut?: boolean };

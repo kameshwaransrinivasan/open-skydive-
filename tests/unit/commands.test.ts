@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { afterClear, describe, isAction, LineParser, parseLine, webAddress } from '../../src/main/agent/commands';
+import { afterClear, describe, isAction, LineParser, parseLine, PlanHistory, replyFeedback, webAddress } from '../../src/main/agent/commands';
+import { systemPrompt } from '../../src/main/agent/prompt';
 import type { Drawing } from '../../src/shared/types';
 
 test('reads every action form the prompt teaches', () => {
@@ -93,4 +94,57 @@ test('clear can target pointers, notes, drawings or all', () => {
   expect(afterClear(d, 'notes').map((x) => x.id)).toEqual(['b', 'p', 'a', 's']);
   expect(afterClear(d, 'drawings').map((x) => x.id)).toEqual(['p', 'n']);
   expect(afterClear(d, 'all')).toEqual([]);
+});
+
+test('REA and Craft Anything commands are gone: investigate and rebuild are not commands', () => {
+  expect(parseLine('investigate "C:/app.exe" "how does it save"')).toBeNull();
+  expect(parseLine('rebuild "example.com" "a copy"')).toBeNull();
+  for (const guide of [true, false]) for (const remember of [true, false]) {
+    const p = systemPrompt({ guide, space: 'norm1000', image: true, custom: '', remember });
+    expect(p).not.toMatch(/investigate|rebuild|REA\b|Craft/);
+  }
+});
+
+test('malformed model output is rejected, never guessed: JSON, prose, think text, placeholders, garbage', () => {
+  const p = new LineParser();
+  const got = [...p.push('{"op":"click","el":12}\n[{"op":"open","name":"Chrome"}]\nI will now click the button.\n<think>click #4</think>\nfocus "Window title"\nset #3 "new text"\n@@@###\n\u0000\u0001\nclick #'), ...p.end()];
+  expect(got).toEqual([]);
+  expect(p.rejected).toHaveLength(9);
+  expect(parseLine('click #12 "Search"')).toEqual({ op: 'click', at: { el: 12 }, button: 'left', count: 1 }); // a label after a valid target is fine
+});
+
+test('the same screen-changing action twice in one reply runs once; repeatable keys and scrolls stay', () => {
+  const p = new LineParser();
+  const got = [...p.push('open "Chrome"\nopen "Chrome"\nset #3 "hello"\nset #3 "hello"\ntype "a"\ntype "a"\nclick #5\nclick #5\ngo "youtube.com"\ngo youtube.com\n'), ...p.push('press down\npress down\nscroll down 3\nscroll down 3\nset #3 "other"\n'), ...p.end()];
+  expect(got.map((c) => c.op)).toEqual(['open', 'set', 'type', 'click', 'go', 'press', 'press', 'scroll', 'scroll', 'set']);
+  expect(p.duplicates).toEqual(['open "Chrome"', 'set #3 "hello"', 'type "a"', 'click #5', 'go youtube.com']);
+  expect(new LineParser().push('click #5\n').length + new LineParser().push('click #5\n').length).toBe(2); // per reply, not forever
+});
+
+test('cut() throws away an unfinished last line so a cut-off "click #12" never runs as "click #1"', () => {
+  const p = new LineParser();
+  expect(p.push('open "Chrome"\nclick #1')).toHaveLength(1);
+  expect(p.cut()).toBe('click #1'); expect(p.end()).toEqual([]);
+});
+
+test('reply feedback names what was wrong: empty, JSON, prose, cut off, looping, duplicates', () => {
+  expect(replyFeedback({ commands: 0, rejected: [], empty: true })[0]).toMatch(/empty/);
+  expect(replyFeedback({ commands: 0, rejected: [] })[0]).toMatch(/empty/);
+  expect(replyFeedback({ commands: 0, rejected: ['{"op":"click"}'] })[0]).toMatch(/JSON is not accepted/);
+  expect(replyFeedback({ commands: 0, rejected: ['I think I should click'] })[0]).toMatch(/not valid commands: "I think I should click"/);
+  expect(replyFeedback({ commands: 2, rejected: ['x'], guard: 'repeat' })).toEqual([expect.stringMatching(/repeated the same line/)]);
+  expect(replyFeedback({ commands: 1, rejected: [], guard: 'truncated' })[0]).toMatch(/ran too long; its unfinished last line was ignored/);
+  expect(replyFeedback({ commands: 1, rejected: [], guard: 'stray_think' })[0]).toMatch(/lost its format/);
+  expect(replyFeedback({ commands: 1, rejected: [], duplicates: ['click #5'] })).toEqual(['You wrote "click #5" twice in one reply; it was done once only.']);
+  expect(replyFeedback({ commands: 3, rejected: [] })).toEqual([]);
+});
+
+test('repeated identical plans on an unchanged screen are counted across turns', () => {
+  const h = new PlanHistory(), plan = [parseLine('click #8')!, parseLine('say "Opening"')!];
+  expect(h.note(plan, 'YouTube|a,b')).toBe(1); expect(h.note([parseLine('click #8')!], 'YouTube|a,b')).toBe(2); // say/note/wait do not count
+  expect(h.note(plan, 'YouTube|a,b')).toBe(3);
+  expect(h.note(plan, 'Channel|c,d')).toBe(1); // the screen changed: not a loop
+  expect(h.note([parseLine('click #9')!], 'Channel|c,d')).toBe(1);
+  expect(h.note([parseLine('say "hm"')!], 'Channel|c,d')).toBe(0); // talk only: nothing to repeat
+  h.note(plan, 's'); h.reset(); expect(h.note(plan, 's')).toBe(1);
 });

@@ -109,6 +109,14 @@ export class VisualObserver {
     const diff = from && this.live ? difference(from.signature, this.live) : from ? (frames.length ? difference(from.signature, frames.at(-1)!.signature) : 0) : 1;
     return { changed: diff > this.o.calmBelow || frames.some((f) => f.diff > this.o.changeAt), diff, frames };
   }
+  /**
+   * Bytes held by the frame ring: the JPEG strings (UTF-16 in V8 is 1 byte per char for base64, Latin-1 strings), the
+   * 96×54 signatures and a small fixed cost per frame. Measured, not estimated from settings.
+   */
+  memoryBytes(): { frames: number; bytes: number } {
+    let bytes = 0; for (const f of this.frames) bytes += (f.jpeg?.length ?? 0) + f.signature.byteLength + 256 + (f.title.length + (f.action?.length ?? 0)) * 2;
+    return { frames: this.frames.length, bytes };
+  }
   /** All kept frames, oldest first. */
   list(): ObservedFrame[] { this.prune(); return [...this.frames]; }
   /** The last `n` things seen, oldest first, as short lines for the prompt: `[-3.2s] after "Open chrome": "New Tab - Google Chrome", screen changed 42%`. */

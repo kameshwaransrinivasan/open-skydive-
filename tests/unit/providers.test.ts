@@ -62,7 +62,7 @@ test('never retries a refused request', async () => {
   await expect(all(withRetry(createAdapter(cfg(s.url)), req))).rejects.toMatchObject({ code: 'bad_request' }); expect(s.chats()).toBe(1);
 });
 test('cancelling closes the stream', async () => {
-  const s = await serve(() => ({ lines: Array(50).fill({ message: { content: 'x' } }), gap: 20 })), c = new AbortController(); let n = 0;
+  const s = await serve(() => ({ lines: Array(50).fill({ message: { content: 'x\n' } }), gap: 20 })), c = new AbortController(); let n = 0;
   await expect((async () => { for await (const _ of createAdapter(cfg(s.url)).stream({ ...req, signal: c.signal })) if (++n === 3) c.abort(); })()).rejects.toMatchObject({ code: 'cancelled' });
   expect(n).toBeLessThan(8);
 });

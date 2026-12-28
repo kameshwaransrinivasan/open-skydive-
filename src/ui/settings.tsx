@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { LOCAL_DEFAULTS, type Capabilities, type EngineStatus, type ModelConfig, type OllamaStatus, type Rect, type Settings, type WindowInfo } from '../shared/types';
+import { LOCAL_DEFAULTS, type Capabilities, type ModelConfig, type OllamaStatus, type Rect, type Settings, type WindowInfo } from '../shared/types';
 import type { MemoryItem } from '../shared/types';
 import { useEvent } from './bridge';
 import { slip } from './bridge';
@@ -10,10 +10,10 @@ const SECTIONS = [['models', 'Model'], ['privacy', 'Privacy'], ['voice', 'Voice'
 const section = (id?: string) => (id === 'engines' || id === 'spidy' ? 'integrations' : SECTIONS.some(([k]) => k === id) ? id! : 'models');
 const Check = ({ on, set, children }: { on: boolean; set(v: boolean): void; children: ReactNode }) => <label className="check"><input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} /><span>{children}</span></label>;
 
-export function SettingsView({ settings: s, engines, start }: { settings: Settings; engines: EngineStatus; start?: string }) {
+export function SettingsView({ settings: s, start }: { settings: Settings; start?: string }) {
   const [at, setAt] = useState<string>(section(start)), a = useAction(); useEffect(() => { if (start) setAt(section(start)); }, [start]); const put = (p: Partial<Settings>) => void a.act(slip.call('updateSettings', p));
   return <section><h1>Settings</h1><div className="tabs" role="tablist">{SECTIONS.map(([id, l]) => <button key={id} role="tab" aria-selected={at === id} onClick={() => setAt(id)}>{l}</button>)}</div><Problem text={a.error} />
-    {at === 'models' && <Models s={s} />}{at === 'privacy' && <Privacy s={s} put={put} />}{at === 'voice' && <VoiceSettings s={s} put={put} />}{at === 'control' && <Control s={s} put={put} />}{at === 'memory' && <MemoryView s={s} put={put} />}{at === 'look' && <Look s={s} put={put} />}{at === 'integrations' && <><EnginesView e={engines} s={s} /><SpidyView s={s} put={put} /></>}</section>;
+    {at === 'models' && <Models s={s} />}{at === 'privacy' && <Privacy s={s} put={put} />}{at === 'voice' && <VoiceSettings s={s} put={put} />}{at === 'control' && <Control s={s} put={put} />}{at === 'memory' && <MemoryView s={s} put={put} />}{at === 'look' && <Look s={s} put={put} />}{at === 'integrations' && <SpidyView s={s} put={put} />}</section>;
 }
 type P = { s: Settings; put(p: Partial<Settings>): void };
 
@@ -68,9 +68,15 @@ function Privacy({ s, put }: P) {
 }
 function VoiceSettings({ s, put }: P) {
   const [st, setSt] = useState<Awaited<ReturnType<import('../shared/api').Api['voiceStatus']>> | null>(null), a = useAction(); const load = () => void a.act(slip.call('voiceStatus')).then((x) => x && setSt(x)); useEffect(load, [s.consent.microphone, s.wakeWord]);
+  const v = s.voice, set = (p: Partial<Settings['voice']>) => put({ voice: { ...v, ...p } }), stt = st?.stt;
   return <div className="stack">
-    <p className="note"><b>Spoken instructions are not available.</b> SPIDY COMPUTER’s only model, Qwen3.5-2B, takes text, pictures and video but no audio, and a separate speech-to-text engine is not used. Type instructions in the panel or on the Work page.</p>
-    <Check on={s.wakeWord} set={(v) => put({ wakeWord: v })}><b>Wake word: “Spidy” or “Hey Spidy” opens the panel</b><small>A keyword spotter on this computer ({st?.wake.root ?? s.spidy.wakeRoot}); it produces no text and proves nobody’s identity. {st ? (st.wake.engineFound ? `Now: ${st.wake.state}${st.wake.wakes ? `, ${st.wake.wakes} wakes this run` : ''}.` : 'The wake-word engine is not installed on this computer, so it cannot run.') : '…'}</small></Check>
+    <p className="note"><b>Speak to SPIDY</b> with the microphone button on the panel. Speech is recognised on this computer by your Parakeet Tamil Kili engine, in rolling one-second steps (not native streaming), and the audio is never written to disk. {!s.consent.microphone && 'Allow the microphone in Privacy first.'}</p>
+    <Field label="Speech engine" hint={stt ? (stt.engineFound ? `Found in ${stt.root}.${stt.loaded ? ` Loaded${stt.loadMs ? ` in ${(stt.loadMs / 1000).toFixed(1)} s` : ''}${stt.rssMb ? `, ${Math.round(stt.rssMb)} MB` : ''}.` : ' Loads when you first press the microphone (about 15 s).'}${stt.listening ? ` Listening on ${stt.device ?? 'the microphone'}.` : ''}` : `Not found in ${stt.root}.`) : '…'}><select value={v.sttRoot} onChange={(e) => set({ sttRoot: e.target.value })}><option value={'C:\\SPIDY-STT'}>C:\SPIDY-STT</option><option value={'G:\\My Drive\\SPIDY-STT'}>G:\My Drive\SPIDY-STT</option></select></Field>
+    <Field label="Microphone" hint="Part of the device name, e.g. Realtek. Takes effect the next time listening starts."><input defaultValue={v.device} onBlur={(e) => e.target.value !== v.device && set({ device: e.target.value.trim() })} /></Field>
+    <Field label={`End of speech after ${v.endOfSpeechMs} ms of quiet`} hint="Shorter answers faster; longer lets you pause mid-sentence. Takes effect the next time listening starts."><input type="range" min={300} max={1500} step={50} value={v.endOfSpeechMs} onChange={(e) => set({ endOfSpeechMs: +e.target.value })} /></Field>
+    <Check on={v.earlyStart} set={(x) => set({ earlyStart: x })}><b>Start safe steps while I am still speaking</b><small>Only opening a known app or going to a website you named. Anything sensitive waits until you finish, and then asks.</small></Check>
+    <Check on={v.pauseForMedia} set={(x) => set({ pauseForMedia: x })}><b>Pause listening when SPIDY starts sound</b><small>After SPIDY clicks play in YouTube, Spotify and similar, listening pauses so the sound is not taken as a command. Press the microphone to listen again. Stop and Esc Esc always work.</small></Check>
+    <Check on={s.wakeWord} set={(x) => put({ wakeWord: x })}><b>Wake word: “Spidy” or “Hey Spidy” starts listening</b><small>{st?.stt.engineFound ? 'Spotted in the speech engine’s own transcripts: the microphone stays open, recognition runs only while someone speaks, and the words after “Hey Spidy” are kept. Nothing is saved.' : st ? (st.wake.engineFound ? `Keyword spotter (${st.wake.root}). Now: ${st.wake.state}.` : 'Neither the speech engine nor the wake-word engine is installed, so it cannot run.') : '…'}</small></Check>
     <p className="note">Mute the microphone from the panel or the tray. <button className="link" onClick={load}>Refresh</button></p><Problem text={a.error} /></div>;
 }
 function Control({ s, put }: P) {
@@ -101,8 +107,4 @@ function SpidyView({ s, put }: P) {
   const [b, setB] = useState<Awaited<ReturnType<import('../shared/api').Api['bridgeInfo']>> | null>(null); useEffect(() => { void slip.call('bridgeInfo').then(setB); }, [s.spidy.bridge]);
   return <div className="stack"><p className="note">SPIDY COMPUTER is part of the SPIDY assistant. The main assistant (which has its own voice) can hand it desktop work.</p>
     <Check on={s.spidy.bridge} set={(v) => put({ spidy: { ...s.spidy, bridge: v } })}><b>Let the main SPIDY assistant send me tasks</b><small>A local named pipe ({b?.pipe ?? '…'}) protected by a token in {b?.tokenFile ?? '…'}. Requests go through the same safety checks and confirmations as your own. {b ? `${b.running ? 'Running' : 'Off'}: ${b.requests} requests, ${b.refused} refused.` : ''}</small></Check></div>;
-}
-function EnginesView({ e, s }: { e: EngineStatus; s: Settings }) {
-  const a = useAction(); const row = (id: 'rea' | 'craft', name: string, what: string) => <li><div><b>{name}{e[id].version && ` ${e[id].version}`}</b><small>{what}</small><small>{e[id].detail}</small></div>{!e[id].installed && <button className="primary" disabled={!!e.busy || a.busy} onClick={() => a.act(slip.call('installEngine', id))}>Install</button>}</li>;
-  return <div className="stack"><ul className="models">{row('rea', 'REA', 'Used when you ask SPIDY to investigate how software works. Open source, MIT, by morluto.')}{row('craft', 'Craft Anything', 'Used when you ask SPIDY to recreate an app or website. Open source, by storytold.')}</ul><p className="note">Ask for these on the Work page in your own words, for example “investigate how this app imports files” or “recreate this website”. Results appear in that task.</p>{e.busy && <p className="status" role="status">{e.busy}</p>}<p className="note">Craft Anything builds with: {e.craft.builder}</p><p className="note">Rebuilt projects are saved in {s.projectsDir}</p><Problem text={a.error} /></div>;
 }

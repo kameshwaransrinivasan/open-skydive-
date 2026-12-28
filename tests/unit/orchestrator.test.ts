@@ -239,26 +239,6 @@ test('a model known not to see pictures refuses attached ones instead of ignorin
   const o = make({ planner: async () => blind }); await o.instruct('what is this?', {}, [{ mediaType: 'image/jpeg', base64: 'UElD' }]);
   expect(o.state).toBe('failed'); expect(answers.join(' ')).toMatch(/cannot look at pictures/); expect(seen).toHaveLength(0); expect(o.session!.events.at(-1)!.text).toMatch(/Blind cannot look at pictures/);
 });
-test('REA and Craft Anything run inside the task: their result is the answer, a failure ends it as failed', async () => {
-  const calls: string[] = []; turns = ['investigate "C:\\\\app.exe" "How does it import files?"\n'];
-  const o = make({ engine: async (k, t, q) => { calls.push(`${k}|${t}|${q}`); return { ok: true, text: 'Uses GetOpenFileName [observed] (evidence ev_1)' }; } });
-  await o.instruct('investigate how this app imports files'); expect(calls).toEqual(['investigate|C:\\app.exe|How does it import files?']);
-  expect(o.state).toBe('done'); expect(answers).toEqual(['Uses GetOpenFileName [observed] (evidence ev_1)']); expect(confirms).toHaveLength(0);
-  answers = []; turns = ['rebuild "https://example.com" "Recreate this website"\n'];
-  const f = make({ engine: async () => ({ ok: false, text: 'Craft Anything could not start: not installed' }) }); await f.instruct('recreate this website');
-  expect(f.state).toBe('failed'); expect(answers).toEqual(['Craft Anything could not start: not installed']); expect(confirms).toHaveLength(1);
-});
-test('investigating a website asks first', async () => {
-  ok = false; turns = ['investigate "https://example.com" "How does login work?"\n']; let ran = false;
-  const o = make({ engine: async () => { ran = true; return { ok: true, text: 'x' }; } }); await o.instruct('find out how example.com logs in');
-  expect(confirms).toHaveLength(1); expect(confirms[0]).toMatch(/website/); expect(ran).toBe(false);
-});
-test('Stop during an engine run aborts the engine and reports nothing as finished', async () => {
-  let aborted = false; turns = ['investigate "C:\\\\app.exe" "q"\n'];
-  const o = make({ engine: (_k, _t, _q, signal) => new Promise((ok) => signal.addEventListener('abort', () => { aborted = true; ok({ ok: false, text: 'REA was stopped' }); })) });
-  const run = o.instruct('go'); await vi.waitFor(() => expect(states).toContain('acting')); await o.stop('You said stop'); await run;
-  expect(aborted).toBe(true); expect(answers).toEqual([]); expect(o.state).toBe('stopped');
-});
 test('typed words and words from the SPIDY link stay in one running task, each recorded with its source', async () => {
   for (const [first, second] of [['spidy', 'text'], ['text', 'spidy']] as const) {
     desk = new Desk(); turns = [async function* () { yield 'click #0\n'; await wait(300); yield ''; }, 'done "ok"']; seen = [];
