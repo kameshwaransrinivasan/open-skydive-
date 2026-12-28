@@ -65,6 +65,17 @@ test('typed words go the same way: a typed correction is a correction', async ()
   await v.typed('open notepad'); await v.typed('no, not notepad, open wordpad');
   expect(agent.calls).toContain('instruct open notepad'); expect(agent.calls.at(-1)).toMatch(/^correct .*cancels x1/);
 });
+test('TXT: switching between the microphone and the keyboard keeps one task: spoken start, typed follow-up and typed correction of a spoken step', async () => {
+  const { agent, v } = make({ earlyStart: false });
+  await v.handle(final(1, 'open notepad')); const task = v.task;
+  await v.typed('then type hello'); // typed while the spoken task runs: a follow-up, not a new task
+  expect(agent.calls).toEqual(['instruct open notepad', 'append then type hello']); expect(v.task).toBe(task);
+  const spoken = agent.segs[0].id;
+  await v.typed('no, not notepad, open wordpad'); // typed correction of the spoken segment
+  expect(agent.calls.at(-1)).toMatch(new RegExp(`^correct .*cancels ${spoken}`)); expect(v.task).toBe(task);
+  await v.handle(final(2, 'and save it')); // back to the microphone: still the same task
+  expect(agent.calls.at(-1)).toBe('append and save it'); expect(v.task).toBe(task); expect(agent.calls.filter((c) => c.startsWith('instruct'))).toHaveLength(1);
+});
 test('a new task ("pudhu task") ends the running one first', async () => {
   const { agent, v } = make({ earlyStart: false });
   await v.typed('open notepad'); await v.typed('pudhu task, calculator open pannu');

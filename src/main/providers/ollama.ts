@@ -65,7 +65,9 @@ export class OllamaAdapter implements Adapter {
     // One fixed context size: Ollama reloads the model whenever num_ctx changes (measured ~11.6 s each time with Qwen3.5-2B),
     // and 8192 fits 100% on the 4 GB GPU, so every request uses the configured size.
     const ctxFor = (cap: number) => cap;
-    const body = (ctx: number) => JSON.stringify({ model: this.config.model, messages, stream: true, keep_alive: `${keepAliveFor(this.speed, lim.keepAliveMin)}m`, options: { num_ctx: ctx, num_predict: limit, ...SAMPLING, ...(req.temperature !== undefined ? { temperature: req.temperature } : {}) }, think: false,
+    const body = (ctx: number) => JSON.stringify({ model: this.config.model, messages, stream: true, keep_alive: `${keepAliveFor(this.speed, lim.keepAliveMin)}m`, options: { num_ctx: ctx, num_predict: limit, ...SAMPLING, ...(req.temperature !== undefined ? { temperature: req.temperature } : {}), ...(req.seed !== undefined ? { seed: req.seed } : {}) }, think: false,
+      // Structured output (Ollama `format` with a JSON schema): only when a request asks for it; planning requests do not.
+      ...(req.schema ? { format: req.schema } : {}),
       ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })) } : {}) });
     const self = this;
     async function* once(ctx: number) {

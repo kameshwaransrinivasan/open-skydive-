@@ -6,10 +6,12 @@ import type { Helper, MonitorInfo } from '../helper';
 import { webAddress } from './commands';
 import { difference, shiftDrawing, type Desktop, type Frame, type Observation } from './desktop';
 import type { ObserverSource } from './observer';
-import { isWindowOf } from './orchestrator';
+import { BROWSER_PROCESS, checkWindow, chooseWindow, frontWindow, otherWindows, windowOfApp, WindowHandle, type WindowQuery } from '../windows/locate';
+import { isBlankSignature } from '../windows/frames';
+import { monitorOfRect } from '../windows/monitors';
 
 const OWN_TITLE = /^(?:SPIDY COMPUTER|Slipstream) (?:panel|overlay|capture)$/;
-const BROWSERS = /^(?:chrome|msedge|firefox|brave|opera|vivaldi)$/i;
+const BROWSERS = BROWSER_PROCESS;
 /** The host and path of an address as a browser's address bar shows it: no scheme, no `www.`, no trailing slash. */
 const bare = (u: string) => u.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
 
@@ -88,6 +90,8 @@ export class LiveDesktop implements Desktop {
     } finally { this.following = false; }
   }
   focused() { return this.helper.call('focused'); }
+  /** One window by handle, listed or not (windows/locate.ts checkWindow): null when the handle no longer names a window. */
+  window(hwnd: number): Promise<WindowInfo | null> { return this.helper.call<WindowInfo | null>('window', { hwnd }).catch(() => null); }
   async windows(): Promise<WindowInfo[]> { const own = new Set(this.ownPids()); return (await this.helper.call<WindowInfo[]>('windows')).filter((w) => !(own.has(w.pid) && OWN_TITLE.test(w.title))); }
 
   private ask<T>(channel: string, payload: unknown, ms = 6000): Promise<T> {
@@ -126,6 +130,10 @@ export class LiveDesktop implements Desktop {
   private async refreshMonitors() { if (this.mons && Date.now() - this.mons.at < 10_000) return; this.mons = { at: Date.now(), list: await this.helper.monitors().catch(() => this.mons?.list ?? []) }; }
   private displayOf(rect: Rect | null): Electron.Display {
     if (!rect) return screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    // The monitor the window overlaps most (as Windows' MonitorFromWindow decides), matched to Electron's display by its
+    // physical rectangle; a window straddling two monitors is captured on the one that shows most of it.
+    const m = this.mons?.list.length ? monitorOfRect(this.mons.list, rect) : null;
+    const byMon = m ? screen.getAllDisplays().find((d) => this.physical(d).every((v, i) => Math.abs(v - m.rect[i]) <= 3)) : undefined; if (byMon) return byMon;
     const cx = rect[0] + rect[2] / 2, cy = rect[1] + rect[3] / 2; return screen.getAllDisplays().find((d) => { const [x, y, w, h] = this.physical(d); return cx >= x && cy >= y && cx < x + w && cy < y + h; }) ?? screen.getPrimaryDisplay();
   }
   /** The displays that can be chosen for capture, in physical pixels. */
@@ -133,19 +141,31 @@ export class LiveDesktop implements Desktop {
     await this.refreshMonitors(); const primary = screen.getPrimaryDisplay().id;
     return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: d.label || `Display ${i + 1}`, rect: this.physical(d), scale: d.scaleFactor, rotation: d.rotation, primary: d.id === primary }));
   }
-  async observe(o: { image: boolean; appHwnd: number | null; displayId?: number | null; mark?: (elements: UiElement[]) => number[] }): Promise<Observation> {
+  private appWindow: WindowHandle | null = null;
+  async observe(o: { image: boolean; appHwnd: number | null; displayId?: number | null; mark?: (elements: UiElement[]) => number[] }, retried = false): Promise<Observation> {
     const [windows] = await Promise.all([this.windows(), this.refreshMonitors()]), own = new Set(this.ownPids());
     // When our own panel has the focus, the window the person means is the topmost one that is not ours.
-    const active = o.appHwnd ? windows.find((w) => w.hwnd === o.appHwnd) ?? null : windows.find((w) => w.foreground && !own.has(w.pid)) ?? windows.find((w) => !w.minimized && !own.has(w.pid)) ?? null;
-    if (o.appHwnd && !active) throw new Error('The app you limited me to is closed. Open it, or change this in Settings.');
+    let active = o.appHwnd ? windows.find((w) => w.hwnd === o.appHwnd) ?? null : frontWindow(windows, own);
+    if (o.appHwnd) {
+      // The one app SPIDY is limited to is followed by handle AND identity: a handle Windows gave to another window since
+      // (same number, other process or class) is never captured in its place.
+      if (this.appWindow?.hwnd !== o.appHwnd) this.appWindow = new WindowHandle(o.appHwnd);
+      const v = this.appWindow.follow(active); if (!v.ok) { this.appWindow = null; throw new Error(v.state === 'reused' ? 'The app you limited me to has closed (its window now belongs to another app). Open it, or change this in Settings.' : 'The app you limited me to is closed. Open it, or change this in Settings.'); }
+      active = v.window;
+    } else this.appWindow = null;
     const read = () => this.helper.call<Snap>('elements', { hwnd: active!.hwnd }).catch(() => null);
     const t0 = performance.now(); let cached = false;
+    // A browser lists its own controls (tabs, address bar) before the page: Chromium exposes a tab's web content (its Document)
+    // only once the page is painted and its accessibility tree has been sent, a second or more after a cold start or under
+    // memory pressure. Such a read is taken again briefly rather than planned on without the page.
+    const pagePending = (s: Snap | null) => !!s && !!active && BROWSER_PROCESS.test(active.process) && !s.elements.some((e) => e.role === 'Document');
     let snap = active && !active.minimized ? await this.cachedSnap(active) : null;
+    if (pagePending(snap)) snap = null;
     if (snap) cached = true;
     else if (active && !active.minimized) {
       snap = await read();
       // Chromium-based apps build their accessibility tree only once somebody asks, so the first answer can be empty.
-      for (let i = 0; i < 2 && snap && snap.elements.length < 3; i++) { await new Promise((r) => setTimeout(r, 300)); snap = await read(); }
+      for (let i = 0; i < 3 && snap && (snap.elements.length < 3 || pagePending(snap)); i++) { await new Promise((r) => setTimeout(r, 300)); snap = await read(); }
     }
     const uiaMs = performance.now() - t0;
     const chosen = o.appHwnd || o.displayId == null ? undefined : screen.getAllDisplays().find((d) => d.id === o.displayId);
@@ -165,13 +185,24 @@ export class LiveDesktop implements Desktop {
       if (x2 - x1 < 2 || y2 - y1 < 2) continue; marks.push({ n, r: norm([x1, y1, x2 - x1, y2 - y1]) });
     }
     const t1 = performance.now();
-    const g = await this.ask<{ jpeg: string | null; width: number; height: number; at: number; signature: number[] }>('capture:grab', { image, maxEdge: this.maxEdge, mask, marks });
+    const grab = () => this.ask<{ jpeg: string | null; width: number; height: number; at: number; signature: number[] }>('capture:grab', { image, maxEdge: this.maxEdge, mask, marks });
+    let g = await grab();
+    // A flat picture (the stream's first frame not delivered yet, a protected surface drawn black) is grabbed once more, and
+    // if still flat it is not given to the model as the screen (jpeg dropped; the controls are still read).
+    if (g.jpeg && isBlankSignature(g.signature)) { await new Promise((r) => setTimeout(r, 200)); g = await grab(); if (isBlankSignature(g.signature)) g = { ...g, jpeg: null }; }
+    // The window must still be the one whose controls were read, where it was read: if it moved, resized, closed or its
+    // handle went to another window during the read, the look is taken again once (never a picture of one place with the
+    // controls of another).
+    if (active && !active.minimized && !retried) {
+      const now = await this.window(active.hwnd), v = checkWindow(active, now, { allowMinimized: false });
+      if (!v.ok || v.changed.some((c) => c === 'moved' || c === 'resized')) { this.snapCache = null; return this.observe(o, true); }
+    }
     const frame: Frame = { ...g, region, marked: g.jpeg ? marks.map((m) => m.n) : [] };
     this.region = region; this.mask = active && snap ? { hwnd: active.hwnd, secure: snap.secure, signature: g.signature } : null;
     this.lastTimings = { uiaMs: Math.round(uiaMs), grabMs: Math.round(performance.now() - t1), cached, elements: snap?.elements.length ?? 0, truncated: !!snap?.truncated, timedOut: !!snap?.timedOut };
     // A complete read is kept for reuse while the window and the screen stay as they are.
     if (active && snap && !cached && !snap.timedOut && snap.elements.length >= 3) this.snapCache = { hwnd: active.hwnd, title: active.title, rect: active.rect, stream: this.streamFor, signature: g.signature, at: Date.now(), snap };
-    return { frame, windows: windows.filter((w) => !own.has(w.pid)), active, elements, truncated: snap?.truncated ?? false };
+    return { frame, windows: otherWindows(windows, own), active, elements, truncated: snap?.truncated ?? false };
   }
   /**
    * The cached read of this window, if it may be reused: same window, title and place, read under 3 s ago from the same
@@ -197,6 +228,8 @@ export class LiveDesktop implements Desktop {
       peek: async () => { if (!this.streamFor) throw new Error('Screen capture is not running.'); return (await this.ask<{ signature: number[] }>('capture:peek', null)).signature; },
       windows: () => this.windows(),
       ...(this.backgroundUia ? { snapshot: (hwnd: number) => this.helper.call<{ elements: UiElement[]; secure: Rect[] }>('elements', { hwnd, lane: 'background' }).catch(() => null) } : {}),
+      // Password fields only, on the read lane: the quick pre-capture mask for a window that just came to the front.
+      ...(this.backgroundUia ? { foreground: () => this.helper.call<number>('foreground').catch(() => null), window: (hwnd: number) => this.helper.call<WindowInfo | null>('window', { hwnd }).then((w) => (w && !(new Set(this.ownPids()).has(w.pid) && OWN_TITLE.test(w.title)) ? w : null), () => null), passwords: (hwnd: number) => this.helper.call<{ secure: Rect[] }>('passwords', { hwnd }).then((r) => r.secure, () => null) } : {}),
       knownMask: () => this.mask,
       still: async (secure) => {
         if (!this.streamFor) throw new Error('Screen capture is not running.');
@@ -215,19 +248,24 @@ export class LiveDesktop implements Desktop {
   async navigate(address: string, epoch: number, signal: AbortSignal): Promise<{ ok: boolean; detail: string }> {
     this.snapCache = null;
     const url = webAddress(address); if (!url) return { ok: false, detail: 'only web addresses (http, https or a site name such as youtube.com) can be opened this way' };
-    const own = new Set(this.ownPids()), usable = (w: WindowInfo) => BROWSERS.test(w.process) && !own.has(w.pid) && w.rect[2] > 200 && w.rect[3] > 150 && w.title.trim() !== '';
+    const own = new Set(this.ownPids());
+    // The browser in front, else Chrome (not minimized, then minimized), else another browser (windows/locate.ts). A minimized
+    // window reports a tiny rect; such a browser still counts.
+    const browser: WindowQuery = { process: BROWSERS, excludePids: own, minimized: 'include', minSize: [201, 151], where: (x) => x.title.trim() !== '' };
+    const prefer: WindowQuery[] = [{ where: (x) => x.foreground && x.title.trim() !== '' }, { process: /^chrome$/i, minimized: 'exclude' }, { process: /^chrome$/i }, { minimized: 'exclude' }, {}, { minimized: 'only' }];
+    const choose = (ws: WindowInfo[], tiers = prefer) => { const r = chooseWindow(ws, browser, { prefer: tiers }); return r.ok ? r.window : undefined; };
     let all = await this.windows(); if (signal.aborted) return { ok: false, detail: 'stopped' };
-    let w = all.find((x) => x.foreground && usable(x)) ?? all.find((x) => usable(x) && /^chrome$/i.test(x.process) && !x.minimized) ?? all.find((x) => usable(x) && /^chrome$/i.test(x.process)) ?? all.find((x) => usable(x) && !x.minimized) ?? all.find(usable);
-    // A minimized window reports a tiny rect; such a browser still counts.
-    w ??= all.find((x) => BROWSERS.test(x.process) && !own.has(x.pid) && x.minimized && x.title.trim() !== '');
+    let w = choose(all);
     let started = '';
     if (!w) {
       const r = await this.open('chrome', epoch, signal); if (signal.aborted) return { ok: false, detail: 'stopped' };
       if (!r.ok) return { ok: false, detail: `no browser was open and Chrome did not start: ${r.detail}` };
-      all = await this.windows(); w = all.find((x) => x.foreground && usable(x)) ?? all.find((x) => usable(x) && /^chrome$/i.test(x.process));
+      all = await this.windows(); w = choose(all, [{ where: (x) => x.foreground }, { process: /^chrome$/i }]);
       if (!w) return { ok: false, detail: 'Chrome started, but its window could not be found' }; started = 'Chrome was started; ';
     }
     const hwnd = w.hwnd, before = w.title, wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // Same window still (handle not closed or reused by another process) before anything is typed into it.
+    const valid = checkWindow(w, await this.window(hwnd), { allowMinimized: true }); if (!valid.ok) return { ok: false, detail: `${started}the browser window could not be used: ${valid.detail}` };
     if (!w.foreground || w.minimized) { if (!(await this.helper.act<boolean>('focusWindow', epoch, { hwnd }))) return { ok: false, detail: `${started}Windows would not bring the browser to the front` }; await wait(150); }
     if (signal.aborted) return { ok: false, detail: 'stopped' };
     await this.helper.act('press', epoch, { keys: 'ctrl+l', bound: hwnd }); await wait(80);
@@ -239,7 +277,8 @@ export class LiveDesktop implements Desktop {
     // Verify: the title changes as the page loads, and the address bar holds the address (read only, after it settles).
     const want = bare(url), host = want.split(/[/?#]/)[0], end = Date.now() + 8000; let title = before, shown: string | null = null;
     while (Date.now() < end && !signal.aborted) {
-      await wait(300); title = (await this.windows()).find((x) => x.hwnd === hwnd)?.title ?? title;
+      await wait(300); const v = checkWindow(w, await this.window(hwnd), { allowMinimized: true });
+      if (!v.ok) return { ok: false, detail: `${started}the browser window ${v.detail.replace(/^the window /, '')}` }; title = v.window.title;
       if (title !== before && !/^(?:untitled|new tab|loading)/i.test(title)) break;
     }
     if (signal.aborted) return { ok: false, detail: 'stopped' };
@@ -264,18 +303,18 @@ export class LiveDesktop implements Desktop {
     if (url) await this.helper.act('launch', epoch, { url });
     else {
       // The app itself, not any window that merely mentions its name (a browser tab, a file in an editor).
-      const open = before.find((w) => isWindowOf(w, name)); if (open && !new Set(this.ownPids()).has(open.pid)) { if (await this.helper.act<boolean>('focusWindow', epoch, { hwnd: open.hwnd })) return { ok: true, detail: `it was already open ("${open.title}") and is in front now` }; }
+      const open = windowOfApp(before, name, this.ownPids()); if (open) { if (await this.helper.act<boolean>('focusWindow', epoch, { hwnd: open.hwnd })) return { ok: true, detail: `it was already open ("${open.title}") and is in front now` }; }
       app = await this.findApp(name, exact); if (!app) { this.apps = null; return { ok: false, detail: 'no installed app has that name' }; }
       await this.helper.act('launch', epoch, { appId: app.id });
     }
     const known = new Set(before.map((w) => w.hwnd)), own = new Set(this.ownPids()), end = Date.now() + 12_000;
     while (Date.now() < end && !signal.aborted) {
-      await new Promise((r) => setTimeout(r, 200)); const now = (await this.windows()).filter((w) => !own.has(w.pid)), fresh = now.find((w) => !known.has(w.hwnd) && w.rect[2] > 80), front = now.find((w) => w.foreground);
+      await new Promise((r) => setTimeout(r, 200)); const now = (await this.windows()).filter((w) => !own.has(w.pid)), fresh = ((r) => (r.ok ? r.window : undefined))(chooseWindow(now, { newSince: known, minimized: 'include', minSize: [81, 0] })), front = now.find((w) => w.foreground);
       if (fresh) { await new Promise((r) => setTimeout(r, 350)); if (!fresh.foreground) await this.helper.act('focusWindow', epoch, { hwnd: fresh.hwnd }); return { ok: true, detail: `"${fresh.title}" opened` }; }
       if (front && front.hwnd !== fg) return { ok: true, detail: `"${front.title}" is in front` };
       if (url && front && front.title !== before.find((w) => w.hwnd === front.hwnd)?.title) return { ok: true, detail: `the browser shows "${front.title}"` };
       // The address opened as a new tab in a browser window that stayed behind: its title changes, but nothing new appears.
-      const retitled = url ? now.find((w) => { const b = before.find((x) => x.hwnd === w.hwnd); return b && b.title !== w.title && !w.minimized && /^(?:chrome|msedge|firefox|brave|opera|vivaldi)$/i.test(w.process); }) : undefined;
+      const retitled = url ? now.find((w) => { const b = before.find((x) => x.hwnd === w.hwnd); return b && b.title !== w.title && !w.minimized && BROWSER_PROCESS.test(w.process); }) : undefined;
       if (retitled) { await this.helper.act('focusWindow', epoch, { hwnd: retitled.hwnd }).catch(() => {}); return { ok: true, detail: `the browser shows "${retitled.title}"` }; }
     }
     return { ok: false, detail: `asked Windows to open ${app?.name ?? url}, but no window appeared within 12 seconds` };

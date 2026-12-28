@@ -6,7 +6,8 @@ import { transformSync } from 'esbuild';
 import { afterAll, describe, expect, test } from 'vitest';
 import { LineParser, type Command } from '../../src/main/agent/commands';
 import * as current from '../../src/main/agent/prompt';
-import { hintBlock, resolve } from '../../src/main/agent/resolve';
+import { hintBlock, resolve, type Resolution } from '../../src/main/agent/resolve';
+import { CHOICE_MAX_TOKENS, CHOICE_SYSTEM, CHOICE_TEMPERATURE, choiceBase, choicePrompt, choiceSchema, hasChoice, readChoice } from '../../src/main/agent/choose';
 import { TaskContext } from '../../src/main/agent/task-context';
 import { hear } from '../../src/main/voice/intent';
 import { SAMPLING } from '../../src/main/providers/ollama';
@@ -121,7 +122,7 @@ img.src = ${JSON.stringify('file:///' + png.replace(/\\/g, '/'))};</script></bod
   return { jpeg: readFileSync(jpg).toString('base64'), width, height };
 }
 
-async function promptFor(c: Case, f: Fixture): Promise<{ system: string; user: string; image: string | null; hints: string }> {
+async function promptFor(c: Case, f: Fixture): Promise<{ system: string; user: string; image: string | null; hints: string; resolution: Resolution | null; instruction: string }> {
   const P: typeof current = MODE === 'before' ? await import(/* @vite-ignore */ 'file:///' + resolvePath('test-results/planner-before/prompt.ts').replace(/\\/g, '/')) : current;
   const task = new TaskContext(), now = Date.now(); let n = 0;
   for (const s of [...(c.before ?? []), c.say]) hear(task, { id: `s${++n}`, utt: 'typed', raw: s, normalized: s, final: true, at: now - (10 - n) * 4000, by: 'final' }, 'voice');
@@ -129,15 +130,16 @@ async function promptFor(c: Case, f: Fixture): Promise<{ system: string; user: s
   if (MODE === 'after') for (const p of played) task.select('video', p);
   task.setApp({ hwnd: f.active.hwnd, title: f.active.title, process: f.active.process, ...(f.url && !/^chrome:/.test(f.url) ? { url: f.url } : {}) });
   const marked = P.listed(f.elements, P.LIST_CAP), pic = picture(f, marked);
-  const hints = MODE === 'after' ? hintBlock(resolve({ instruction: task.current(), elements: f.elements, active: f.active, url: task.app.url, played: task.played(), channel: task.channelAsked(), visible: marked })) : '';
+  const resolution = MODE === 'after' ? resolve({ instruction: task.current(), elements: f.elements, active: f.active, url: task.app.url, played: task.played(), channel: task.channelAsked(), visible: marked }) : null;
+  const hints = resolution ? hintBlock(resolution) : '';
   const system = P.systemPrompt({ guide: false, space: 'norm1000', image: !!pic, custom: '' });
   const frame = { at: now, jpeg: pic?.jpeg ?? null, width: pic?.width ?? 1366, height: pic?.height ?? 768, region: f.active.rect, signature: [], marked: pic ? marked : [] };
   const user = P.turnPrompt({ startedAt: now - 20_000, task: c.before?.[0] ?? c.say, updates: [], context: task.promptBlock(), ...(hints ? { hints } : {}), turn: (c.before?.length ?? 0) + 1, frame, windows: [f.active], active: f.active, elements: f.elements, truncated: false, results: c.results ?? [], notes: [], history: [], compact: true } as Parameters<typeof current.turnPrompt>[0]);
-  return { system, user, image: pic?.jpeg ?? null, hints };
+  return { system, user, image: pic?.jpeg ?? null, hints, resolution, instruction: task.current() };
 }
 
-async function chat(system: string, user: string, image: string | null) {
-  const t = Date.now(), r = await fetch(`${BASE}/api/chat`, { method: 'POST', body: JSON.stringify({ model: MODEL, stream: false, think: false, keep_alive: '2m', options: { num_ctx: 8192, num_predict: 400, ...SAMPLING }, messages: [{ role: 'system', content: system }, { role: 'user', content: user, ...(image ? { images: [image] } : {}) }] }) });
+async function chat(system: string, user: string, image: string | null, o: { schema?: Record<string, unknown>; temperature?: number; maxTokens?: number } = {}) {
+  const t = Date.now(), r = await fetch(`${BASE}/api/chat`, { method: 'POST', body: JSON.stringify({ model: MODEL, stream: false, think: false, keep_alive: '2m', options: { num_ctx: 8192, num_predict: o.maxTokens ?? 400, ...SAMPLING, ...(o.temperature !== undefined ? { temperature: o.temperature } : {}) }, ...(o.schema ? { format: o.schema } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content: user, ...(image ? { images: [image] } : {}) }] }) });
   const j = await r.json(); return { ms: Date.now() - t, text: String(j.message?.content ?? ''), promptTokens: j.prompt_eval_count as number, outTokens: j.eval_count as number };
 }
 
@@ -150,23 +152,37 @@ describe.skipIf(!RUN || !reachable)('planner trials with the real Qwen3.5-2B', (
     let pass = 0, runsOk = 0, runs = 0; const lines: string[] = [];
     for (const c of CASES) {
       if (ONLY.length && !ONLY.includes(c.name)) continue;
-      const f = fx(c.fixture); if (!f) { report.cases.push({ name: c.name, skipped: `no fixture ${c.fixture}` }); lines.push(`SKIP ${c.name} (no fixture)`); continue; }
+      const f = fx(c.fixture); if (!f) { report.cases.push({ name: c.name, group: c.group, status: 'not executed', reason: `no captured observation "${c.fixture}"` }); lines.push(`NOT EXECUTED ${c.name} (no fixture ${c.fixture})`); continue; }
       const p = await promptFor(c, f), out: unknown[] = []; let ok = 0;
       for (let r = 0; r < REPS; r++) {
-        const res = await chat(p.system, p.user, p.image), parser = new LineParser(), cmds = [...parser.push(res.text), ...parser.end()];
+        // Production order (orchestrator.ts plan → choose): with checked options, Qwen first picks one (agent/choose.ts, the
+        // same prompt, schema and temperature); 0 or an unreadable reply → the free planning request, as in the app.
+        let choice: { option: number; reply: string; ms: number } | null = null, picked: Command[] | null = null;
+        if (hasChoice(p.resolution)) {
+          const cr = await chat(CHOICE_SYSTEM, choicePrompt(choiceBase(p.user, p.hints), p.resolution, p.instruction), p.image, { schema: choiceSchema(p.resolution), temperature: CHOICE_TEMPERATURE, maxTokens: CHOICE_MAX_TOKENS });
+          const got = readChoice(cr.text, p.resolution); choice = { option: got?.option ?? 0, reply: cr.text.slice(0, 60), ms: cr.ms }; picked = got?.commands ?? null;
+        }
+        const res = picked ? { ms: choice!.ms, text: picked.map((x) => JSON.stringify(x)).join('\n'), promptTokens: 0, outTokens: 0 } : await chat(p.system, p.user, p.image);
+        const parser = new LineParser(), cmds = picked ?? [...parser.push(res.text), ...parser.end()];
         const first = cmds.find((x) => !['say', 'note', 'wait'].includes(x.op));
         // The gate's first check: #N must name a control of this observation.
         const badId = cmds.some((x) => { const e = 'at' in x && x.at && typeof x.at === 'object' && 'el' in x.at ? x.at.el : x.op === 'set' ? x.el : -1; return e >= f.elements.length; });
         const good = !!first && !badId && c.ok(first, cmds, f); if (good) ok++;
-        out.push({ ok: good, text: res.text.trim().slice(0, 600), first: first ?? null, rejected: parser.rejected, ms: res.ms, promptTokens: res.promptTokens, outTokens: res.outTokens });
+        out.push({ ok: good, text: res.text.trim().slice(0, 600), first: first ?? null, rejected: parser.rejected, ms: res.ms, promptTokens: res.promptTokens, outTokens: res.outTokens, choice, options: p.resolution?.candidates.map((x) => x.line) ?? [] });
       }
       runs += REPS; runsOk += ok; const passed = ok * 2 > REPS; if (passed) pass++;
-      report.cases.push({ name: c.name, group: c.group, fixture: c.fixture, say: c.say, passed, correctRuns: ok, reps: REPS, image: !!p.image, hints: p.hints, runs: out, promptChars: p.user.length + p.system.length });
+      const firsts = (out as { first: Command | null; ok: boolean }[]);
+      report.cases.push({ name: c.name, group: c.group, fixture: c.fixture, say: c.say, status: passed ? 'passed' : 'failed', passed, correctRuns: ok, reps: REPS,
+        correctAction: c.ok.toString().replace(/\s+/g, ' ').slice(0, 300), actualActions: firsts.map((o) => (o.first ? JSON.stringify(o.first).slice(0, 200) : 'no command')),
+        failureReason: passed ? null : firsts.filter((o) => !o.ok).map((o) => (o.first ? `chose ${o.first.op}` : 'no valid command')).join('; '), recovery: 'n/a: single-turn benchmark (no second turn is run)',
+        image: !!p.image, hints: p.hints, runs: out, promptChars: p.user.length + p.system.length });
       lines.push(`${passed ? 'PASS' : 'FAIL'} ${ok}/${REPS} ${c.name}: ${(out as { text: string }[]).map((o) => JSON.stringify(o.text.split('\n')[0])).join(' | ')}`);
     }
-    const total = report.cases.filter((x) => !(x as { skipped?: string }).skipped).length;
-    report.summary = { casesPassed: pass, cases: total, runsCorrect: runsOk, runs };
-    console.log(`${MODE}: ${pass}/${total} cases, ${runsOk}/${runs} runs\n${lines.join('\n')}`);
-    expect(total).toBeGreaterThan(0);
+    const st = (s: string) => report.cases.filter((x) => (x as { status?: string }).status === s).length, expected = ONLY.length ? ONLY.length : CASES.length;
+    const total = st('passed') + st('failed');
+    report.summary = { expectedCases: expected, executed: total, passed: st('passed'), failed: st('failed'), skipped: 0, notExecuted: st('not executed'), casesPassed: pass, runsCorrect: runsOk, runs };
+    console.log(`${MODE}: ${pass}/${total} cases executed of ${expected} expected (${st('not executed')} not executed), ${runsOk}/${runs} runs\n${lines.join('\n')}`);
+    // A benchmark with cases left out is not a complete benchmark: every expected case must run.
+    expect(st('not executed'), lines.filter((l) => l.startsWith('NOT EXECUTED')).join('\n')).toBe(0);
   }, 3_600_000);
 });

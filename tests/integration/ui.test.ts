@@ -75,7 +75,8 @@ test('scope: Work, Sessions and Settings only; REA and Craft Anything have no pa
   await inApp((t) => t.openWorkspace('rebuild')); await vi.waitFor(async () => expect(await ws.locator('h1').textContent()).toBe('Work'));
   await inApp((t) => t.openWorkspace('settings:engines')); await vi.waitFor(async () => expect(await ws.getByRole('tab', { name: 'Integrations' }).getAttribute('aria-selected')).toBe('true'));
   expect(await ws.getByRole('tab').allTextContents()).toEqual(['Model', 'Privacy', 'Voice', 'Control', 'Memory', 'Look', 'Integrations']);
-  expect(await ws.getByText('REA', { exact: false }).count()).toBeGreaterThan(0); expect(await ws.getByText('Craft Anything', { exact: false }).count()).toBeGreaterThan(0);
+  // REA and Craft Anything were removed (owner directive, 28 Dec; docs/REA_CRAFT_REMOVAL.md): no page, tab or text names them.
+  expect(await ws.getByText(/\bREA\b/).count()).toBe(0); expect(await ws.getByText('Craft Anything', { exact: false }).count()).toBe(0);
   await inApp((t) => t.openWorkspace('work'));
 });
 const panelVisible = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('view=panel'))!.isVisible());

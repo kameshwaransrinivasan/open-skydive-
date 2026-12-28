@@ -60,3 +60,10 @@ test('SPIDY link: a real named pipe; the token is required; requests reach the s
   await expect(bridgeCall(token, 'format', {}, pipe)).rejects.toThrow(/Unknown/);
   expect(got).toEqual(['Open Notepad', 'STOP']); expect(bridge.info()).toMatchObject({ requests: 4, refused: 1, running: true });
 });
+
+test('a sidecar can run at a set OS priority (the STT recognizer runs above normal so the voice stays responsive under load)', async () => {
+  const { JsonlProcess } = await import('../../src/main/spidy/sidecar');
+  const { constants, getPriority } = await import('node:os');
+  const p = new JsonlProcess('probe', process.execPath, ['-e', 'setTimeout(() => {}, 5000)']); p.priority = constants.priority.PRIORITY_ABOVE_NORMAL; p.start();
+  try { expect(getPriority(p.pid!)).toBe(constants.priority.PRIORITY_ABOVE_NORMAL); } finally { await p.stop(500); }
+});

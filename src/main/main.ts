@@ -6,7 +6,9 @@ import { speedProfile } from './providers/speed';
 import { LOCAL_DEFAULTS, type Attachment, type Confirmation, type Drawing, type LocalLimits, type ModelConfig, type OllamaStatus, type OverlayUpdate, type PanelState, type Rect, type Settings } from '../shared/types';
 import { LiveDesktop } from './agent/desktop-live';
 import { isStop } from './agent/decide';
-import { Orchestrator, pick } from './agent/orchestrator';
+import { clearMarks, countMarks } from '../shared/marks';
+import { Orchestrator } from './agent/orchestrator';
+import { frontWindow, otherWindows, pick } from './windows/locate';
 import { VisualObserver } from './agent/observer';
 import { Helper } from './helper';
 import * as ollama from './providers/ollama';
@@ -36,7 +38,7 @@ async function start() {
   const roles = new Map<number, Role>(); const overlays = new Map<number, BrowserWindow>(); let panel: BrowserWindow, capture: BrowserWindow, workspace: BrowserWindow | null = null, tray: Tray, quitting = false, tab = 'work';
   let drawings: Drawing[] = [], cursor: OverlayUpdate['cursor'], draftTimer: NodeJS.Timeout | null = null, idleCapture: NodeJS.Timeout | null = null, panelAnswerTimer: NodeJS.Timeout | null = null;
   const pending = new Map<string, (ok: boolean) => void>();
-  const state: PanelState = { run: 'idle', status: '', captureActive: false, confirmation: null, answer: '', error: '', sessionId: null, modelLabel: '', modelLocal: true, ready: { model: false, consent: false }, shortcut: store.settings.shortcut, theme: store.settings.theme, muted: store.settings.micMuted, wake: 'OFF', listening: false, heard: null };
+  const state: PanelState = { run: 'idle', status: '', captureActive: false, confirmation: null, answer: '', error: '', sessionId: null, modelLabel: '', modelLocal: true, ready: { model: false, consent: false }, shortcut: store.settings.shortcut, theme: store.settings.theme, muted: store.settings.micMuted, wake: 'OFF', listening: false, heard: null, marks: { drawings: 0, pointers: 0, notes: 0 } };
   const memory = new MemoryStore(store.dir);
   if (store.removed.length) setTimeout(() => push({ answer: `SPIDY COMPUTER now runs only ${QWEN_LABEL} on this computer, so these model settings were removed: ${store.removed.map((m) => `${m.label} (${m.kind}, ${m.model})`).join(', ')}. Any API keys saved for them are still in Windows Credential Manager; delete them there if you no longer need them.` }), 3000);
 
@@ -68,7 +70,7 @@ async function start() {
     if (panel.isVisible()) { const h = panelHome(); panel.setPosition(h.x, h.y); }
   };
   function paint(u: OverlayUpdate) {
-    if (u.drawings) drawings = u.drawings; if (u.cursor) cursor = u.cursor; const any = drawings.length > 0 || (cursor?.visible && store.settings.overlay.companion);
+    if (u.drawings) { drawings = u.drawings; push({ marks: countMarks(drawings) }); } if (u.cursor) cursor = u.cursor; const any = drawings.length > 0 || (cursor?.visible && store.settings.overlay.companion);
     for (const d of screen.getAllDisplays()) { const w = overlays.get(d.id); if (!w || w.isDestroyed()) continue; if (any && !w.isVisible()) w.showInactive(); send('overlay', { drawings, cursor: cursor ? { ...cursor, visible: cursor.visible && store.settings.overlay.companion } : undefined, style: store.settings.overlay, origin: physical(d), scale: d.scaleFactor }, w); }
     if (!any) setTimeout(() => { if (!drawings.length && !cursor?.visible) for (const w of overlays.values()) if (!w.isDestroyed()) w.hide(); }, 500);
   }
@@ -133,7 +135,7 @@ async function start() {
     const s = store.settings; if (!s.consent.screen || !s.consent.control) { push({ error: 'SPIDY COMPUTER needs your permission to see and control the screen.' }); openWorkspace('settings:privacy'); return false; }
     if (idleCapture) clearTimeout(idleCapture); push({ answer: '', error: '' });
     // Give the keyboard back to the app the person was in, so the first keystroke lands there and not in our panel.
-    if (!agent.active) { const own = new Set(app.getAppMetrics().map((m) => m.pid)), top = (await live.windows()).find((w) => !w.minimized && !own.has(w.pid)); if (top && panel.isFocused()) { panel.blur(); await helper.act('focusWindow', helper.epoch, { hwnd: top.hwnd }).catch(() => {}); } }
+    if (!agent.active) { const own = app.getAppMetrics().map((m) => m.pid), top = frontWindow(await live.windows(), own); if (top && panel.isFocused()) { panel.blur(); await helper.act('focusWindow', helper.epoch, { hwnd: top.hwnd }).catch(() => {}); } }
     return true;
   };
   /** Typed (panel) and SPIDY-link words: classified like spoken ones (follow-up, correction, new task) by the voice session. */
@@ -192,7 +194,7 @@ async function start() {
    */
   const echoGuard = async () => {
     if (!stt.listening || !store.settings.voice.pauseForMedia) return;
-    const last = agent.ledger.records.at(-1), front = (await live.windows()).find((w) => w.foreground);
+    const last = agent.ledger.records.at(-1), front = frontWindow(await live.windows(), app.getAppMetrics().map((m) => m.pid));
     if (!last || !front || !mayStartMedia(last.kind, `${front.process} ${front.title}`)) return;
     // In wake mode the microphone stays open but the session closes: only “Hey Spidy …” (or stop) is heard over the media.
     if (voice.listenMode === 'wake') { voice.closeSession('closed'); push({ status: 'Media is playing: say “Hey Spidy” before the next command.' }); return; }
@@ -269,7 +271,7 @@ async function start() {
     ollamaPull: async (c) => { const m = cleanModel(c); await ollama.pull(m, (p) => send('ollamaPull', { model: m.model, status: String(p.status ?? ''), completed: p.completed, total: p.total }, workspace)); return ollama.status(m); },
     instruct: (t, att) => instruct(t, { via: 'text' }, checkAttachments(att)), stop: () => stopAll('Stopped'), resumeTask: () => agent.resume(), setMute: (on) => setMute(on === true), listen: (on) => listen(on === true), endSession: async () => { await stopAll('Session closed'); paint({ drawings: [] }); agent.newSession(); push({ answer: '', error: '', sessionId: null, run: 'idle', status: '' }); hidePanel(); },
     minimizePanel: () => { panel.hide(); push({ status: '' }); },
-    clearOverlay: (what) => paint({ drawings: drawings.filter((d) => (what === 'all' ? false : what === 'drawings' ? !['box', 'circle', 'line'].includes(d.kind) : what === 'pointers' ? !['arrow', 'pointer'].includes(d.kind) : !['label', 'step'].includes(d.kind))), ...(what === 'pointers' || what === 'all' ? { cursor: { x: 0, y: 0, ms: 0, visible: false } } : {}) }),
+    clearOverlay: (what) => { if (!['drawings', 'pointers', 'notes', 'all'].includes(what)) return; agent.forgetMarks(what); paint({ drawings: clearMarks(drawings, what), ...(what === 'pointers' || what === 'all' ? { cursor: { x: 0, y: 0, ms: 0, visible: false } } : {}) }); },
     memoryList: () => memory.list(), memoryAdd: (t) => { const l = memory.add(t, 'person'); sendMemory(); return l; }, memoryEdit: (id, t) => { const l = memory.edit(id, t); sendMemory(); return l; }, memoryDelete: (id) => { const l = memory.remove(id); sendMemory(); return l; }, memoryReset: () => { const l = memory.reset(); sendMemory(); return l; },
     voiceStatus: async () => ({ wake: { state: wake.state, phrases: wake.phrases, wakes: wake.wakes, lastScore: wake.lastScore, engineFound: wake.engineFound, root: wake.root }, stt: { engineFound: stt.engineFound, root: stt.root, listening: stt.listening, loaded: stt.alive, loadMs: stt.info.loadMs ?? null, rssMb: stt.info.rssMb ?? null, device: stt.info.device ?? null } }),
     bridgeInfo: () => bridge.info(), newSession: () => { agent.newSession(); push({ answer: '', error: '', sessionId: null, run: 'idle', status: '' }); }, answerConfirmation: (id, ok) => pending.get(id)?.(ok === true),
@@ -281,7 +283,7 @@ async function start() {
     dragPanel: (phase) => { const c = screen.getCursorScreenPoint(); if (phase === 'start') drag = { x: c.x, y: c.y, wx: panel.getPosition()[0] }; else if (drag && phase === 'move') panel.setPosition(drag.wx + c.x - drag.x, panel.getPosition()[1]); else if (drag) { drag = null; const a = screen.getDisplayNearestPoint(c).workArea, r = (c.x - a.x) / a.width; saved(store.update({ panelPosition: r < 0.33 ? 'left' : r > 0.67 ? 'right' : 'center' })); const h = panelHome(screen.getDisplayNearestPoint(c)); panel.setPosition(h.x, h.y); } },
     openWorkspace: (t) => openWorkspace(String(t)), openPanel: showPanel, dismissAnswer: () => push({ answer: '', error: '' }),
     sessions: () => store.sessions(), deleteSession: (id) => { if (agent.session?.id === id) { if (agent.active) throw new Error('Stop this session first.'); agent.newSession(); } store.deleteSession(id); return store.sessions(); }, continueSession: (id) => { const s = store.session(id); if (s) { if (agent.active) throw new Error('Stop the current task first.'); agent.resumeSession(s); push({ sessionId: s.id, answer: '', error: '' }); showPanel(); } },
-    openApps: async () => { const own = new Set(app.getAppMetrics().map((m) => m.pid)); return (await live.windows()).filter((w) => !own.has(w.pid)); },
+    openApps: async () => otherWindows(await live.windows(), app.getAppMetrics().map((m) => m.pid)),
     removeDrawing: (id) => paint({ drawings: drawings.filter((d) => d.id !== id) }), overlayHit: () => {},
   };
   const PANEL_API = new Set<Name>(['boot', 'instruct', 'stop', 'newSession', 'answerConfirmation', 'draft', 'hidePanel', 'panelHit', 'dragPanel', 'openWorkspace', 'dismissAnswer', 'resumeTask', 'setMute', 'listen', 'endSession', 'minimizePanel', 'clearOverlay']), OVERLAY_API = new Set<Name>(['removeDrawing', 'overlayHit']);
@@ -305,5 +307,5 @@ async function start() {
   const route = (argv: string[]) => (argv.includes('--settings') ? openWorkspace('settings') : showPanel()); app.on('second-instance', (_e, argv) => route(argv));
   if (!store.settings.consent.screen || !store.settings.models.length) openWorkspace('settings:privacy'); else route(process.argv);
   app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(`${NAME} closed`); void wake.stop(); void stt.close(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
-  if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, wake, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, api, setMute };
+  if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, wake, stt, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, api, setMute };
 }

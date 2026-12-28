@@ -90,9 +90,11 @@ test('clear can target pointers, notes, drawings or all', () => {
     { id: 'b', kind: 'box', rect: [0, 0, 5, 5] }, { id: 'p', kind: 'pointer', at: [1, 1] }, { id: 'n', kind: 'label', at: [2, 2], label: 'x' },
     { id: 'a', kind: 'arrow', from: [0, 0], to: [1, 1] }, { id: 's', kind: 'step', at: [3, 3], n: 1 },
   ];
-  expect(afterClear(d, 'pointers').map((x) => x.id)).toEqual(['b', 'n', 'a', 's']);
-  expect(afterClear(d, 'notes').map((x) => x.id)).toEqual(['b', 'p', 'a', 's']);
-  expect(afterClear(d, 'drawings').map((x) => x.id)).toEqual(['p', 'n']);
+  // Groups as defined in the 82-feature matrix (VIS-10 boxes, circles, lines; VIS-11 arrows and the pointer; VIS-12 labels
+  // and steps), the same as the panel's buttons. The agent's old grouping (arrows and steps under "drawings") disagreed.
+  expect(afterClear(d, 'pointers').map((x) => x.id)).toEqual(['b', 'n', 's']);
+  expect(afterClear(d, 'notes').map((x) => x.id)).toEqual(['b', 'p', 'a']);
+  expect(afterClear(d, 'drawings').map((x) => x.id)).toEqual(['p', 'n', 'a', 's']);
   expect(afterClear(d, 'all')).toEqual([]);
 });
 

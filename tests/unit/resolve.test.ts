@@ -27,7 +27,12 @@ test('intent from Tanglish and English words', () => {
   expect(parseIntent('Save pannu')).toMatchObject({ kind: 'save' });
   expect(parseIntent('Indha video title enna?')).toMatchObject({ kind: 'question' });
   expect(parseIntent('Video-a pause pannu')).toMatchObject({ kind: 'click', target: 'Pause' });
-  expect(parseIntent('History section click pannu')).toMatchObject({ kind: 'click', target: 'History section' });
+  expect(parseIntent('History section click pannu')).toMatchObject({ kind: 'click', target: 'History' }); // "section", "file", "folder" name the kind of thing, not its name
+  expect(parseIntent('Wikipedia open pannu')).toMatchObject({ kind: 'go_site', site: 'wikipedia.org' }); // not "Wikipedi" + Tanglish "-a"
+  expect(parseIntent('YouTube-a open pannu')).toMatchObject({ kind: 'go_site', site: 'youtube.com' });
+  expect(parseIntent('Downloads folder open pannu')).toMatchObject({ kind: 'click', target: 'Downloads', open: true });
+  expect(parseIntent('Budget 2026 file open pannu')).toMatchObject({ kind: 'click', target: 'Budget 2026', open: true });
+  expect(parseIntent('File menu open pannu')).toMatchObject({ kind: 'click', target: 'File' });
 });
 
 test('names: exact, contained and word-overlap matches; unrelated names score 0', () => {
@@ -273,4 +278,34 @@ test('every suggestion on every fixture parses, and each #N names a usable on-sc
       if (c.el !== undefined) { expect(targetCheck(els[c.el], chrome(t))).toBeNull(); expect(c.target?.id).toBe(els[c.el].id); }
     }
   }
+});
+
+test('search results for a channel name are not the channel page: the result card is clicked, not done', () => {
+  const els = [e('TabItem', 'All', { state: 'Selected' }), e('TabItem', 'Videos'), e('Hyperlink', 'AI with Thiru @AI_with_Thiru•61.5K subscribers Master Data Science', { value: 'https://www.youtube.com/@AI_with_Thiru' }), e('Text', 'Latest from AI with Thiru')];
+  const r = resolve({ instruction: 'AI with Thiru channel open pannu', elements: els, active: win('AI with Thiru - YouTube - Google Chrome'), url: 'https://www.youtube.com/results?search_query=AI+with+Thiru' });
+  expect(r.satisfied).toBeUndefined(); expect(r.candidates[0].line).toBe('click #2');
+});
+test('"open" on a file in File Explorer is a double click; a menu named the same way is one click', () => {
+  const els = [e('ListItem', 'Budget 2026.xlsx'), e('ListItem', 'Invoice 104.pdf'), e('MenuItem', 'File')];
+  expect(resolve({ instruction: 'Budget 2026 file open pannu', elements: els, active: win('Reports - File Explorer', 'explorer') }).candidates[0].line).toBe('double #0');
+  expect(resolve({ instruction: 'File menu open pannu', elements: els, active: win('notes.txt - Notepad', 'Notepad') }).candidates[0].line).toBe('click #2');
+});
+test('a link named only by its age or duration is not offered as a video', () => {
+  const els = [e('Hyperlink', '3 days ago', { value: 'https://www.youtube.com/watch?v=aaa' }), e('Hyperlink', 'LLM Basics Explained 27 minutes', { value: 'https://www.youtube.com/watch?v=bbb' })];
+  expect(videoTiles(els).map((t) => t.name)).toEqual(['LLM Basics Explained 27 minutes']);
+});
+test('Excel 2016 Name Box with no name (automation id 1001) and an unlisted standard folder in File Explorer', () => {
+  const xl = [e('ComboBox', '', { automationId: '13' }), e('Edit', '', { automationId: '1001' }), e('DataItem', 'A1'), e('DataItem', 'B4')];
+  expect(resolve({ instruction: 'B5 la 2000 type pannu', elements: xl, active: win('Sales.csv - Excel', 'EXCEL') }).candidates[0].line).toBe('set #1 "B5"\npress enter\ntype "2000"\npress enter');
+  expect(resolve({ instruction: 'B5 la 2000 type pannu', elements: xl, active: win('notes.txt - Notepad', 'Notepad') }).candidates).toEqual([]);
+  const ex = [e('Edit', 'Address Bar'), e('ListItem', 'Budget 2026.xlsx')];
+  expect(resolve({ instruction: 'Downloads folder open pannu', elements: ex, active: win('Reports - File Explorer', 'explorer') }).candidates[0].line).toBe('set #0 "Downloads"\npress enter');
+  expect(resolve({ instruction: 'Downloads folder open pannu', elements: [...ex, e('TreeItem', 'Downloads')], active: win('Reports - File Explorer', 'explorer') }).candidates[0].line).toBe('click #2');
+});
+test('the kind of control named ("Shorts tab") is preferred over links of the same name', () => {
+  const els = [e('Hyperlink', 'Shorts'), e('Hyperlink', 'Shorts'), e('TabItem', 'Shorts'), e('Button', 'Sign in'), e('Hyperlink', 'Sign in')];
+  const shorts = resolve({ instruction: 'Shorts tab click pannu', elements: els, active: win('AI with Thiru - YouTube - Google Chrome') });
+  expect(shorts.candidates.map((c) => c.line)).toEqual(['click #2']);
+  expect(resolve({ instruction: 'Shorts click pannu', elements: els, active: win('AI with Thiru - YouTube - Google Chrome') }).candidates.length).toBe(3); // no kind named: all three
+  expect(resolve({ instruction: 'click the Sign in button', elements: els, active: win('YouTube - Google Chrome') }).candidates.map((c) => c.line)).toEqual(['click #3']);
 });

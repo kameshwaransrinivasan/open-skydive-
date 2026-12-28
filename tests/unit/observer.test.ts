@@ -9,12 +9,12 @@ const win = (hwnd: number, title: string): WindowInfo => ({ hwnd, title, process
 /** A fake screen: `sig` is what the stream shows, `title` the window in front. Counts the reads made. */
 function fake(o: { uia?: boolean; mask?: boolean } = {}) {
   const s = {
-    sig: screen(10), title: 'New Tab - Google Chrome', secure: [] as Rect[], peeks: 0, stills: 0, snaps: 0, lastSecure: undefined as Rect[] | null | undefined,
+    sig: screen(10), title: 'New Tab - Google Chrome', hwnd: 7, secure: [] as Rect[], peeks: 0, stills: 0, snaps: 0, lastSecure: undefined as Rect[] | null | undefined,
     src: null as unknown as ObserverSource,
   };
   s.src = {
     peek: async () => { s.peeks++; return s.sig; },
-    windows: async () => [win(7, s.title)],
+    windows: async () => [win(s.hwnd, s.title)],
     ...(o.uia ? { snapshot: async () => { s.snaps++; return { elements: [{ id: '1.0', role: 'Hyperlink', name: s.title, rect: [0, 0, 10, 10], enabled: true } as UiElement], secure: s.secure }; } } : {}),
     ...(o.mask ? { knownMask: () => ({ hwnd: 7, secure: [[1, 2, 3, 4]] as Rect[], signature: screen(10) }) } : {}),
     still: async (secure) => { s.stills++; s.lastSecure = secure; return { jpeg: secure ? 'JPEG' : null, width: 1024, height: 576, at: 0, signature: s.sig }; },
@@ -36,6 +36,93 @@ test('keeps a frame only after the screen changes and then stops changing', asyn
   expect(l[1].diff).toBeGreaterThan(0.9); expect(l[1].seq).toBeGreaterThan(l[0].seq); expect(l[1].uia?.added).toEqual(['Hyperlink "YouTube - Google Chrome"']);
   for (let i = 0; i < 5; i++) { now += 250; await o.tick(); }
   expect(o.list()).toHaveLength(2); // a still screen adds nothing
+});
+
+test('a scroll while a small video plays (hover preview) is kept within about a second, despite the 5 s limit for video motion', async () => {
+  let now = 1000; const f = fake(), o = new VisualObserver(f.src, { manual: true, now: () => now });
+  let k = 0; const video = (s: number[]) => { const t = s.slice(); for (let i = 0; i < 300; i++) t[i] = (k * 37 + i) % 255; k++; return t; };
+  o.setMode('acting'); let page = screen(120); f.title = 'YouTube - Google Chrome'; f.sig = video(page);
+  for (let i = 0; i < 6; i++) { now += 250; f.sig = video(page); await o.tick(); }
+  const n0 = o.list().length;
+  page = screen(40); // the scroll: most of the screen moves at once; the preview keeps playing
+  for (let i = 0; i < 5; i++) { now += 250; f.sig = video(page); await o.tick(); }
+  expect(o.list().length).toBe(n0 + 1); expect(o.list().at(-1)!.diff).toBeGreaterThan(0.5);
+});
+
+test('a window switch is captured masked from the quick password search, before the full read; the full read fills the summary after', async () => {
+  let now = 1000, front = win(7, 'Notepad'), sig = screen(10); const order: string[] = []; let lastMask: Rect[] | null | undefined;
+  const src: ObserverSource = {
+    peek: async () => sig, windows: async () => [front],
+    passwords: async (hwnd) => { order.push(`passwords ${hwnd}`); return hwnd === 9 ? [[100, 200, 300, 30]] as Rect[] : []; },
+    snapshot: async (hwnd) => { order.push(`full ${hwnd}`); return { elements: [{ id: '1', role: 'Edit', name: 'Password', rect: [100, 200, 300, 30], enabled: true, password: true } as UiElement], secure: hwnd === 9 ? [[100, 200, 300, 30]] as Rect[] : [] }; },
+    still: async (secure) => { order.push('still'); lastMask = secure; return { jpeg: secure ? 'JPEG' : null, width: 1024, height: 576, at: now, signature: sig }; },
+  };
+  const o = new VisualObserver(src, { manual: true, now: () => now });
+  o.setMode('acting'); for (let i = 0; i < 3; i++) { now += 250; await o.tick(); }
+  order.length = 0; front = win(9, 'Sign in - Google Chrome'); sig = screen(150); now += 500; await o.tick();
+  expect(order.slice(0, 3)).toEqual(['passwords 9', 'still', 'full 9']); // the picture waits only for the password search
+  expect(lastMask).toEqual([[100, 200, 300, 30]]); // ...and the password field is masked in it
+  const f = o.list().at(-1)!; expect(f.title).toBe('Sign in - Google Chrome'); expect(f.jpeg).toBe('JPEG'); expect(f.uia?.count).toBe(1);
+  // The same window again (a scroll, say): the quick search is fresh for this picture too, and the full read follows it.
+  order.length = 0; sig = screen(60); for (let i = 0; i < 4; i++) { now += 250; await o.tick(); }
+  expect(order.indexOf('passwords 9')).toBeGreaterThanOrEqual(0); expect(order.indexOf('passwords 9')).toBeLessThan(order.indexOf('still'));
+  // The quick search failing never means an unmasked picture: the full read is used instead.
+  const o2 = new VisualObserver({ ...src, passwords: async () => null }, { manual: true, now: () => now }); front = win(7, 'Notepad'); sig = screen(10);
+  o2.setMode('acting'); for (let i = 0; i < 3; i++) { now += 250; await o2.tick(); }
+  order.length = 0; front = win(9, 'Sign in - Google Chrome'); sig = screen(150); now += 500; await o2.tick();
+  expect(order.indexOf('full 9')).toBeLessThan(order.indexOf('still')); expect(lastMask).toEqual([[100, 200, 300, 30]]);
+});
+
+test('a window switch is told from the foreground handle and that one window, not the whole window list (slow when an app hangs)', async () => {
+  let now = 1000, front = win(7, 'Notepad'), sig = screen(10), lists = 0;
+  const src: ObserverSource = {
+    peek: async () => sig, windows: async () => { lists++; return [front]; }, foreground: async () => front.hwnd, window: async (h) => (h === front.hwnd ? front : null),
+    passwords: async () => [], snapshot: async () => ({ elements: [], secure: [] }),
+    still: async (secure) => ({ jpeg: secure ? 'JPEG' : null, width: 1024, height: 576, at: now, signature: sig }),
+  };
+  const o = new VisualObserver(src, { manual: true, now: () => now });
+  o.setMode('acting'); for (let i = 0; i < 3; i++) { now += 250; await o.tick(); }
+  front = win(9, 'Calculator'); sig = screen(150); lists = 0; now += 250; await o.tick();
+  expect(o.list().at(-1)!.title).toBe('Calculator'); expect(lists).toBe(0); // seen, kept and confirmed without one list read
+  expect(Object.keys(o.stats().keepSteps)).toEqual(expect.arrayContaining(['pre', 'still', 'post']));
+});
+
+test('a window that comes to the front during the UI Automation read is not kept under the old name and mask; the next check keeps it', async () => {
+  let now = 1000, front = win(7, 'YouTube - Google Chrome'), sig = screen(10), switchDuringRead = false;
+  const src: ObserverSource = {
+    peek: async () => sig, windows: async () => [front],
+    snapshot: async (hwnd) => { if (switchDuringRead) { switchDuringRead = false; front = win(9, 'Windows - File Explorer'); sig = screen(200); } return { elements: [], secure: hwnd === 7 ? [[0, 0, 5, 5]] as Rect[] : [] }; },
+    still: async (secure) => ({ jpeg: secure ? 'JPEG' : null, width: 1024, height: 576, at: now, signature: sig }),
+  };
+  const o = new VisualObserver(src, { manual: true, now: () => now });
+  o.setMode('acting'); for (let i = 0; i < 3; i++) { now += 250; await o.tick(); } expect(o.list().map((x) => x.title)).toEqual(['YouTube - Google Chrome']);
+  sig = screen(60); switchDuringRead = true; // a change in Chrome; while its frame is read, Explorer comes to the front
+  for (let i = 0; i < 6; i++) { now += 250; await o.tick(); }
+  const l = o.list(); expect(l.some((f) => f.title === 'YouTube - Google Chrome' && f.signature[0] === 200)).toBe(false); // no Explorer picture named Chrome
+  expect(l.at(-1)!.title).toBe('Windows - File Explorer'); expect(o.stats().dropped).toBeGreaterThan(0);
+});
+
+test('another window in front is kept at the first check that sees it, without waiting for the screen to settle', async () => {
+  let now = 1000; const f = fake(), o = new VisualObserver(f.src, { manual: true, now: () => now });
+  o.setMode('acting'); for (let i = 0; i < 3; i++) { now += 250; await o.tick(); } expect(o.list()).toHaveLength(1);
+  f.title = 'Windows - File Explorer'; f.hwnd = 9; f.sig = screen(30);
+  now += 250; await o.tick(); // the 2 Hz window read is not due yet: the change itself asks which window is in front, and it is kept in this same check
+  expect(o.list().map((x) => x.title).at(-1)).toBe('Windows - File Explorer'); expect(o.list()).toHaveLength(2);
+});
+
+test('a change next to a playing video (the screen never settles) is still kept: at once for a new window, then at most every 5 s', async () => {
+  let now = 1000; const f = fake(), o = new VisualObserver(f.src, { manual: true, now: () => now });
+  o.setMode('acting'); for (let i = 0; i < 3; i++) { now += 250; await o.tick(); } expect(o.list()).toHaveLength(1);
+  // A video keeps a corner of the screen moving: every check differs a little from the last (never calm).
+  let k = 0; const video = (base: number) => { const s = screen(base); for (let i = 0; i < 400; i++) s[i] = (k * 37 + i) % 255; k++; return s; };
+  f.title = 'YouTube - Google Chrome'; f.sig = video(90);
+  const kept = () => o.list().filter((x) => x.phase === 'change').length;
+  for (let t = 0; t < 1500; t += 250) { now += 250; f.sig = video(90); await o.tick(); }
+  expect(kept()).toBe(2); expect(o.list().at(-1)!.title).toBe('YouTube - Google Chrome'); // the switch, kept within ~1 s though never calm
+  for (let t = 0; t < 3000; t += 250) { now += 250; f.sig = video(90); await o.tick(); }
+  expect(kept()).toBe(2); // the same window, still playing: not one frame per second
+  for (let t = 0; t < 3000; t += 250) { now += 250; f.sig = video(90); await o.tick(); }
+  expect(kept()).toBe(3); // ...but one every 5 s, so the ring still follows it
 });
 
 test('before and after frames per action, and the timeline reads in order with timestamps', async () => {
@@ -69,6 +156,16 @@ test('ring buffer: at most 24 frames and 60 seconds', async () => {
   for (let i = 0; i < 30; i++) { now += 1000; await o.beginAction(`a${i}`); }
   expect(o.list()).toHaveLength(24); expect(o.list()[0].actionId).toBe('a6');
   now += 61_000; expect(o.list()).toHaveLength(0); expect(o.timeline()).toEqual([]);
+});
+
+test('ring buffer: a byte cap drops the oldest frames, and always keeps the newest two (earlier + current)', async () => {
+  let now = 0; const f = fake(); const big = 'J'.repeat(400_000); f.src.still = async () => ({ jpeg: big, width: 1920, height: 1080, at: 0, signature: f.sig });
+  const o = new VisualObserver(f.src, { manual: true, now: () => now, maxBytes: 1_000_000 });
+  for (let i = 0; i < 10; i++) { now += 1000; await o.beginAction(`a${i}`); }
+  expect(o.memoryBytes().bytes).toBeLessThanOrEqual(1_000_000); expect(o.list()).toHaveLength(2); expect(o.list().map((x) => x.actionId)).toEqual(['a8', 'a9']);
+  const tiny = new VisualObserver(f.src, { manual: true, now: () => now, maxBytes: 10 });
+  for (let i = 0; i < 5; i++) { now += 1000; await tiny.beginAction(`b${i}`); }
+  expect(tiny.list()).toHaveLength(2); // never fewer than two, even over the cap
 });
 
 test('a stream that is not running is skipped quietly', async () => {
