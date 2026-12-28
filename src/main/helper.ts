@@ -16,6 +16,11 @@ export interface HelperTiming {
   cancelReason: string | null;
   injected: number; epoch: number; acting: boolean; hooks: boolean;
 }
+/**
+ * `lane: 'background'`: a low-priority read lane in the helper, for the observer's periodic UIA snapshots, so they never
+ * delay a read the executor is waiting on (elementRect, focused). Ignored for actions.
+ */
+export interface CallOptions { lane?: 'reads' | 'background' }
 export interface CancelResult { epoch: number; released: string[]; cancelAt: number; lastInjectAt: number; now: number }
 
 /** Reads have their own time limits inside the helper; this is only a net under them, for a helper that stops answering. */
@@ -47,7 +52,9 @@ export class Helper extends EventEmitter {
       child.stdin.on('error', () => {});
       createInterface({ input: child.stdout }).on('line', (line) => {
         let m: any; try { m = JSON.parse(line); } catch { return; }
-        if (typeof m.epoch === 'number') this.epoch = Math.max(this.epoch, m.epoch);
+        // A restarted helper counts epochs from its own start, so its ready event resets ours; otherwise every action would be refused.
+        if (m.event === 'ready' && typeof m.epoch === 'number') this.epoch = m.epoch;
+        else if (typeof m.epoch === 'number') this.epoch = Math.max(this.epoch, m.epoch);
         if (m.event) { if (m.event === 'ready') resolve({ hooks: m.hooks }); this.emit(m.event, m); return; }
         const p = this.pending.get(m.id); if (!p) return; this.pending.delete(m.id);
         if (m.ok) p.resolve(m.result); else p.reject(new HelperError(m.error.code, m.error.message));
@@ -59,15 +66,17 @@ export class Helper extends EventEmitter {
    * One request. Actions (`act.*`) have no client time limit: they end when done, refused, or cancelled by epoch.
    * Anything else is given up after `limitMs` (default 30 s) with code `timeout`; its late reply, if any, is dropped.
    */
-  call<T = any>(method: string, params: Record<string, unknown> = {}, limitMs = method.startsWith('act.') ? 0 : READ_LIMIT_MS): Promise<T> {
+  call<T = any>(method: string, params: Record<string, unknown> = {}, limitMs = method.startsWith('act.') ? 0 : READ_LIMIT_MS, opts: CallOptions = {}): Promise<T> {
     const child = this.child; if (!child) return Promise.reject(new HelperError('helper_exit', 'The desktop helper is not running.'));
+    // Actions always use the action lane; a background read is only a read.
+    const lane = opts.lane === 'background' && !method.startsWith('act.') ? { lane: 'background' } : {};
     const id = ++this.seq;
     return new Promise<T>((resolve, reject) => {
       let timer: NodeJS.Timeout | null = null;
       const done = () => { if (timer) clearTimeout(timer); };
       this.pending.set(id, { resolve: (v) => { done(); resolve(v); }, reject: (e) => { done(); reject(e); } });
       if (limitMs > 0) timer = setTimeout(() => { if (this.pending.delete(id)) reject(new HelperError('timeout', `The desktop helper did not answer ${method} within ${Math.round(limitMs / 1000)} s.`)); }, limitMs);
-      child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+      child.stdin.write(JSON.stringify({ id, method, params, ...lane }) + '\n');
     });
   }
   notify(method: string, params: Record<string, unknown>) { this.child?.stdin.write(JSON.stringify({ method, params }) + '\n'); }

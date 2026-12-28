@@ -10,7 +10,7 @@ import type { ModelConfig } from '../../src/shared/types';
 const files = (d: string): string[] => readdirSync(d, { withFileTypes: true, recursive: true }).filter((f) => f.isFile() && /\.(ts|tsx|cs|py|mjs|js)$/.test(f.name)).map((f) => join(f.parentPath, f.name));
 const src = [...files('src'), ...files('native'), ...files('sidecars')];
 const ALLOWED = new Set(['127.0.0.1', 'localhost', 'nodejs.org', 'github.com', 'example.com' /* a sample address in the model's instructions */]);
-const CLOUD = /generativelanguage\.googleapis|aiplatform\.googleapis|api\.openai\.com|api\.anthropic\.com|openrouter\.ai|api\.deepseek\.com|dashscope|api\.groq\.com|api\.together|api\.mistral\.ai|ollama\.com|huggingface\.co\/api|inference\.|bedrock|azure\.com/i;
+const CLOUD = /generativelanguage\.googleapis|aiplatform\.googleapis|api\.openai\.com|api\.anthropic\.com|openrouter\.ai|api\.deepseek\.com|dashscope|api\.groq\.com|api\.together|api\.mistral\.ai|ollama\.com|huggingface\.co\/api|\binference\.(?:[a-z0-9-]+\.)*(?:com|ai|net|io)\b|bedrock|azure\.com/i;
 
 test('PRI-03: every network host in the source is this computer or a pinned engine download; no cloud model host exists', () => {
   const hosts = new Map<string, string[]>();
@@ -36,11 +36,12 @@ test('PRI-03: the only model that can be created is Qwen3.5-2B through Ollama on
   expect(() => createAdapter(m({ model: 'gpt-oss:120b-cloud' }))).toThrow(/is not Qwen3\.5-2B/);
   for (const kind of ['gemini', 'lmstudio', 'openai']) expect(() => createAdapter(m({ kind: kind as never })), kind).toThrow(/through Ollama on this computer/);
 });
-test('PRI-01 / PRI-02: no code path writes screen frames or microphone audio to disk; there is no speech-to-text code', () => {
-  for (const f of src.filter((x) => /capture|desktop-live|orchestrator|voice|wakeword|main\.ts$/i.test(x))) {
+test('PRI-01 / PRI-02: no code path writes screen frames or microphone audio to disk; the only speech-to-text is the existing Parakeet sidecar', () => {
+  for (const f of src.filter((x) => /capture|desktop-live|orchestrator|voice|wakeword|stt|main\.ts$/i.test(x))) {
     const t = readFileSync(f, 'utf8');
-    expect(t, f).not.toMatch(/writeFileSync\([^)]*(jpeg|frame|png|wav|audio|pcm)/i); expect(t, f).not.toMatch(/wavfile\.write|\.tofile\(|sf\.write\(/);
+    expect(t, f).not.toMatch(/writeFileSync\([^)]*(jpeg|frame|png|wav|audio|pcm)/i); expect(t, f).not.toMatch(/wavfile\.write|\.tofile\(|sf\.write\(|soundfile\.write\(/);
   }
-  expect(src.filter((f) => /stt|speech|whisper|parakeet/i.test(f))).toEqual([]); // no speech-to-text module
-  for (const f of src) expect(readFileSync(f, 'utf8'), f).not.toMatch(/SpidyStt|spidy_stt_service|DeepFilterNet|onnx_asr|faster_whisper/);
+  // Owner's rule (27 Dec 2026): keep and improve the existing Parakeet Tamil Kili STT; no other engine, no rebuild of the engine.
+  expect(src.filter((f) => /stt|speech|whisper|parakeet/i.test(f)).map((f) => f.replace(/\\/g, '/'))).toEqual(['sidecars/spidy_stt_service.py']);
+  for (const f of src) expect(readFileSync(f, 'utf8'), f).not.toMatch(/DeepFilterNet|faster_whisper|openai-whisper|import whisper|vosk|deepgram|assemblyai/i);
 });

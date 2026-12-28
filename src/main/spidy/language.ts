@@ -8,10 +8,26 @@ const TA = '\\u0B80-\\u0BFF';
 const ta = (stems: string) => new RegExp(`(?<![${TA}])(?:${stems})`, 'u');
 
 // ---------------------------------------------------------------- stop
-const STOP_EN = /^(?:(?:ok(?:ay)?|no|hey|please|spidy|hey spidy|slipstream)[,\s]+)*(?:stop|cancel|abort|halt|quit it|stop it|stop that|stop now|never ?mind)(?:\s+(?:that|it|now|please|everything|right there|spidy))?[.!\s]*$/i;
-const STOP_TANGLISH = /^(?:(?:hey|dei|dey|spidy|hey spidy|please)[,\s]+)*(?:niruthu|nirutthu|niruthunga|nirutthunga|podhum|pothum|nillu|nillunga|vendaam|vendam|stop pannu|stop pannunga|cancel pannu|cancel pannunga)(?:\s+(?:spidy|ippo|ellaam|ellam|da|pa))?[.!\s]*$/i;
-const STOP_TA = /^(?:(?:ஹே|ஏய்|டேய்|spidy|hey spidy|ஸ்பைடி)[,\s]+)*(?:நிறுத்து|நிறுத்துங்க|நிறுத்துங்கள்|போதும்|நில்லு|நில்லுங்க|வேண்டாம்|ஸ்டாப்|stop பண்ணு|stop பண்ணுங்க|cancel பண்ணு)(?:\s+(?:spidy|ஸ்பைடி|இப்போ|எல்லாம்))?[.!\s]*$/u;
+// Only explicit stop words stop everything. "vendam", "illai", "wait" and "no" are corrections: they take back one step
+// ("YouTube vendam"), and a segment boundary can leave the word alone, so on their own they must never stop the whole task.
+const STOP_EN = /^(?:(?:ok(?:ay)?|no|hey|please|spidy|hey spidy|slipstream)[,\s]+)*(?:stop|cancel|abort|halt|quit it|stop it|stop that|stop now|stop everything|never ?mind)(?:\s+(?:that|it|now|please|everything|right there|spidy))?[.!\s]*$/i;
+const STOP_TANGLISH = /^(?:(?:hey|dei|dey|spidy|hey spidy|please|ellaam|ellam|ellaathaiyum|ellathaiyum|ellaathayum)[,\s]+)*(?:niruthu|nirutthu|niruthunga|nirutthunga|podhum|pothum|nillu|nillunga|stop pannu|stop pannunga|cancel pannu|cancel pannunga)(?:\s+(?:spidy|ippo|ellaam|ellam|da|pa))?[.!\s]*$/i;
+const STOP_TA = /^(?:(?:ஹே|ஏய்|டேய்|spidy|hey spidy|ஸ்பைடி|எல்லாம்|எல்லாத்தையும்|எல்லாவற்றையும்)[,\s]+)*(?:நிறுத்து|நிறுத்துங்க|நிறுத்துங்கள்|போதும்|நில்லு|நில்லுங்க|ஸ்டாப்|stop பண்ணு|stop பண்ணுங்க|cancel பண்ணு)(?:\s+(?:spidy|ஸ்பைடி|இப்போ|எல்லாம்))?[.!\s]*$/u;
 export const isStopPhrase = (t: string) => { const s = t.trim().replace(/[.!?,]+$/, ''); return STOP_EN.test(s) || STOP_TANGLISH.test(s) || STOP_TA.test(s); };
+
+// ---------------------------------------------------------------- words for the incremental intent rules (src/main/voice/intent.ts)
+/** Taking something back: "YouTube vendam", "illai, vera video", "no, not Notepad", "actually Edge", "வேண்டாம்". */
+export const CORRECTION_WORDS = ['vendam', 'vendaam', 'venaam', 'venam', 'vendaame', 'illai', 'illa', 'ille', 'no', 'not', 'actually', 'instead', 'வேண்டாம்', 'வேணாம்', 'இல்லை', 'இல்ல'];
+/** Tanglish and Tamil verb endings that close a command ("Chrome open pannu", "news podu", "கூகுள் திற"). */
+export const CLOSING_VERBS = ['pannu', 'pannunga', 'pannidu', 'pannu da', 'pannu pa', 'panniru', 'panni kudu', 'podu', 'pottu vidu', 'podunga', 'kudu', 'kaattu', 'kaatu', 'po', 'poo', 'paaru', 'open', 'close', 'play', 'start', 'launch', 'on', 'off', 'திற', 'திறந்து விடு', 'பண்ணு', 'பண்ணுங்க', 'பண்ணிடு', 'போடு', 'காட்டு', 'மூடு', 'போ'];
+/** Verb forms that mean "…and then": the step before them is complete ("Excel open panni sheet create pannu"). */
+export const CONTINUING_VERBS = ['panni', 'pannitu', 'pannittu', 'pannittu', 'pottu', 'பண்ணி', 'பண்ணிட்டு', 'திறந்து', 'போட்டு'];
+/** Words between steps: "Chrome open pannu, apram YouTube open pannu". */
+export const THEN_WORDS = ['then', 'and then', 'after that', 'apram', 'appuram', 'aprom', 'apparam', 'aprm', 'piragu', 'அப்புறம்', 'பிறகு', 'அப்பறம்'];
+/** Pointing back at something already in the task: "adha open pannu", "adhukku pakkathula". */
+export const REFERRING_WORDS = ['adha', 'adhai', 'adhu', 'adhula', 'adhukku', 'adhoda', 'idha', 'idhai', 'idhu', 'idhula', 'anga', 'inga', 'andha', 'indha', 'it', 'that', 'this', 'there', 'அதை', 'அது', 'அதுல', 'அதுக்கு', 'இதை', 'இது', 'இதுல', 'அங்க', 'இங்க', 'அந்த', 'இந்த'];
+/** Starting over on purpose. */
+export const NEW_TASK = /(?:^|\s)(?:new task|pudhu task|puthu task|vera task|புது task|புதிய வேலை|start over)(?=$|[\s,.!?])/iu;
 
 // ---------------------------------------------------------------- show me / where is (guide mode: draw, never click)
 const GUIDE_TANGLISH = /\b(?:enga(?:\s+)?(?:irukku|iruku|irukkum|irukkuthu)|eppadi\s+(?:pannanum|panradhu|pannuvathu|use pannanum)|kaattu|kaatu|kaminga|kaamichu|show pannu|point pannu|highlight pannu|enna\s+(?:idhu|ithu|panum|pannum))\b/i;
@@ -39,5 +55,5 @@ export const riskMulti = (text: string): string | null => RISK_MULTI.find(([r]) 
 // ---------------------------------------------------------------- wake phrase at the start of an instruction
 // "Hey Spidy, open Chrome" said in one breath: the wake word engine has already fired, so the phrase is dropped from the
 // instruction. "Spidy" is written many ways in both scripts; only those spellings are removed, never other words.
-const WAKE_PREFIX = /^\s*(?:(?:hey|hi|hai|ஹே|ஹேய்|ஹாய்)[,\s]*)?(?:spidy|spidey|spidi|spydy|spadey|spady|spadi|ஸ்பைடி|ஸ்பைடீ|ஸ்பிடி|ஸ்வரிடி|ஸ்விடி|ஸ்பாடி)(?![\p{L}\p{N}])[,.!\s]*/iu;
+const WAKE_PREFIX = /^\s*(?:(?:hey|hi|hai|ey|ஹே|ஹேய்|ஹாய்|ஏய்)[,\s]*)?(?:spidy|spidey|spidi|spydy|spadey|spady|spadi|ஸ்பைடி|ஸ்பைடீ|ஸ்பிடி|ஸ்வரிடி|ஸ்விடி|ஸ்பாடி)(?![\p{L}\p{N}])[,.!\s]*/iu;
 export const stripWake = (t: string) => t.replace(WAKE_PREFIX, '').trim();

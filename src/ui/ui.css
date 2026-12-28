@@ -48,6 +48,10 @@ nav{background:var(--side);display:flex;flex-direction:column;padding:12px 10px;
 .panel .mute,.panel .resume{border:0;background:transparent;color:inherit;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;cursor:pointer;opacity:.75}
 .panel .mute:hover,.panel .resume:hover{opacity:1;background:rgba(127,127,127,.15)}
 .panel .mute.on{color:#e5534b;opacity:1}
+.panel .listen{border:0;background:transparent;color:inherit;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;cursor:pointer;opacity:.75}
+.panel .listen:hover{opacity:1;background:rgba(127,127,127,.15)}
+.panel .listen.on{color:#0a84ff;opacity:1;background:rgba(10,132,255,.14)}
+.panel .line.heard i{opacity:.55;font-style:normal}
 .panel .hint span[title="Active model"]{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Pictures attached in the panel, discovered models, Live API check */
 .pill .pic{flex:none;width:26px;height:26px;padding:0;border-radius:6px;overflow:hidden;border:1px solid var(--line);background:none;cursor:pointer}.pill .pic img{width:100%;height:100%;object-fit:cover;display:block}.pill .attach{flex:none;background:none;border:0;color:inherit;opacity:.75;cursor:pointer;padding:4px;display:grid;place-items:center}.pill .attach:hover{opacity:1}

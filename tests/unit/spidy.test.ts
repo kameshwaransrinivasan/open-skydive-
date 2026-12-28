@@ -14,8 +14,10 @@ const el = (role: string, name: string, extra: Partial<UiElement> = {}): UiEleme
 const ctx = (elements: UiElement[], processName = 'notepad', windowTitle = 'Untitled') => ({ guide: false, elements, processName, windowTitle, task: '', private: false });
 
 test('stop in English, Tanglish and Tamil script (typed, or sent over the SPIDY link)', () => {
-  for (const t of ['stop', 'Stop Spidy', 'hey spidy stop', 'cancel', 'niruthu', 'Niruthunga.', 'podhum', 'vendaam', 'stop pannu', 'நிறுத்து', 'போதும்', 'வேண்டாம்', 'ஸ்டாப்', 'stop பண்ணு', 'ஸ்பைடி நிறுத்து']) expect(isStop(t), t).toBe(true);
-  for (const t of ['stop the music in Spotify', 'bus stop la iru', 'niruthu nu type pannu', 'நிறுத்தம் எங்கே']) expect(isStop(t), t).toBe(false);
+  for (const t of ['stop', 'Stop Spidy', 'hey spidy stop', 'SPIDY STOP.', 'cancel', 'niruthu', 'Niruthunga.', 'podhum', 'podhum spidy', 'ellaam niruthu', 'stop pannu', 'நிறுத்து', 'போதும்', 'எல்லாம் நிறுத்து', 'ஸ்டாப்', 'stop பண்ணு', 'ஸ்பைடி நிறுத்து', 'stop everything']) expect(isStop(t), t).toBe(true);
+  for (const t of ['stop the music in Spotify', 'bus stop la iru', 'niruthu nu type pannu', 'நிறுத்தம் எங்கே', 'stop button enga irukku?']) expect(isStop(t), t).toBe(false);
+  // Corrections take back one step; on their own (a segment boundary can leave them alone) they never stop everything.
+  for (const t of ['vendaam', 'vendam', 'YouTube vendam', 'வேண்டாம்', 'illai', 'illa', 'wait', 'no', 'Wait, YouTube vendam.']) expect(isStop(t), t).toBe(false);
 });
 test('show-me requests in Tanglish and Tamil switch to drawing, never clicking', () => {
   for (const t of ['Photoshop-la layer mask enga irukku?', 'File menu enga iruku', 'save button kaattu', 'இது எங்க இருக்கு', 'எப்படி save பண்றது']) expect(isGuide(t), t).toBe(true);

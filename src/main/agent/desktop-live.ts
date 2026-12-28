@@ -3,10 +3,15 @@ import { desktopCapturer, ipcMain, screen } from 'electron';
 import { randomUUID } from 'node:crypto';
 import type { OverlayUpdate, Rect, UiElement, WindowInfo } from '../../shared/types';
 import type { Helper } from '../helper';
+import { webAddress } from './commands';
 import { difference, type Desktop, type Frame, type Observation } from './desktop';
+import type { ObserverSource } from './observer';
 import { isWindowOf } from './orchestrator';
 
 const OWN_TITLE = /^(?:SPIDY COMPUTER|Slipstream) (?:panel|overlay|capture)$/;
+const BROWSERS = /^(?:chrome|msedge|firefox|brave|opera|vivaldi)$/i;
+/** The host and path of an address as a browser's address bar shows it: no scheme, no `www.`, no trailing slash. */
+const bare = (u: string) => u.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
 
 /**
  * Screen frames come from a live Chromium capture stream (Windows Graphics Capture / Desktop Duplication underneath)
@@ -15,6 +20,13 @@ const OWN_TITLE = /^(?:SPIDY COMPUTER|Slipstream) (?:panel|overlay|capture)$/;
 export class LiveDesktop implements Desktop {
   private streamFor = ''; private apps: { name: string; id: string }[] | null = null; private streamLock: Promise<unknown> = Promise.resolve();
   onCapture: (active: boolean) => void = () => {}; maxEdge = 1366;
+  /**
+   * Whether the helper's background read lane keeps the element ids of the foreground lane valid. Until it does, the
+   * observer must not read UI Automation itself: a snapshot replaces the ids the running plan clicks by.
+   */
+  backgroundUia = false;
+  /** The captured region and password rects of the last full observation, for the observer's pictures. */
+  private region: Rect | null = null; private mask: { hwnd: number; secure: Rect[]; signature: number[] } | null = null;
   constructor(private helper: Helper, private capture: () => BrowserWindow | null, private paint: (u: OverlayUpdate) => void, private ownPids: () => number[]) {}
   get epoch() { return this.helper.epoch; }
   overlay(u: OverlayUpdate) { this.paint(u); }
@@ -84,6 +96,7 @@ export class LiveDesktop implements Desktop {
     }
     const g = await this.ask<{ jpeg: string | null; width: number; height: number; at: number; signature: number[] }>('capture:grab', { image, maxEdge: this.maxEdge, mask, marks });
     const frame: Frame = { ...g, region, marked: g.jpeg ? marks.map((m) => m.n) : [] };
+    this.region = region; this.mask = active && snap ? { hwnd: active.hwnd, secure: snap.secure, signature: g.signature } : null;
     return { frame, windows: windows.filter((w) => !own.has(w.pid)), active, elements, truncated: snap?.truncated ?? false };
   }
   async settle(since: number[], maxMs: number, signal?: AbortSignal) {
@@ -91,6 +104,64 @@ export class LiveDesktop implements Desktop {
     await new Promise((r) => setTimeout(r, 90));
     while (!signal?.aborted) { sig = (await this.ask<{ signature: number[] }>('capture:peek', null)).signature; if (last.length && difference(last, sig) < 0.004) calm++; else calm = 0; last = sig; if (calm >= 2 || Date.now() - start > maxMs) break; await new Promise((r) => setTimeout(r, 80)); }
     return { changed: difference(since, sig), signature: sig };
+  }
+
+  /** The observer's view of this desktop: the same live stream, never a second one. */
+  observerSource(): ObserverSource {
+    return {
+      peek: async () => { if (!this.streamFor) throw new Error('Screen capture is not running.'); return (await this.ask<{ signature: number[] }>('capture:peek', null)).signature; },
+      windows: () => this.windows(),
+      ...(this.backgroundUia ? { snapshot: (hwnd: number) => this.helper.call<{ elements: UiElement[]; secure: Rect[] }>('elements', { hwnd, lane: 'background' }).catch(() => null) } : {}),
+      knownMask: () => this.mask,
+      still: async (secure) => {
+        if (!this.streamFor) throw new Error('Screen capture is not running.');
+        const region = this.region, image = secure !== null && region !== null; // no known mask or region: signature only
+        const [rx, ry, rw, rh] = region ?? [0, 0, 1, 1], mask = (secure ?? []).map(([x, y, w, h]) => [(x - rx) / rw, (y - ry) / rh, w / rw, h / rh]);
+        return this.ask<{ jpeg: string | null; width: number; height: number; at: number; signature: number[] }>('capture:grab', { image, maxEdge: this.maxEdge, mask, marks: [] });
+      },
+    };
+  }
+
+  /**
+   * A web address in the current tab of the person's browser: the browser in front, else Chrome, else another open
+   * browser; Chrome is started only when no browser is open. Focus → Ctrl+L → type → Delete (drops the address bar's
+   * inline completion) → Enter, all under `epoch`, so Stop voids every step. Then verified from the title and address bar.
+   */
+  async navigate(address: string, epoch: number, signal: AbortSignal): Promise<{ ok: boolean; detail: string }> {
+    const url = webAddress(address); if (!url) return { ok: false, detail: 'only web addresses (http, https or a site name such as youtube.com) can be opened this way' };
+    const own = new Set(this.ownPids()), usable = (w: WindowInfo) => BROWSERS.test(w.process) && !own.has(w.pid) && w.rect[2] > 200 && w.rect[3] > 150 && w.title.trim() !== '';
+    let all = await this.windows(); if (signal.aborted) return { ok: false, detail: 'stopped' };
+    let w = all.find((x) => x.foreground && usable(x)) ?? all.find((x) => usable(x) && /^chrome$/i.test(x.process) && !x.minimized) ?? all.find((x) => usable(x) && /^chrome$/i.test(x.process)) ?? all.find((x) => usable(x) && !x.minimized) ?? all.find(usable);
+    // A minimized window reports a tiny rect; such a browser still counts.
+    w ??= all.find((x) => BROWSERS.test(x.process) && !own.has(x.pid) && x.minimized && x.title.trim() !== '');
+    let started = '';
+    if (!w) {
+      const r = await this.open('chrome', epoch, signal); if (signal.aborted) return { ok: false, detail: 'stopped' };
+      if (!r.ok) return { ok: false, detail: `no browser was open and Chrome did not start: ${r.detail}` };
+      all = await this.windows(); w = all.find((x) => x.foreground && usable(x)) ?? all.find((x) => usable(x) && /^chrome$/i.test(x.process));
+      if (!w) return { ok: false, detail: 'Chrome started, but its window could not be found' }; started = 'Chrome was started; ';
+    }
+    const hwnd = w.hwnd, before = w.title, wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    if (!w.foreground || w.minimized) { if (!(await this.helper.act<boolean>('focusWindow', epoch, { hwnd }))) return { ok: false, detail: `${started}Windows would not bring the browser to the front` }; await wait(150); }
+    if (signal.aborted) return { ok: false, detail: 'stopped' };
+    await this.helper.act('press', epoch, { keys: 'ctrl+l', bound: hwnd }); await wait(80);
+    const f = await this.helper.call<{ role: string; password: boolean }>('focused').catch(() => null);
+    if (f?.password) return { ok: false, detail: 'the cursor is in a password field, not the address bar' };
+    await this.helper.act('type', epoch, { text: url, bound: hwnd });
+    await this.helper.act('press', epoch, { keys: 'delete', bound: hwnd });
+    await this.helper.act('press', epoch, { keys: 'enter', bound: hwnd });
+    // Verify: the title changes as the page loads, and the address bar holds the address (read only, after it settles).
+    const want = bare(url), host = want.split(/[/?#]/)[0], end = Date.now() + 8000; let title = before, shown: string | null = null;
+    while (Date.now() < end && !signal.aborted) {
+      await wait(300); title = (await this.windows()).find((x) => x.hwnd === hwnd)?.title ?? title;
+      if (title !== before && !/^(?:untitled|new tab|loading)/i.test(title)) break;
+    }
+    if (signal.aborted) return { ok: false, detail: 'stopped' };
+    const snap = await this.helper.call<{ elements: UiElement[] }>('elements', { hwnd, max: 60, budgetMs: 800 }).catch(() => null);
+    shown = snap?.elements.find((e) => e.role === 'Edit' && typeof e.value === 'string' && e.value.length > 0)?.value ?? null;
+    const there = shown !== null && (bare(shown) === want || bare(shown).startsWith(host));
+    if (there || (shown === null && title !== before)) return { ok: true, detail: `${started}the browser shows "${title}"${shown ? ` at ${bare(shown).slice(0, 120)}` : ''}` };
+    return { ok: false, detail: `${started}typed ${want} into the address bar, but ${shown ? `the address bar reads ${bare(shown).slice(0, 120)}` : 'the page did not change'} (title "${title}")` };
   }
 
   private async findApp(name: string, exact = false) {

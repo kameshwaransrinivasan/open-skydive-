@@ -26,18 +26,18 @@ const req = (text = 'hi', extra: Partial<ChatRequest> = {}): ChatRequest => ({ s
 const all = async (g: AsyncGenerator<ChatChunk>) => { const out: ChatChunk[] = []; for await (const c of g) out.push(c); return out; };
 const ok = (text: string) => ({ lines: [{ message: { content: text } }, { done: true, prompt_eval_count: 10, eval_count: 2 }] });
 
-test('defaults for 8 GB RAM / 4 GB VRAM: 4096 context, at most 512 output tokens, unload after 2 idle minutes, thinking off and the model card sampling', async () => {
+test('defaults for 8 GB RAM / 4 GB VRAM: one fixed 8192 context, at most 512 output tokens, unload after 2 idle minutes, thinking off and the model card sampling', async () => {
   const s = await ollama(() => ok('hello')); const out = await all(createAdapter(cfg(s.base)).stream(req('hi', { maxTokens: 4000 })));
-  const chat = s.hits.find((h) => h.url === '/api/chat')!.body; expect(chat.options).toEqual({ num_ctx: 2048, num_predict: 512, temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5 }); expect(chat.keep_alive).toBe('2m'); expect(chat.think).toBe(false); expect(chat.model).toBe('qwen3.5:2b-q4_K_M');
+  const chat = s.hits.find((h) => h.url === '/api/chat')!.body; expect(chat.options).toEqual({ num_ctx: 8192, num_predict: 512, temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5 }); expect(chat.keep_alive).toBe('2m'); expect(chat.think).toBe(false); expect(chat.model).toBe('qwen3.5:2b-q4_K_M');
   expect(out.filter((c) => c.type === 'text').map((c: any) => c.text).join('')).toBe('hello');
-  const big = await ollama(() => ok('x')); await all(createAdapter(cfg(big.base)).stream(req('y'.repeat(6000)))); expect(big.hits.find((h) => h.url === '/api/chat')!.body.options.num_ctx).toBe(3072); // the smallest that fits: ~2000 prompt + 512 answer
+  const big = await ollama(() => ok('x')); await all(createAdapter(cfg(big.base)).stream(req('y'.repeat(6000)))); expect(big.hits.find((h) => h.url === '/api/chat')!.body.options.num_ctx).toBe(8192); // never varied: a new num_ctx makes Ollama reload the model (~11.6 s measured)
 });
 
 test('a request larger than the context limit is refused with the numbers, never silently cut', async () => {
   const s = await ollama(() => ok('never')); const a = createAdapter(cfg(s.base, { contextTokens: 4096 }));
   await expect(all(a.stream(req('z'.repeat(30_000))))).rejects.toThrow(/needs about \d+ tokens, but this local model is limited to 4096/); expect(s.hits.some((h) => h.url === '/api/chat')).toBe(false);
   const pics = await ollama(() => ok('fine')); await all(createAdapter(cfg(pics.base, { contextTokens: 8192 })).stream({ system: 's', messages: [{ role: 'user', text: 'look', images: [{ mediaType: 'image/jpeg', base64: 'AAAA' }, { mediaType: 'image/jpeg', base64: 'AAAA' }] }] }));
-  expect(pics.hits.find((h) => h.url === '/api/chat')!.body.options.num_ctx).toBe(3072); // two pictures at ~1150 tokens + answer expect(pics.hits.find((h) => h.url === '/api/chat')!.body.messages[1].images).toHaveLength(2);
+  expect(pics.hits.find((h) => h.url === '/api/chat')!.body.options.num_ctx).toBe(8192); // the configured size, fixed expect(pics.hits.find((h) => h.url === '/api/chat')!.body.messages[1].images).toHaveLength(2);
 });
 
 test('one request at a time per server: a second waits, a third is refused as busy, a stopped waiter leaves the queue', async () => {
@@ -48,10 +48,10 @@ test('one request at a time per server: a second waits, a third is refused as bu
   await expect(queued).rejects.toThrow(/Stopped/); await one; await all(a.stream(req())); // the lane is free again
 });
 
-test('out of memory before any output: unloads the model, waits, retries once at the smallest context that fits; a second failure says how much RAM is free', async () => {
+test('out of memory before any output: unloads the model, waits, retries once at the same fixed context; a second failure says how much RAM is free', async () => {
   const s = await ollama((_b, n) => (n === 1 ? { status: 500, body: '{"error":"model requires more system memory (3.1 GiB) than is available (1.2 GiB)"}' } : ok('recovered')));
   const out = await all(createAdapter(cfg(s.base, { contextTokens: 8192 })).stream(req('w'.repeat(4000))));
-  const chats = s.hits.filter((h) => h.url === '/api/chat'); expect(chats.map((h) => h.body.options.num_ctx)).toEqual([2048, 2048]);
+  const chats = s.hits.filter((h) => h.url === '/api/chat'); expect(chats.map((h) => h.body.options.num_ctx)).toEqual([8192, 8192]);
   expect(s.hits.some((h) => h.url === '/api/generate' && h.body.keep_alive === 0)).toBe(true); expect(out.some((c) => c.type === 'text' && c.text === 'recovered')).toBe(true);
   const bad = await ollama(() => ({ status: 500, body: '{"error":"CUDA error: out of memory"}' }));
   await expect(all(createAdapter(cfg(bad.base)).stream(req()))).rejects.toMatchObject({ code: 'resources', message: expect.stringMatching(/ran out of memory .*Available RAM now: \d+ of \d+ MB/) });

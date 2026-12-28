@@ -58,8 +58,10 @@ export class OllamaAdapter implements Adapter {
     // an over-long prompt, which would lose the instructions).
     const chars = JSON.stringify([req.messages.map((m) => m.text), req.tools ?? []]).length + req.system.length, pictures = req.messages.reduce((n, m) => n + (m.role === 'user' ? m.images?.length ?? 0 : 0), 0), need = Math.ceil(chars / 3 + pictures * 1150 + limit);
     if (need > lim.contextTokens) throw new ProviderError('bad_request', `This request needs about ${need} tokens, but this local model is limited to ${lim.contextTokens} (Settings › Models › context). Raise the limit if memory allows (on a 4 GB graphics card, above 4096 part of the model runs on the processor and is slower), or turn off Send pictures.`);
-    const ctxFor = (cap: number) => [2048, 3072, 4096, 6144, 8192, 12288, 16384, 32768].find((n) => n >= need && n <= cap) ?? cap;
-    const body = (ctx: number) => JSON.stringify({ model: this.config.model, messages, stream: true, keep_alive: `${lim.keepAliveMin}m`, options: { num_ctx: ctx, num_predict: limit, ...SAMPLING }, think: false,
+    // One fixed context size: Ollama reloads the model whenever num_ctx changes (measured ~11.6 s each time with Qwen3.5-2B),
+    // and 8192 fits 100% on the 4 GB GPU, so every request uses the configured size.
+    const ctxFor = (cap: number) => cap;
+    const body = (ctx: number) => JSON.stringify({ model: this.config.model, messages, stream: true, keep_alive: `${lim.keepAliveMin}m`, options: { num_ctx: ctx, num_predict: limit, ...SAMPLING, ...(req.temperature !== undefined ? { temperature: req.temperature } : {}) }, think: false,
       ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })) } : {}) });
     const self = this;
     async function* once(ctx: number) {

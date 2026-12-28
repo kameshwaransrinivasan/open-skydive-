@@ -35,6 +35,8 @@ export interface Settings {
   consent: { screen: boolean; microphone: boolean; control: boolean };
   projectsDir: string;
   spidy: { wakeRoot: string; bridge: boolean };
+  /** Voice input through the existing Parakeet STT (chunked rolling-window inference). Audio stays in memory unless keepAudio. */
+  voice: { sttRoot: string; device: string; endOfSpeechMs: number; earlyStart: boolean; keepAudio: boolean };
 }
 
 export type RunState = 'idle' | 'observing' | 'thinking' | 'acting' | 'paused' | 'confirming' | 'stopped' | 'done' | 'failed';
@@ -45,8 +47,10 @@ export interface Confirmation { id: string; title: string; detail: string }
 export interface PanelState {
   run: RunState; status: string; captureActive: boolean;
   confirmation: Confirmation | null; answer: string; error: string; sessionId: string | null; modelLabel: string; modelLocal: boolean; ready: { model: boolean; consent: boolean }; shortcut: string; theme: Settings['theme'];
-  /** Microphone mute and wake-word state. There is no speech-to-text, so no transcript fields exist. */
+  /** Microphone mute and wake-word state. */
   muted: boolean; wake: string;
+  /** Voice input (Parakeet STT, chunked rolling window): live text while the person speaks. Raw and normalized are kept apart. */
+  listening: boolean; heard: { committed: string; tentative: string; normalized: string } | null;
 }
 
 // Everything drawn on the overlay, in physical screen pixels.
@@ -58,6 +62,7 @@ export type Drawing =
   | ({ id: string; kind: 'arrow'; from: [number, number]; to: [number, number]; label?: string; ttl?: number } & DrawStyle)
   | ({ id: string; kind: 'label'; at: [number, number]; label: string; ttl?: number } & DrawStyle)
   | ({ id: string; kind: 'step'; at: [number, number]; n: number; label?: string; ttl?: number } & DrawStyle)
+  | ({ id: string; kind: 'pointer'; at: [number, number]; label?: string; ttl?: number } & DrawStyle)
   | ({ id: string; kind: 'line'; points: [number, number][]; ttl?: number } & DrawStyle);
 export interface OverlayUpdate { drawings?: Drawing[]; cursor?: { x: number; y: number; ms: number; visible: boolean; label?: string; click?: number }; style?: Settings['overlay'] }
 

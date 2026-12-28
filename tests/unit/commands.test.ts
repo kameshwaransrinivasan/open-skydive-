@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { LineParser, parseLine } from '../../src/main/agent/commands';
+import { afterClear, describe, isAction, LineParser, parseLine, webAddress } from '../../src/main/agent/commands';
+import type { Drawing } from '../../src/shared/types';
 
 test('reads every action form the prompt teaches', () => {
   expect(parseLine('open "Notepad"')).toEqual({ op: 'open', name: 'Notepad' });
@@ -46,4 +47,50 @@ test('drawings take colour words: a colour, "text <colour>" and "bg <colour>", o
   expect(parseLine('circle #3 "File"')).toEqual({ op: 'circle', at: { el: 3 }, label: 'File' }); // no colour asked: the person's own overlay colours
   expect(parseLine('circle #3 "File" sparkly')).toEqual({ op: 'circle', at: { el: 3 }, label: 'File' }); // an unknown word is ignored, never guessed
   expect(parseLine('circle #3 "File" text red')).toEqual({ op: 'circle', at: { el: 3 }, label: 'File', textColor: '#ff3b30' });
+});
+
+test('six digits on a drawing are a hex colour, not a coordinate', () => {
+  expect(parseLine('circle #3 "File" 123456')).toEqual({ op: 'circle', at: { el: 3 }, label: 'File', color: '#123456' });
+  expect(parseLine('label #3 "Here" text 000000 bg 999999')).toEqual({ op: 'label', at: { el: 3 }, text: 'Here', textColor: '#000000', background: '#999999' });
+  expect(parseLine('box 10 20 300 40 "x" 112233')).toEqual({ op: 'box', at: { x: 10, y: 20, w: 300, h: 40 }, label: 'x', color: '#112233' });
+  expect(parseLine('click 123456 20')).toEqual({ op: 'click', at: { x: 123456, y: 20 }, button: 'left', count: 1 }); // not a drawing: still a number
+});
+
+test('point is a pointer, distinct from arrow, and takes colours', () => {
+  expect(parseLine('point #4 "Here"')).toEqual({ op: 'pointer', at: { el: 4 }, label: 'Here' });
+  expect(parseLine('pointer #4 red')).toEqual({ op: 'pointer', at: { el: 4 }, color: '#ff3b30' });
+  expect(parseLine('point 500 300 "Here" 00ff00')).toEqual({ op: 'pointer', at: { x: 500, y: 300 }, label: 'Here', color: '#00ff00' });
+  expect(parseLine('arrow #4 "Here"')).toEqual({ op: 'arrow', from: null, at: { el: 4 }, label: 'Here' });
+  expect(parseLine('point')).toBeNull();
+  expect(describe({ op: 'pointer', at: { el: 4 } }, () => 'File')).toBe('Point at “File”');
+  expect(isAction({ op: 'pointer', at: { el: 4 } })).toBe(false);
+});
+
+test('go takes web addresses only and is an action', () => {
+  expect(parseLine('go "youtube.com"')).toEqual({ op: 'go', url: 'https://youtube.com/' });
+  expect(parseLine('go youtube.com/@x/videos')).toEqual({ op: 'go', url: 'https://youtube.com/@x/videos' });
+  expect(parseLine('go "https://www.youtube.com/results?search_query=AI+with+Thiru"')).toEqual({ op: 'go', url: 'https://www.youtube.com/results?search_query=AI+with+Thiru' });
+  expect(parseLine('go "http://example.org/a"')).toEqual({ op: 'go', url: 'http://example.org/a' });
+  for (const bad of ['go "javascript:alert(1)"', 'go "file:///C:/x.txt"', 'go "chrome"', 'go "AI with Thiru"', 'go "mailto:a@b.com"', 'go "data:text/html,x"', 'go']) expect(parseLine(bad)).toBeNull();
+  expect(isAction({ op: 'go', url: 'https://youtube.com/' })).toBe(true);
+  expect(describe({ op: 'go', url: 'https://youtube.com/' })).toBe('Go to youtube.com');
+  expect(webAddress('YouTube.com')).toBe('https://youtube.com/');
+  expect(webAddress('notepad')).toBeNull();
+});
+
+test('clear can target pointers, notes, drawings or all', () => {
+  expect(parseLine('clear')).toEqual({ op: 'clear', what: 'all' });
+  expect(parseLine('clear pointers')).toEqual({ op: 'clear', what: 'pointers' });
+  expect(parseLine('clear notes')).toEqual({ op: 'clear', what: 'notes' });
+  expect(parseLine('clear drawings')).toEqual({ op: 'clear', what: 'drawings' });
+  expect(parseLine('clear all')).toEqual({ op: 'clear', what: 'all' });
+  expect(parseLine('clear the kitchen')).toBeNull();
+  const d: Drawing[] = [
+    { id: 'b', kind: 'box', rect: [0, 0, 5, 5] }, { id: 'p', kind: 'pointer', at: [1, 1] }, { id: 'n', kind: 'label', at: [2, 2], label: 'x' },
+    { id: 'a', kind: 'arrow', from: [0, 0], to: [1, 1] }, { id: 's', kind: 'step', at: [3, 3], n: 1 },
+  ];
+  expect(afterClear(d, 'pointers').map((x) => x.id)).toEqual(['b', 'n', 'a', 's']);
+  expect(afterClear(d, 'notes').map((x) => x.id)).toEqual(['b', 'p', 'a', 's']);
+  expect(afterClear(d, 'drawings').map((x) => x.id)).toEqual(['p', 'n']);
+  expect(afterClear(d, 'all')).toEqual([]);
 });
