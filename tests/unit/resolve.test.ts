@@ -5,7 +5,7 @@ import { systemPrompt, turnPrompt } from '../../src/main/agent/prompt';
 import type { UiElement, WindowInfo } from '../../src/shared/types';
 
 const win = (title: string, process = 'chrome'): WindowInfo => ({ hwnd: 1, title, process, pid: 1, className: '', minimized: false, foreground: true, rect: [0, 0, 1366, 768] });
-let k = 0; const e = (role: string, name: string, extra: Partial<UiElement> = {}): UiElement => ({ id: `e${k++}`, role, name, rect: [10, 10 + k * 20, 200, 18], enabled: true, ...extra });
+let k = 0; const e = (role: string, name: string, extra: Partial<UiElement> = {}): UiElement => ({ id: `e${k++}`, role, name, rect: [10, 10 + (k % 36) * 20, 200, 18], enabled: true, ...extra });
 
 test('intent from Tanglish and English words', () => {
   expect(parseIntent('Hey Spidy, Chrome open pannu')).toMatchObject({ kind: 'open_app', app: 'Chrome' });
@@ -61,12 +61,12 @@ test('vera video: a tile not played yet; done only when a different video plays'
   expect(done.satisfied).toBeTruthy(); expect(done.candidates[0].line).toMatch(/^done /);
 });
 
-test('channel: the listed channel link; not listed → the YouTube results page for that name; channel page → done', () => {
+test('channel: the listed channel link; not listed → the site search box (never a made-up address); channel page → done', () => {
   const els = [e('ComboBox', 'Search'), e('Hyperlink', 'How to use ChatGPT', { value: 'https://www.youtube.com/watch?v=x' }), e('Hyperlink', 'AI with Thiru', { value: 'https://www.youtube.com/@aiwiththiru' })];
   expect(resolve({ instruction: 'AI with Thiru channel open pannu', elements: els, active: win('AI with Thiru - YouTube - Google Chrome') }).candidates[0].line).toBe('click #2');
   const home = resolve({ instruction: 'AI with Thiru channel open pannu', elements: [e('ComboBox', 'Search'), e('Button', 'Search')], active: win('YouTube - Google Chrome') });
-  expect(home.candidates[0].line).toBe('go "youtube.com/results?search_query=AI+with+Thiru"');
-  expect(home.candidates[1].line).toBe('set #0 "AI with Thiru"\npress enter');
+  expect(home.candidates[0].line).toBe('set #0 "AI with Thiru"\npress enter');
+  expect(home.candidates.some((c) => /^go /.test(c.line))).toBe(false);
   const page = resolve({ instruction: 'AI with Thiru channel open pannu', elements: [e('TabItem', 'Home'), e('TabItem', 'Videos')], active: win('AI with Thiru - YouTube - Google Chrome') });
   expect(page.satisfied).toMatch(/channel is open/);
 });
@@ -101,4 +101,176 @@ test('hint block goes into the turn prompt just before "Next commands:"; the sys
 test('video tiles: one per video (thumbnail and title links merged), Shorts and non-video links left out', () => {
   const els = [e('Hyperlink', '', { value: 'https://www.youtube.com/watch?v=aaa' }), e('Hyperlink', 'A long video title here', { value: 'https://www.youtube.com/watch?v=aaa' }), e('Hyperlink', 'Short clip', { value: 'https://www.youtube.com/shorts/zz' }), e('Hyperlink', 'About', { value: 'https://www.youtube.com/about' })];
   expect(videoTiles(els).map((t) => t.el)).toEqual([1]);
+});
+
+// ------------------------------------------------------------------ screen-grounded target selection on realistic YouTube trees
+// Shapes follow Chrome's UI Automation tree for YouTube (as captured in test-results/planner-fixtures): a result card is the
+// avatar link, the title link (value = its address), then Text for the @handle and subscriber count; a video tile is the
+// thumbnail link (its duration as name), the title link, views and age Text, then the channel byline link.
+import { allChannelCards, channelHits, staleTarget, targetCheck } from '../../src/main/agent/resolve';
+import { evidencedUrl, gate } from '../../src/main/agent/decide';
+const YT = 'https://www.youtube.com';
+/** Builds a page top to bottom: each element gets its own row inside a 1366x768 window; `off` puts it below the fold. */
+function pageOf(rows: [string, string, Partial<UiElement>?][], startY = 120): UiElement[] {
+  return rows.map(([role, name, extra], i) => ({ id: `p${i}`, role, name, rect: [300, startY + i * 22, 600, 20] as [number, number, number, number], enabled: true, ...extra }));
+}
+const chrome = (t: string) => win(`${t} - Google Chrome`);
+const card = (name: string, handle: string, subs: string): [string, string, Partial<UiElement>?][] => [['Hyperlink', '', { value: `${YT}/${handle}` }], ['Hyperlink', name, { value: `${YT}/${handle}` }], ['Text', handle], ['Text', `${subs} subscribers`], ['Button', `Subscribe to ${name}.`]];
+const tile = (title: string, v: string, age: string, by?: [string, string]): [string, string, Partial<UiElement>?][] => [['Hyperlink', '12:31', { value: `${YT}/watch?v=${v}` }], ['Hyperlink', title, { value: `${YT}/watch?v=${v}` }], ['Text', '1.2K views'], ['Text', age], ...(by ? [['Hyperlink', by[0], { value: `${YT}/${by[1]}` }] as [string, string, Partial<UiElement>]] : [])];
+const ad = (title: string): [string, string, Partial<UiElement>?][] => [['Hyperlink', title, { value: `${YT}/watch?v=ad1` }], ['Text', 'Sponsored'], ['Text', '2 days ago']];
+const idx = (els: UiElement[], name: string, from = 0) => els.findIndex((x, i) => i >= from && x.name === name);
+const lines = (r: ReturnType<typeof resolve>) => r.candidates.map((c) => c.line);
+
+/** "AI with Thiru" search results: a decoy channel with a similar name listed FIRST, an ad, videos from several channels. */
+const searchResults = () => pageOf([['ComboBox', 'Search', { value: 'AI with Thiru' }], ['Button', 'Search'], ['Button', 'Filters'],
+  ...card('AI with Thiru Clips', '@aiwiththiruclips', '1.1K'),
+  ...ad('Learn AI in 30 days - online course'),
+  ...card('AI with Thiru', '@aiwiththiru', '25.4K'),
+  ...tile('Claude Code full tutorial in Tamil', 'v1', '2 days ago', ['AI with Thiru', '@aiwiththiru']),
+  ...tile('ChatGPT tricks for students', 'v2', '1 month ago', ['Tech Tamizha', '@techtamizha']),
+  ...tile('Gemini 3 review in Tamil', 'v3', '9 days ago', ['AI with Thiru', '@aiwiththiru'])], 100);
+
+test('channel in mixed search results: the exact channel card, not the decoy listed first, not a video, not the first result', () => {
+  const els = searchResults(), real = idx(els, 'AI with Thiru'), decoy = idx(els, 'AI with Thiru Clips');
+  for (const say of ['AI with Thiru channel open pannu', 'aiwiththiru channel open pannu', '@AIwithThiru channel open pannu', 'open the AI with Thiru channel', 'AI With Thiru channel-ku po']) {
+    const r = resolve({ instruction: say, elements: els, active: chrome('AI with Thiru - YouTube') });
+    expect(r.intent.kind, say).toBe('channel');
+    expect(lines(r)[0], say).toBe(`click #${real}`);
+    expect(lines(r).some((l) => l === `click #${decoy}`), say).toBe(false);
+    expect(r.candidates[0].why).toMatch(/channel result @aiwiththiru/);
+    expect(r.candidates[0].target).toMatchObject({ id: els[real].id, name: 'AI with Thiru', x: 600, y: els[real].rect[1] + 10 });
+  }
+  // The byline under a video and the result card are the same channel: one entry, the card.
+  const hits = channelHits(els, 'AI with Thiru'); expect(hits[0]).toMatchObject({ el: real, key: 'youtube.com/@aiwiththiru', card: true });
+  expect(hits.filter((h) => h.key === 'youtube.com/@aiwiththiru')).toHaveLength(1);
+  // A letter off from speech recognition still finds it.
+  expect(lines(resolve({ instruction: 'AI with Tiru channel open pannu', elements: els, active: chrome('AI with Thiru - YouTube') }))[0]).toBe(`click #${real}`);
+});
+
+test('two channels match the name equally: a question, never a guess', () => {
+  const els = pageOf([['ComboBox', 'Search', { value: 'AI with Thiru' }], ...card('AI with Thiru', '@aiwiththiru', '25.4K'), ...card('AI with Thiru', '@aiwiththiru_official', '3K'), ...tile('Some video', 'v9', '1 day ago')]);
+  const r = resolve({ instruction: 'AI with Thiru channel open pannu', elements: els, active: chrome('AI with Thiru - YouTube') });
+  expect(r.clarify).toMatch(/@aiwiththiru.*@aiwiththiru_official/);
+  expect(lines(r)).toHaveLength(1); expect(lines(r)[0]).toMatch(/^ask "Which channel do you mean: AI with Thiru \(@aiwiththiru\) or AI with Thiru \(@aiwiththiru_official\)\?"$/);
+  expect(parseLine(lines(r)[0])).toMatchObject({ op: 'ask' });
+  expect(hintBlock(r)).toMatch(/^The screen does not show which one was meant: .* Do not guess\. Ask the person:\nask "/);
+});
+
+test('channel not in view: scroll to an off-screen card; not on the page: the search box; already searched: scroll; never a made-up address', () => {
+  // The card is listed by UI Automation but below the fold (centre outside the window): scroll, do not click there.
+  const below = pageOf([['ComboBox', 'Search', { value: 'AI with Thiru' }], ...card('AI with Thiru', '@aiwiththiru', '25.4K')], 900);
+  const r = resolve({ instruction: 'AI with Thiru channel open pannu', elements: below, active: chrome('AI with Thiru - YouTube') });
+  expect(lines(r)[0]).toBe('scroll down 3'); expect(r.candidates.some((c) => c.line.startsWith('click'))).toBe(false);
+  // YouTube home: the search box.
+  const home = pageOf([['Button', 'Guide'], ['ComboBox', 'Search'], ['Button', 'Search'], ...tile('Trending song', 'z1', '3 hours ago', ['Sony Music South', '@sonymusicsouth'])]);
+  expect(lines(resolve({ instruction: 'AI with Thiru channel open pannu', elements: home, active: chrome('YouTube'), url: `${YT}/` }))).toEqual(['set #1 "AI with Thiru"\npress enter']);
+  // Results for the name are shown but no channel of that name: scroll for it rather than searching again.
+  const none = pageOf([['ComboBox', 'Search', { value: 'AI with Thiru' }], ...tile('ChatGPT tricks', 'v2', '1 month ago', ['Tech Tamizha', '@techtamizha'])]);
+  expect(lines(resolve({ instruction: 'AI with Thiru channel open pannu', elements: none, active: chrome('AI with Thiru - YouTube'), url: `${YT}/results?search_query=AI+with+Thiru` }))).toEqual(['scroll down 3']);
+  // Another site in front: YouTube's home page (a fixed address of the site), then its search. No channel address.
+  const g = resolve({ instruction: 'AI with Thiru channel open pannu', elements: [], active: chrome('Google') });
+  expect(lines(g)).toEqual(['go "youtube.com"']);
+  for (const x of [r, g]) for (const c of x.candidates) expect(c.line).not.toMatch(/@|\/channel\/|watch\?v=|search_query/);
+});
+
+test('channel page in front: done; a similarly named channel\'s page is not done', () => {
+  const tabs = pageOf([['TabItem', 'Home', { state: 'selected' }], ['TabItem', 'Videos'], ['TabItem', 'Shorts']]);
+  expect(resolve({ instruction: 'AI with Thiru channel open pannu', elements: tabs, active: chrome('AI with Thiru - YouTube') }).satisfied).toBeTruthy();
+  expect(resolve({ instruction: 'aiwiththiru channel open pannu', elements: tabs, active: chrome('AI with Thiru - YouTube'), url: `${YT}/@aiwiththiru` }).satisfied).toBeTruthy();
+  expect(resolve({ instruction: 'AI with Thiru channel open pannu', elements: tabs, active: chrome('AI with Thiru Clips - YouTube') }).satisfied).toBeUndefined();
+});
+
+/** A channel Home: tabs, a featured older video first, then a shelf whose newest upload is not first. */
+const channelHome = () => pageOf([['TabItem', 'Home', { state: 'selected' }], ['TabItem', 'Videos'], ['TabItem', 'Shorts'], ['TabItem', 'Playlists'],
+  ...tile('My AI journey (featured)', 'f1', '1 year ago'), ...tile('Top 5 AI tools', 'h1', '3 weeks ago'), ...tile('Claude Code full tutorial in Tamil', 'h2', '2 hours ago'), ...tile('Gemini 3 review in Tamil', 'h3', '1 day ago')]);
+/** The Videos tab, sorted Latest (or Popular when `popular`). */
+const videosPage = (popular = false) => pageOf([['TabItem', 'Home'], ['TabItem', 'Videos', { state: 'selected' }], ['TabItem', 'Shorts'],
+  ['Button', 'Latest', { state: popular ? '' : 'selected' }], ['Button', 'Popular', { state: popular ? 'selected' : '' }], ['Button', 'Oldest'],
+  ...(popular ? [...tile('Top 5 AI tools', 'h1', '3 weeks ago'), ...tile('Claude Code full tutorial in Tamil', 'h2', '2 hours ago')] : [...tile('Claude Code full tutorial in Tamil', 'h2', '2 hours ago'), ...tile('Gemini 3 review in Tamil', 'h3', '1 day ago'), ...tile('Top 5 AI tools', 'h1', '3 weeks ago')])]);
+
+test('latest video: Home → the Videos tab first, the newest by age text second; Videos tab → first tile; sorted Popular → Latest first', () => {
+  const home = channelHome(), r = resolve({ instruction: 'Last video play pannu', elements: home, active: chrome('AI with Thiru - YouTube'), channel: 'AI with Thiru' });
+  expect(lines(r)).toEqual([`click #${idx(home, 'Videos')}`, `click #${idx(home, 'Claude Code full tutorial in Tamil')}`]);
+  expect(r.candidates[1].why).toMatch(/2 hours ago/);
+  const vids = videosPage(), v = resolve({ instruction: 'latest video podu', elements: vids, active: chrome('AI with Thiru - YouTube'), url: `${YT}/@aiwiththiru/videos` });
+  expect(lines(v)[0]).toBe(`click #${idx(vids, 'Claude Code full tutorial in Tamil')}`);
+  const pop = videosPage(true), p = resolve({ instruction: 'Last video play pannu', elements: pop, active: chrome('AI with Thiru - YouTube') });
+  expect(lines(p)[0]).toBe(`click #${idx(pop, 'Latest')}`); expect(p.candidates[0].why).toMatch(/sorted by Popular/);
+  // Even then, the newest by its age text is the second choice, never the most popular first tile.
+  expect(lines(p)[1]).toBe(`click #${idx(pop, 'Claude Code full tutorial in Tamil')}`);
+  // On search results (no channel page) with the channel named earlier: the channel first.
+  const s = searchResults(), sr = resolve({ instruction: 'Last video play pannu', elements: s, active: chrome('AI with Thiru - YouTube'), channel: 'AI with Thiru' });
+  expect(lines(sr)[0]).toBe(`click #${idx(s, 'AI with Thiru')}`);
+});
+
+/** The watch page of the latest video: player controls, the channel byline, and Up next tiles (one of them the same video). */
+const watchPage = () => pageOf([['Button', 'Pause (k)'], ['Button', 'Like this video along with 1,024 other people'], ['Button', 'Share'], ['Hyperlink', 'AI with Thiru', { value: `${YT}/@aiwiththiru` }], ['Button', 'Subscribe'],
+  ...tile('Claude Code full tutorial in Tamil', 'h2', '2 hours ago', ['AI with Thiru', '@aiwiththiru']), ...tile('Trending song 2026', 'z1', '3 days ago', ['Sony Music South', '@sonymusicsouth']), ...tile('Gemini 3 review in Tamil', 'h3', '1 day ago', ['AI with Thiru', '@aiwiththiru'])]);
+
+test('vera video on the watch page: not the one playing, not one played before, the same channel first; done when another plays', () => {
+  const els = watchPage(), cur = 'Claude Code full tutorial in Tamil';
+  const r = resolve({ instruction: 'Vera video open pannu', elements: els, active: chrome(`${cur} - YouTube`), url: `${YT}/watch?v=h2`, played: [cur], channel: 'AI with Thiru' });
+  expect(r.intent.kind).toBe('another_video');
+  expect(lines(r)[0]).toBe(`click #${idx(els, 'Gemini 3 review in Tamil')}`); expect(r.candidates[0].why).toMatch(/from AI with Thiru/);
+  expect(lines(r)).not.toContain(`click #${idx(els, cur, 5)}`);
+  // Everything listed was played already: back to the list.
+  const only = pageOf([['Button', 'Pause (k)'], ...tile(cur, 'h2', '2 hours ago')]);
+  expect(lines(resolve({ instruction: 'another video play pannu', elements: only, active: chrome(`${cur} - YouTube`), url: `${YT}/watch?v=h2`, played: [cur] }))).toEqual(['press alt+left']);
+  const done = resolve({ instruction: 'Vera video open pannu', elements: els, active: chrome('Gemini 3 review in Tamil - YouTube'), url: `${YT}/watch?v=h3`, played: [cur, 'Gemini 3 review in Tamil'] });
+  expect(done.satisfied).toBe('Another video is playing');
+  // The latest video already playing: done.
+  expect(resolve({ instruction: 'Last video play pannu', elements: els, active: chrome(`${cur} - YouTube`), url: `${YT}/watch?v=h2`, played: [cur] }).satisfied).toBeTruthy();
+});
+
+test('first / second result: counted in screen order, ads left out; by kind when the person says video or channel', () => {
+  expect(parseIntent('first result open pannu')).toMatchObject({ kind: 'nth_result', n: 1, of: 'any' });
+  expect(parseIntent('rendavathu video play pannu')).toMatchObject({ kind: 'nth_result', n: 2, of: 'video' });
+  expect(parseIntent('open the 3rd video')).toMatchObject({ kind: 'nth_result', n: 3, of: 'video' });
+  expect(parseIntent('second channel click pannu')).toMatchObject({ kind: 'nth_result', n: 2, of: 'channel' });
+  const els = searchResults(), at = (say: string) => lines(resolve({ instruction: say, elements: els, active: chrome('AI with Thiru - YouTube') }))[0];
+  expect(at('first result open pannu')).toBe(`click #${idx(els, 'AI with Thiru Clips')}`); // the first result IS the decoy card: asked for, so given
+  expect(at('first video play pannu')).toBe(`click #${idx(els, 'Claude Code full tutorial in Tamil')}`); // the ad above it is not counted
+  expect(at('second video play pannu')).toBe(`click #${idx(els, 'ChatGPT tricks for students')}`);
+  expect(at('second channel open pannu')).toBe(`click #${idx(els, 'AI with Thiru')}`);
+  expect(allChannelCards(els)).toEqual([idx(els, 'AI with Thiru Clips'), idx(els, 'AI with Thiru')]); // one per card, the named link, bylines not counted
+  expect(at('fifth video play pannu')).toBe('scroll down 3');
+});
+
+test('targets are checked: on screen, inside the active window, still the same control before they run', () => {
+  const w = chrome('X');
+  expect(targetCheck(e('Button', 'OK', { rect: [100, 100, 80, 30] }), w)).toBeNull();
+  expect(targetCheck(e('Button', 'OK', { rect: [100, 900, 80, 30] }), w)).toMatch(/outside the active window/);
+  expect(targetCheck(e('Button', 'OK', { rect: [100, 100, 0, 0] }), w)).toMatch(/no box/);
+  expect(targetCheck(e('Button', 'OK', { rect: [100, 100, 80, 30], enabled: false }), w)).toBe('disabled');
+  expect(targetCheck(undefined, w)).toMatch(/not on this screen/);
+  const els = searchResults(), r = resolve({ instruction: 'AI with Thiru channel open pannu', elements: els, active: w }), t = r.candidates[0].target!;
+  expect(staleTarget(t, els, w)).toBeNull();
+  // The page scrolled by 200 px: the same control is somewhere else now.
+  expect(staleTarget(t, els.map((x) => ({ ...x, rect: [x.rect[0], x.rect[1] - 200, x.rect[2], x.rect[3]] as UiElement['rect'] })), w)).toMatch(/moved|no longer/);
+  // A new page loaded: other controls.
+  expect(staleTarget(t, pageOf([['Button', 'Pause (k)']]), w)).toMatch(/changed|no longer/);
+});
+
+test('gate: a YouTube channel or video address must come from the screen or the person; the site search is fine', () => {
+  const g = (line: string, elements: UiElement[], words = 'youtube open pannu, AI with Thiru channel open pannu') => gate(parseLine(line)!, { guide: false, elements, processName: 'chrome', windowTitle: 'YouTube - Google Chrome', task: words, words, private: false }).kind;
+  expect(g('go "youtube.com/@aiwiththiru"', [])).toBe('refuse');
+  expect(g('go "https://www.youtube.com/watch?v=dQw4w9WgXcQ"', [])).toBe('refuse');
+  expect(g('go "youtube.com/@aiwiththiru"', searchResults())).toBe('allow');
+  expect(g('go "youtube.com/@aiwiththiru/videos"', searchResults())).toBe('allow');
+  expect(g('go "https://www.youtube.com/watch?v=v3"', searchResults())).toBe('allow');
+  expect(g('go "youtube.com/@aiwiththiru"', [], 'open youtube.com/@aiwiththiru')).toBe('allow');
+  expect(g('go "youtube.com"', [])).toBe('allow');
+  expect(g('go "youtube.com/results?search_query=AI+with+Thiru"', [])).toBe('allow');
+  expect(evidencedUrl('youtube.com/@x', [e('Text', '@x')])).toBe(true);
+  expect(evidencedUrl('youtube.com/@x', [], 'https://www.youtube.com/@x/featured')).toBe(true);
+});
+
+test('every suggestion on every fixture parses, and each #N names a usable on-screen control of that fixture', () => {
+  const says = ['AI with Thiru channel open pannu', 'Last video play pannu', 'Vera video open pannu', 'first result open pannu', 'second video play pannu', 'latest video podu'];
+  for (const [els, t] of [[searchResults(), 'AI with Thiru - YouTube'], [channelHome(), 'AI with Thiru - YouTube'], [videosPage(), 'AI with Thiru - YouTube'], [videosPage(true), 'AI with Thiru - YouTube'], [watchPage(), 'Claude Code full tutorial in Tamil - YouTube']] as [UiElement[], string][]) {
+    for (const say of says) for (const c of resolve({ instruction: say, elements: els, active: chrome(t), played: ['Claude Code full tutorial in Tamil'], channel: 'AI with Thiru' }).candidates) {
+      for (const l of c.line.split('\n')) expect(parseLine(l), `${say}: ${l}`).not.toBeNull();
+      if (c.el !== undefined) { expect(targetCheck(els[c.el], chrome(t))).toBeNull(); expect(c.target?.id).toBe(els[c.el].id); }
+    }
+  }
 });

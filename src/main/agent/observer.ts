@@ -27,6 +27,8 @@ export type ObserverMode = 'idle' | 'waiting' | 'acting';
 export interface ObservedFrame {
   seq: number; at: number; phase: 'change' | 'before' | 'after'; actionId?: string; action?: string;
   hwnd: number | null; title: string; signature: Uint8Array;
+  /** The rectangle of the window in front ([x, y, w, h], screen pixels) when the frame was kept, when known. */
+  rect?: [number, number, number, number];
   /** Share of the screen changed since the previous kept frame (0–1). */
   diff: number;
   /** JPEG (base64) at the capture's long edge (1024 px), password fields blacked out; null when that could not be ensured. */
@@ -56,9 +58,11 @@ export class VisualObserver {
   private frames: ObservedFrame[] = []; private events: Ev[] = []; private seq = 0;
   private mode: ObserverMode = 'idle'; private timer: ReturnType<typeof setInterval> | null = null; private busy = false;
   private live: Uint8Array | null = null; private prev: Uint8Array | null = null; private pending = false; private calm = 0;
-  private lastWindowsAt = 0; private fg: { hwnd: number | null; title: string } = { hwnd: null, title: '' };
+  private lastWindowsAt = 0; private fg: { hwnd: number | null; title: string; rect?: [number, number, number, number] } = { hwnd: null, title: '' };
   private lastUia: { hwnd: number; names: Set<string>; secure: Rect[]; signature: Uint8Array } | null = null;
   private actions = new Map<string, string>();
+  /** Moves on every reset: a frame still being kept when the ring was cleared (Stop, task end) is dropped, never added after. */
+  private gen = 0;
   /** Frames are kept one at a time, in order: a timer tick and an action's before/after frame never interleave. */
   private keeping: Promise<void> = Promise.resolve();
   private counts = { since: 0, ticks: 0, skipped: 0, peeks: 0, peekMs: [] as number[], kept: 0, keepMs: [] as number[], noStream: 0 };
@@ -77,7 +81,7 @@ export class VisualObserver {
     if (!this.o.manual) { this.timer = setInterval(() => void this.tick(), 1000 / (m === 'acting' ? this.o.actingHz : this.o.waitingHz)); this.timer.unref?.(); }
   }
   /** Forget everything (a new task, or Stop). */
-  reset() { this.resetCounts(); this.frames = []; this.events = []; this.actions.clear(); this.prev = this.live = null; this.pending = false; this.calm = 0; this.lastUia = null; }
+  reset() { this.gen++; this.resetCounts(); this.frames = []; this.events = []; this.actions.clear(); this.prev = this.live = null; this.pending = false; this.calm = 0; this.lastUia = null; }
   private resetCounts() { this.counts = { since: this.o.now(), ticks: 0, skipped: 0, peeks: 0, peekMs: [], kept: 0, keepMs: [], noStream: 0 }; }
   dispose() { this.setMode('idle'); this.reset(); }
 
@@ -100,8 +104,10 @@ export class VisualObserver {
   /** Call just before an action runs: keeps a "before" frame and turns sampling up. */
   async beginAction(id: string, label = '') { this.actions.set(id, label); this.setMode('acting'); await this.keep('before', id); }
   /** Call after the action has settled: keeps an "after" frame (with a UI Automation read when available). */
-  async endAction(id: string, next: ObserverMode = 'waiting') { await this.keep('after', id, true); this.setMode(next); }
+  async endAction(id: string, next: ObserverMode = 'waiting') { const gen = this.gen; await this.keep('after', id, true); if (gen === this.gen) this.setMode(next); } // a reset meanwhile (task over) leaves it idle
 
+  /** The sequence number of the newest frame kept so far (0 before the first). Frames kept later have a higher one. */
+  lastSeq(): number { return this.seq; }
   /** The newest kept frame that has a picture. */
   latestStill(): ObservedFrame | null { this.prune(); for (let i = this.frames.length - 1; i >= 0; i--) if (this.frames[i].jpeg) return this.frames[i]; return null; }
   /** The before and after frames of one action. */
@@ -152,7 +158,9 @@ export class VisualObserver {
   private async readWindows() {
     let ws: WindowInfo[]; try { ws = await this.src.windows(); } catch { return; }
     const w = ws.find((x) => x.foreground) ?? ws.find((x) => !x.minimized) ?? null, hwnd = w?.hwnd ?? null, title = w?.title ?? '';
-    if (hwnd !== this.fg.hwnd || title !== this.fg.title) { if (this.fg.hwnd !== null || this.fg.title) this.event(hwnd !== this.fg.hwnd ? `window in front: "${short(title)}"` : `title changed to "${short(title)}"`); this.fg = { hwnd, title }; }
+    const rect = w?.rect ? [...w.rect] as [number, number, number, number] : undefined;
+    if (hwnd !== this.fg.hwnd || title !== this.fg.title) { if (this.fg.hwnd !== null || this.fg.title) this.event(hwnd !== this.fg.hwnd ? `window in front: "${short(title)}"` : `title changed to "${short(title)}"`); }
+    this.fg = { hwnd, title, ...(rect ? { rect } : {}) };
   }
   private event(text: string) { this.events.push({ at: this.o.now(), text }); if (this.events.length > 60) this.events.splice(0, this.events.length - 60); }
 
@@ -164,7 +172,7 @@ export class VisualObserver {
     const run = this.keeping.then(() => this.keepNow(phase, actionId, readUia)); this.keeping = run.catch(() => {}); return run;
   }
   private async keepNow(phase: ObservedFrame['phase'], actionId?: string, readUia = phase === 'change') {
-    const t0 = performance.now();
+    const t0 = performance.now(), gen = this.gen;
     await this.readWindows(); const hwnd = this.fg.hwnd;
     try { this.live = sig8(await this.src.peek()); } catch { /* the still below will fail too */ }
     let uia: ObservedFrame['uia']; let secure: Rect[] | null = null;
@@ -182,10 +190,11 @@ export class VisualObserver {
     if (!secure && fits(this.lastUia)) secure = this.lastUia!.secure;
     if (!secure) { const k = this.src.knownMask?.() ?? null; if (k && fits(k)) secure = k.secure; }
     let g; try { g = await this.src.still(secure); } catch { return; }
+    if (gen !== this.gen) return; // cleared while this frame was being taken
     const signature = sig8(g.signature), last = this.frames.at(-1), label = actionId ? this.actions.get(actionId) ?? '' : '';
     // Never let a frame's time run backwards (the capture window's clock and ours are the same wall clock, but be safe).
     const at = Math.max(g.at || this.o.now(), last?.at ?? 0);
-    const f: ObservedFrame = { seq: ++this.seq, at, phase, ...(actionId ? { actionId } : {}), ...(label ? { action: label } : {}), hwnd, title: this.fg.title, signature, diff: last ? difference(last.signature, signature) : 1, jpeg: g.jpeg, width: g.width, height: g.height, ...(uia ? { uia } : {}) };
+    const f: ObservedFrame = { seq: ++this.seq, at, phase, ...(actionId ? { actionId } : {}), ...(label ? { action: label } : {}), hwnd, title: this.fg.title, ...(this.fg.rect ? { rect: this.fg.rect } : {}), signature, diff: last ? difference(last.signature, signature) : 1, jpeg: g.jpeg, width: g.width, height: g.height, ...(uia ? { uia } : {}) };
     this.frames.push(f); this.prev = signature; this.live ??= signature; this.prune(); this.counts.kept++; this.counts.keepMs.push(performance.now() - t0); if (this.counts.keepMs.length > 200) this.counts.keepMs.shift();
     const what = phase === 'change' ? 'screen changed' : phase === 'before' ? `before "${short(label || actionId!, 50)}"` : `after "${short(label || actionId!, 50)}"`;
     const extra = uia && (uia.added.length || uia.removed.length) ? `; new: ${uia.added.slice(0, 3).join(', ') || 'none'}` : '';

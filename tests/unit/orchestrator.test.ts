@@ -262,3 +262,78 @@ test('no hints when the instruction names nothing on the screen', async () => {
   const o = make(); await o.instruct('what time is it in Tokyo');
   expect(prompt(0)).not.toContain('Likely next commands');
 });
+
+// ---------- SCR-02 live screen video in the running agent (agent/video.ts turnVideo, wired in plan()) ----------
+type VF = import('../../src/main/agent/video').VideoSourceFrame & { actionId?: string };
+/** The observer's ring, faked: before/after frames per action, with the signature the screen shows at that moment. */
+class FakeObserver {
+  frames: VF[] = []; seq = 0; resets = 0; modes: string[] = [];
+  constructor(private d: VDesk) {}
+  private push(phase: 'before' | 'after' | 'change', id?: string) { this.frames.push({ seq: ++this.seq, at: Date.now(), jpeg: `R${this.seq}`, width: 1000, height: 500, signature: this.d.screen, title: this.d.title, hwnd: 7, phase, ...(id ? { actionId: id, action: id } : {}) }); }
+  async beginAction(id: string) { this.push('before', id); }
+  async endAction(id: string) { await wait(5); this.push('after', id); }
+  timeline() { return []; } reset() { this.resets++; this.frames = []; } setMode(m: string) { this.modes.push(m); }
+  recentChanged(n = 8) { return this.frames.slice(-n); } lastSeq() { return this.seq; }
+  around(id: string) { const f = this.frames.filter((x) => x.actionId === id); return { before: f.find((x) => x.phase === 'before') ?? null, after: f.find((x) => x.phase === 'after') ?? null }; }
+}
+/** A desk whose screen changes when something is clicked, and whose frame time can be set. */
+class VDesk extends Desk {
+  screen = [10]; title = 'App'; frameAt: (() => number) | null = null; observes = 0;
+  async observe(o: Parameters<Desktop['observe']>[0]) { const r = await super.observe(o); this.observes++; return { ...r, frame: { ...r.frame, at: this.frameAt?.() ?? Date.now(), signature: this.screen }, active: { ...r.active!, title: this.title } }; }
+  async act<T>(kind: string, epoch: number, p: Record<string, unknown> = {}): Promise<T> { const r = await super.act<T>(kind, epoch, p); if (kind === 'click') { this.screen = [200]; this.title = 'Next page'; } return r; }
+}
+const imgs = (r: ChatRequest) => r.messages.flatMap((m) => (m.role === 'user' ? (m.images ?? []).map((i) => i.base64) : []));
+const last = (r: ChatRequest) => r.messages.at(-1) as { text: string; images?: { base64: string }[] };
+function vmake(h: Partial<Hooks> = {}) { const d = new VDesk(); desk = d; const o = make(h), ob = new FakeObserver(d); o.observer = ob; return { o, d, ob }; }
+
+test('SCR-02: the screen changed since the last turn → an ordered segment (earlier frame first, current last, with measured changes); unchanged → the current frame alone', async () => {
+  turns = ['click #0\n', 'say "looking"\n', 'done "ok"']; const { o } = vmake(); await o.instruct('apply it');
+  expect(seen).toHaveLength(3);
+  expect(imgs(seen[0])).toEqual(['AAAA']); expect(seen[0].messages).toHaveLength(1); // first turn: nothing to compare with
+  // Turn 2: the click changed the screen. The "before" frame from the ring goes first, then the current (marked) one.
+  expect(seen[1].messages).toHaveLength(2); expect(imgs(seen[1])).toEqual(['R1', 'AAAA']);
+  expect((seen[1].messages[0] as { text: string }).text).toMatch(/oldest first[\s\S]*\[t-[\d.]+s\] frame 1\/2 · window "App" · before/);
+  expect(last(seen[1]).text).toMatch(/^The picture in this message is frame 2\/2: the screen now[\s\S]*Changes measured on this computer[\s\S]*title of the window in front changed to "Next page"/);
+  // Turn 3: nothing changed since turn 2 → just the current frame, no duplicate and no lead text.
+  expect(seen[2].messages).toHaveLength(1); expect(imgs(seen[2])).toEqual(['AAAA']); expect(last(seen[2]).text).not.toMatch(/frame \d\/\d/);
+  expect(o.framesSent).toEqual([1, 2, 1]);
+});
+test('SCR-02: the action result is verified from its before/after frames in the ring', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"']; const { o } = vmake(); await o.instruct('apply it');
+  expect(last(seen[1]).text).toMatch(/Click “Apply”: done, the screen changed \(screen before → after: title of the window in front changed to "Next page"\)/);
+  expect(o.state).toBe('done');
+});
+test('SCR-02: pictures never go into the session history, and the ring is cleared when the task ends', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"']; const { o, ob } = vmake(); await o.instruct('apply it');
+  expect(JSON.stringify(o.session)).not.toMatch(/"R\d"|AAAA/);
+  expect(ob.resets).toBeGreaterThanOrEqual(2); expect(ob.frames).toHaveLength(0); expect(ob.modes.at(-1)).toBe('idle');
+});
+test('SCR-02 stale-frame guard: a frame older than the last action is never planned on; a fresh one is waited for', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"']; const { o, d } = vmake();
+  let stale = 0; d.frameAt = () => (d.observes >= 1 && stale++ < 2 ? Date.now() - 60_000 : Date.now()); // after the first look: two stale pictures, then fresh
+  await o.instruct('apply it');
+  expect(imgs(seen[1])).toContain('AAAA'); expect(stale).toBeGreaterThanOrEqual(2);
+  expect(last(seen[1]).text).not.toMatch(/could not be refreshed/);
+});
+test('SCR-02 stale-frame guard: when every picture stays older than the last action, the turn goes without one', async () => {
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"']; const { o, d } = vmake();
+  d.frameAt = () => (d.observes >= 1 ? 1 : Date.now()); // every picture after the first predates the action
+  await o.instruct('apply it');
+  expect(imgs(seen[1])).toEqual([]); expect(last(seen[1]).text).toMatch(/screen picture could not be refreshed/);
+});
+test('SCR-02: Stop while the segment is being built ends it at once; no request with those frames is sent', async () => {
+  turns = ['click #0\n', 'say "never"\n']; const { o } = vmake(); let scaling = 0;
+  o.scaler = async (j) => { scaling++; await wait(400); return { jpeg: `S${j}`, width: 768, height: 384 }; };
+  const run = o.instruct('apply it'); await vi.waitFor(() => { if (!scaling) throw new Error('not yet'); }, { timeout: 3000, interval: 5 });
+  const t = Date.now(); await o.stop('Stopped'); await run;
+  expect(Date.now() - t).toBeLessThan(300); expect(seen).toHaveLength(1); expect(o.state).toBe('stopped');
+});
+test('SCR-02: earlier frames are downsized, the current one is sent as captured; Fastest sends fewer, smaller frames', async () => {
+  const sizes: number[] = [];
+  turns = ['click #0\n', 'say "x"\n', 'done "ok"']; let r = vmake();
+  r.o.scaler = async (j, edge) => { sizes.push(edge); return { jpeg: `S${edge}`, width: edge, height: edge / 2 }; };
+  await r.o.instruct('apply it'); expect(imgs(seen[1])).toEqual(['S768', 'AAAA']); expect(sizes).toEqual([768]);
+  seen = []; sizes.length = 0; turns = ['click #0\n', 'say "x"\n', 'done "ok"']; r = vmake({ planner: async () => ({ ...adapter(), config: { ...adapter().config, local: { speed: 'fastest' } } }) });
+  r.o.scaler = async (j, edge) => { sizes.push(edge); return { jpeg: `S${edge}`, width: edge, height: edge / 2 }; };
+  await r.o.instruct('apply it'); expect(imgs(seen[1])).toEqual(['S512', 'AAAA']); expect(sizes).toEqual([512]);
+});

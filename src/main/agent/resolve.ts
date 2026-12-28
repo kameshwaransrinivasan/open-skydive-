@@ -11,8 +11,13 @@
  * Rules that do not bend:
  * - Every suggestion is a full command line that `parseLine` accepts; `#N` always names an element of THIS observation.
  * - Nothing here runs anything. The planner's reply still goes through the parser and the safety gate (decide.ts).
- * - A web address is suggested only from a fixed rule on a site the person named (the YouTube results page for a channel
- *   name), never from text read on the screen.
+ * - No channel or video address is ever made up. A target is a control on this screen; when it is not there, the site's
+ *   own search box is used. The only addresses suggested are a site's home page the person named (`go "youtube.com"`).
+ *   decide.ts refuses a `go` to a YouTube channel or video address that no control on the screen carries (`evidencedUrl`).
+ * - A target must be usable and on screen: its box centre inside the active window (`targetCheck`). A suggestion keeps the
+ *   control's id, name and centre so the caller can refuse it if the screen changed before it ran (`staleTarget`).
+ * - When the screen does not tell which one was meant (two channels match the name equally), the suggestion is an `ask`
+ *   line, never a guess, and never "the first search result".
  * - Nothing is suggested for a password field, a disabled control, or a risky word (send, delete, buy, pay, ...).
  */
 import type { UiElement, WindowInfo } from '../../shared/types';
@@ -20,9 +25,12 @@ import { parseLine } from './commands';
 import { stripWake } from '../spidy/language';
 import { EARLY_APPS, EARLY_SITES } from '../voice/intent';
 
-export type IntentKind = 'open_app' | 'go_site' | 'channel' | 'latest_video' | 'another_video' | 'play_named' | 'search' | 'click' | 'type' | 'cell' | 'scroll' | 'save' | 'question' | 'unknown';
-export interface Intent { kind: IntentKind; target?: string; text?: string; dir?: 'up' | 'down'; site?: string; app?: string }
-export interface Candidate { line: string; why: string; score: number; el?: number }
+export type IntentKind = 'open_app' | 'go_site' | 'channel' | 'latest_video' | 'another_video' | 'nth_result' | 'play_named' | 'search' | 'click' | 'type' | 'cell' | 'scroll' | 'save' | 'question' | 'unknown';
+export interface Intent { kind: IntentKind; target?: string; text?: string; dir?: 'up' | 'down'; site?: string; app?: string;
+  /** nth_result: 1-based position, and what kind of result is counted. */ n?: number; of?: 'video' | 'channel' | 'any' }
+/** The control a suggestion acts on, as it was when the suggestion was made: checked again before it runs (`staleTarget`). */
+export interface TargetRef { id: string; name: string; rect: [number, number, number, number]; x: number; y: number }
+export interface Candidate { line: string; why: string; score: number; el?: number; target?: TargetRef }
 export interface ResolveInput {
   /** The instruction being worked on now (the newest live segment), in the person's words. */
   instruction: string;
@@ -37,7 +45,8 @@ export interface ResolveInput {
   /** Controls that may be offered: by default the ones Qwen sees (prompt.ts `listed`). */
   visible?: number[];
 }
-export interface Resolution { intent: Intent; candidates: Candidate[]; /** The screen already shows the result: done is offered first. */ satisfied?: string }
+export interface Resolution { intent: Intent; candidates: Candidate[]; /** The screen already shows the result: done is offered first. */ satisfied?: string;
+  /** The screen does not say which one was meant: the only suggestion is this question (an `ask` line). */ clarify?: string }
 
 // ------------------------------------------------------------------ intent from the person's words (Tanglish, English)
 const POLITE = /\s+(?:pannu|pannunga|pannidu|panniru|panni\s+kudu|pannu\s+da|pannu\s+pa|please|da|pa|ma|podu|podunga|kudu|பண்ணு|பண்ணுங்க)\s*$/iu;
@@ -47,11 +56,16 @@ const PLAY_VERB = '(?:play|open|podu|paaru|watch|start|ஓபன்|ப்ளே
 const LATEST = /\b(?:last|latest|recent|newest|new|pudhu|puthu|kadaisi|kadasi|lateset)\s+(?:uploaded\s+)?video\b|\bvideo\s+(?:latest|last)\b|\bலேட்டஸ்ட்\s+வீடியோ|\bகடைசி\s+வீடியோ/iu;
 const ANOTHER = /\b(?:vera|veru|another|other|different|next|innoru|inoru|adutha|aduththa|மற்ற|வேற)\s+(?:oru\s+)?video\b/iu;
 const QUESTION = /\?\s*$|(?<![\p{L}])(?:enna|enga|eppadi|evlo|edhu|yaaru|where|what|how|which|why|who|when|is there|are there)(?![\p{L}])|என்ன|எங்க|எது|யார்/iu;
+const ORDINAL: Record<string, number> = { first: 1, '1st': 1, mudhal: 1, modhal: 1, mudal: 1, onnavathu: 1, second: 2, '2nd': 2, rendavathu: 2, irandavathu: 2, randavathu: 2, third: 3, '3rd': 3, moonavathu: 3, munavathu: 3, fourth: 4, '4th': 4, naalavathu: 4, nalavathu: 4, fifth: 5, '5th': 5, anjavathu: 5, ainthavathu: 5 };
+const NTH = new RegExp(`(?:^|\\s)(${Object.keys(ORDINAL).join('|')}|[1-9](?:st|nd|rd|th)?)\\s+(?:search\\s+)?(result|video|channel|link)s?\\b`, 'i');
 const strip = (s: string) => s.replace(/^(?:the|a|an|my|on|that|this|andha|indha)\s+/i, '').replace(/\s+(?:button|link|tab|option|menu|icon|la|le|il|mela|mel)$/i, '').replace(/^["“']|["”']$/g, '').trim();
 
 export function parseIntent(raw: string): Intent {
   const t = clean(raw), low = t.toLowerCase(), base = t.replace(POLITE, '').trim();
   if (!t) return { kind: 'unknown' };
+  // "first result open pannu", "open the second video", "rendavathu video play pannu", "3rd result click pannu"
+  const nth = NTH.exec(low);
+  if (nth) { const n = ORDINAL[nth[1]] ?? (Number.parseInt(nth[1], 10) || 1); return { kind: 'nth_result', n, of: /channel/.test(nth[2]) ? 'channel' : /video/.test(nth[2]) ? 'video' : 'any' }; }
   if (ANOTHER.test(low)) return { kind: 'another_video' };
   if (LATEST.test(low)) return { kind: 'latest_video' };
   // "AI with Thiru channel open pannu", "open the AI with Thiru channel", "AI with Thiru channel-ku po"
@@ -97,15 +111,58 @@ const tokens = (s: string) => norm(s).split(' ').filter((w) => w.length > 1 || /
 export function nameScore(name: string, want: string): number {
   const a = norm(name), b = norm(want); if (!a || !b) return 0;
   if (a === b) return 1;
+  // Spacing and handles: "aiwiththiru", "@AIwithThiru", "A I with Thiru" are the same name as "AI with Thiru".
+  const ca = a.replace(/ /g, ''), cb = b.replace(/ /g, '');
+  if (ca === cb) return 0.97;
   if (a.startsWith(b + ' ') || a.endsWith(' ' + b)) return 0.92;
   if (` ${a} `.includes(` ${b} `)) return 0.85;
+  // One word of the name is the whole wanted name without spaces ("@aiwiththiru 25K subscribers").
+  if (cb.length >= 5 && a.split(' ').includes(cb)) return 0.88;
+  // A letter off (speech recognition: "AI with Tiru"): close enough on names of 6+ letters, below an exact one.
+  if (cb.length >= 6 && Math.abs(ca.length - cb.length) <= 2 && 1 - editDistance(ca, cb) / Math.max(ca.length, cb.length) >= 0.88) return 0.86;
   const ta = new Set(tokens(a)), tb = tokens(b); if (!tb.length) return 0;
   const hit = tb.filter((w) => ta.has(w) || [...ta].some((x) => x.length > 3 && (x.startsWith(w) || w.startsWith(x)))).length;
   const r = hit / tb.length; return r === 1 ? 0.8 : r >= 0.6 ? 0.5 * r : 0;
 }
+function editDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) { const cur = [i]; for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+  return prev[b.length];
+}
+
+// ------------------------------------------------------------------ is the target really there to act on?
+const center = (r: [number, number, number, number]) => ({ x: Math.round(r[0] + r[2] / 2), y: Math.round(r[1] + r[3] / 2) });
+/**
+ * Why a control cannot be the target now, or null when it can: it must be usable (enabled, not a password field, a real
+ * box) and on screen, its box centre inside the active window (a page's controls below the fold are listed by UI
+ * Automation with their off-screen positions; clicking there hits something else).
+ */
+export function targetCheck(e: UiElement | undefined, active: WindowInfo | null): string | null {
+  if (!e) return 'not on this screen';
+  if (e.enabled === false) return 'disabled'; if (e.password) return 'a password field';
+  const [x, y, w, h] = e.rect; if (!(w > 1 && h > 1) || ![x, y, w, h].every(Number.isFinite)) return 'has no box on screen';
+  if (active && active.rect[2] > 0 && active.rect[3] > 0) {
+    const c = center(e.rect), [ax, ay, aw, ah] = active.rect, pad = 4;
+    if (c.x < ax - pad || c.y < ay - pad || c.x > ax + aw + pad || c.y > ay + ah + pad) return 'outside the active window (scrolled out of view)';
+  }
+  return null;
+}
+const refOf = (e: UiElement): TargetRef => ({ id: e.id, name: e.name, rect: [...e.rect] as TargetRef['rect'], ...center(e.rect) });
+/**
+ * The orchestrator's check right before a suggested click runs on a newer observation: null when the same control (same id
+ * and name) is still there with its centre within 24 px; otherwise why it is stale. `now` is the newer element list.
+ */
+export function staleTarget(t: TargetRef, now: UiElement[], active: WindowInfo | null = null): string | null {
+  const e = now.find((x) => x.id === t.id) ?? now.find((x) => x.name === t.name && Math.abs(center(x.rect).x - t.x) <= 24 && Math.abs(center(x.rect).y - t.y) <= 24);
+  if (!e) return `“${t.name.slice(0, 60)}” is no longer on the screen`;
+  if (e.name !== t.name) return `the control changed from “${t.name.slice(0, 40)}” to “${e.name.slice(0, 40)}”`;
+  const c = center(e.rect); if (Math.abs(c.x - t.x) > 24 || Math.abs(c.y - t.y) > 24) return `“${t.name.slice(0, 60)}” moved`;
+  return targetCheck(e, active);
+}
+
 const RISKY = /\b(?:send|delete|remove|buy|pay|purchase|order|post|publish|sign out|log ?out|uninstall|format|transfer|checkout|unsubscribe)\b/i;
 const usable = (e: UiElement | undefined) => !!e && e.enabled !== false && !e.password && e.rect[2] > 1 && e.rect[3] > 1;
-const q = (s: string) => `"${s.replace(/"/g, "'").replace(/\s+/g, ' ').trim().slice(0, 80)}"`;
+const q = (s: string, max = 80) => `"${s.replace(/"/g, "'").replace(/\s+/g, ' ').trim().slice(0, max)}"`;
 const title = (w: WindowInfo | null) => (w?.title ?? '').replace(/\s+-\s+(?:Google Chrome|Microsoft\u200b? Edge|Mozilla Firefox|Brave)$/i, '').trim();
 const isBrowser = (w: WindowInfo | null) => !!w && /^(?:chrome|msedge|firefox|brave|opera|vivaldi)$/i.test(w.process);
 const onYouTube = (x: ResolveInput) => /youtube\.com/i.test(x.url ?? '') || /- YouTube$/i.test(title(x.active)) || /^YouTube$/i.test(title(x.active));
@@ -119,7 +176,8 @@ export function ageSeconds(s: string): number | null { const m = AGE_IN.exec(s);
 const isWatchUrl = (v?: string) => !!v && /youtube\.com\/watch\?v=|^\/watch\?v=/i.test(v);
 const isShortsUrl = (v?: string) => !!v && /\/shorts\//i.test(v);
 /** A video tile's title link: a hyperlink to a watch page, or (no URL known) a named link followed by its age text. */
-export interface VideoTile { el: number; name: string; age: number | null; url?: string }
+export interface VideoTile { el: number; name: string; age: number | null; url?: string; /** marked Sponsored / Ad */ ad?: boolean; /** the channel named on the tile ("by X", or its channel link) */ by?: string }
+const isChannelUrl = (v?: string) => !!v && /(?:youtube\.com)?\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:[/?#]|$)/i.test(v) && !/\/watch\?|\/shorts\//i.test(v);
 export function videoTiles(els: UiElement[]): VideoTile[] {
   const out: VideoTile[] = [], seen = new Set<string>();
   els.forEach((e, i) => {
@@ -127,27 +185,100 @@ export function videoTiles(els: UiElement[]): VideoTile[] {
     const url = e.value, watch = isWatchUrl(url);
     if (url && !watch) return; if (isShortsUrl(url)) return;
     // The age is in the link's own name ("Title by Channel 1,234 views 10 days ago 12 minutes") or in a Text right after it.
-    let age = ageSeconds(e.name);
-    if (age === null) for (let j = i + 1; j < Math.min(els.length, i + 8); j++) { if (els[j].role === 'Hyperlink' && isWatchUrl(els[j].value) && els[j].name !== e.name) break; const a = AGE.exec(els[j].name.trim()); if (a) { age = +a[1] * UNIT[a[2].toLowerCase()]; break; } }
+    let age = ageSeconds(e.name), ad = false, by = /\s+by\s+(.+?)(?:\s+[\d.,]+[KMB]?\s+views\b|\s+\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago|$)/i.exec(e.name)?.[1];
+    for (let j = i + 1; j < Math.min(els.length, i + 8); j++) {
+      const n = els[j].name.trim(); if (els[j].role === 'Hyperlink' && isWatchUrl(els[j].value) && els[j].name !== e.name) break;
+      const a = AGE.exec(n); if (a && age === null) age = +a[1] * UNIT[a[2].toLowerCase()];
+      if (/^(?:sponsored|ad|ad\s*[·•].*)$/i.test(n)) ad = true;
+      if (!by && els[j].role === 'Hyperlink' && isChannelUrl(els[j].value) && n) by = n;
+    }
     if (!watch && age === null) return;
     // Thumbnails and titles are two links to the same video: keep the one with the title (the longer name).
     const key = url ? url.replace(/&.*$/, '') : norm(e.name);
-    if (seen.has(key)) { const k = out.findIndex((t) => (t.url ?? '').replace(/&.*$/, '') === key); if (k >= 0 && e.name.length > out[k].name.length) out[k] = { el: i, name: e.name, age: age ?? out[k].age, url }; return; }
-    seen.add(key); out.push({ el: i, name: e.name, age, ...(url ? { url } : {}) });
+    if (seen.has(key)) { const k = out.findIndex((t) => (t.url ?? '').replace(/&.*$/, '') === key); if (k >= 0 && e.name.length > out[k].name.length) out[k] = { ...out[k], el: i, name: e.name, age: age ?? out[k].age, url, ad: out[k].ad || ad, by: out[k].by ?? by }; return; }
+    seen.add(key); out.push({ el: i, name: e.name, age, ...(url ? { url } : {}), ...(ad ? { ad } : {}), ...(by ? { by } : {}) });
   });
   return out.filter((t) => !/^\d+:\d+/.test(t.name.trim()) || t.name.length > 12);
 }
 const videoName = (t: VideoTile) => t.name.replace(/\s+by\s+.+$/i, '').replace(AGE_IN, '').trim();
 
+/**
+ * A channel on the screen: a channel result card, the channel name under a video, a subscription entry. `key` is the
+ * channel's identity (`youtube.com/@handle` or `/channel/<id>` from its link or a shown handle; `name:<words>` when the
+ * screen gives neither). `card`: subscriber count or @handle next to it, i.e. a channel result rather than a video byline.
+ */
+export interface ChannelHit { el: number; name: string; score: number; key: string; handle?: string; card: boolean; byUrl: boolean }
+/** The display name of a channel link without its handle, subscriber or video counts ("AI with Thiru @aiwiththiru • 25K subscribers"). */
+const channelName = (s: string) => s.replace(/@[\w.-]+/g, ' ').replace(/[\d.,]+\s*[KMBL]?\s+(?:subscribers?|videos?)\b/gi, ' ').replace(/\bverified\b/gi, ' ').replace(/[•·|]/g, ' ').replace(/\s+/g, ' ').trim();
+const channelKey = (url?: string, handle?: string) => { const m = url ? /(?:youtube\.com)?\/(@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)/i.exec(url) : null; return m ? `youtube.com/${m[1].toLowerCase()}` : handle ? `youtube.com/${handle.toLowerCase()}` : ''; };
+export function channelHits(els: UiElement[], want: string, offer?: Set<number>): ChannelHit[] {
+  const tileEls = new Set(videoTiles(els).map((t) => t.el)), hits: ChannelHit[] = [];
+  els.forEach((e, i) => {
+    // A nameless link (the avatar) goes to the same channel as the named one beside it: the named one is the target.
+    if ((offer && !offer.has(i)) || !usable(e) || !e.name.trim() || !/^(?:Hyperlink|ListItem|Button|TreeItem)$/.test(e.role) || RISKY.test(e.name) || tileEls.has(i)) return;
+    const v = e.value; if (v && (isWatchUrl(v) || isShortsUrl(v) || (/^(?:https?:|\/)/i.test(v) && !isChannelUrl(v)))) return;
+    let card = /\bsubscribers?\b/i.test(e.name), handle = /(?:^|\s)(@[\w.-]{3,})/.exec(e.name)?.[1];
+    for (let j = i + 1; j < Math.min(els.length, i + 7); j++) {
+      const n = els[j].name.trim(); if (els[j].role === 'Hyperlink' && (isWatchUrl(els[j].value) || (isChannelUrl(els[j].value) && channelKey(els[j].value) !== channelKey(v)))) break;
+      if (/\bsubscribers?\b/i.test(n)) card = true; const h = /^(@[\w.-]{3,})(?:\s|$)/.exec(n)?.[1]; if (h && !handle) { handle = h; card = true; }
+    }
+    const shown = channelName(e.name), s = Math.max(nameScore(shown, want), handle ? nameScore(handle, want) : 0); if (s < 0.85) return;
+    const key = channelKey(v, handle) || `name:${norm(shown)}`;
+    hits.push({ el: i, name: shown || e.name, score: s, key, ...(handle ? { handle } : {}), card, byUrl: isChannelUrl(v) });
+  });
+  // One entry per channel: its best-matching control, a result card before a byline. A control with no address or handle is
+  // taken to be a channel that is also listed with one under the same name.
+  const by = new Map<string, ChannelHit>();
+  for (const h of hits) { const o = by.get(h.key); if (!o || h.score > o.score || (h.score === o.score && h.card && !o.card)) by.set(h.key, { ...h, card: h.card || !!o?.card }); }
+  const ided = [...by.values()].filter((h) => !h.key.startsWith('name:'));
+  const out = [...by.values()].filter((h) => !h.key.startsWith('name:') || !ided.some((g) => norm(g.name) === norm(h.name)));
+  const weight = (h: ChannelHit) => h.score * (h.byUrl ? 1 : h.card ? 0.97 : 0.9);
+  return out.sort((a, b) => weight(b) - weight(a) || a.el - b.el);
+}
+
+/** Channel result cards in screen order (a channel link with a subscriber count or @handle by it), one per channel. */
+export function allChannelCards(els: UiElement[], offer?: Set<number>): number[] {
+  const seen = new Set<string>(), out: number[] = [], tiles = new Set(videoTiles(els).map((t) => t.el));
+  els.forEach((e, i) => {
+    if ((offer && !offer.has(i)) || !usable(e) || !e.name.trim() || e.role !== 'Hyperlink' || tiles.has(i) || !isChannelUrl(e.value)) return;
+    let card = /\bsubscribers?\b/i.test(e.name);
+    for (let j = i + 1; !card && j < Math.min(els.length, i + 7); j++) { if (els[j].role === 'Hyperlink' && els[j].value !== e.value) break; card = /\bsubscribers?\b|^@[\w.-]{3,}$/i.test(els[j].name.trim()); }
+    const k = channelKey(e.value); if (card && !seen.has(k)) { seen.add(k); out.push(i); }
+  });
+  return out;
+}
+
 // ------------------------------------------------------------------ the resolvers
 export function resolve(x: ResolveInput): Resolution {
   const intent = parseIntent(x.instruction), els = x.elements, cands: Candidate[] = [];
   const offer = new Set(x.visible ?? els.map((_, i) => i));
-  const add = (line: string, why: string, score: number, el?: number) => { if (el !== undefined && (!offer.has(el) || !usable(els[el]))) return; if (!parseLine(line.split('\n')[0])) return; if (!cands.some((c) => c.line === line)) cands.push({ line, why, score, ...(el !== undefined ? { el } : {}) }); };
+  const add = (line: string, why: string, score: number, el?: number) => {
+    if (el !== undefined && (!offer.has(el) || !usable(els[el]) || targetCheck(els[el], x.active))) return;
+    if (!line.split('\n').every((l) => parseLine(l))) return;
+    if (!cands.some((c) => c.line === line)) cands.push({ line, why, score, ...(el !== undefined ? { el, target: refOf(els[el]) } : {}) });
+  };
   const label = (i: number) => `${els[i].role} ${q(els[i].name)}`;
   const best = (want: string, roles?: RegExp, min = 0.8) => els.map((e, i) => ({ i, s: roles && !roles.test(e.role) ? 0 : nameScore(e.name, want) })).filter((r) => r.s >= min && offer.has(r.i) && usable(els[r.i]) && !RISKY.test(els[r.i].name)).sort((a, b) => b.s - a.s || roleRank(els[a.i].role) - roleRank(els[b.i].role) || a.i - b.i);
-  const winTitle = title(x.active), lowTitle = winTitle.toLowerCase();
-  let satisfied: string | undefined;
+  const winTitle = title(x.active), lowTitle = winTitle.toLowerCase(), pageTitle = winTitle.replace(/\s+-\s+YouTube$/i, '');
+  const onScreen = (i: number) => !targetCheck(els[i], x.active);
+  /** A target scrolled out of view: scroll toward it instead of clicking where it is not. */
+  const scrollTo = (i: number, why: string, score: number) => { const c = center(els[i].rect), top = x.active?.rect[1] ?? 0; add(`scroll ${c.y < top ? 'up' : 'down'} ${c.y < top ? 5 : 3}`, `${label(i)} ${why} but is out of view`, score); };
+  let satisfied: string | undefined, clarify: string | undefined;
+  /** Channel links for a name; two different channels matching equally well → a question instead of a click. */
+  const channelStep = (name: string, score: number, why: string): boolean => {
+    const hits = channelHits(els, name, offer).filter((h) => usable(els[h.el]));
+    if (!hits.length) return false;
+    const [a, b] = hits, w = (h: ChannelHit) => h.score;
+    if (b && Math.abs(w(a) - w(b)) < 0.03 && !a.key.startsWith('name:') && !b.key.startsWith('name:') && a.key !== b.key) {
+      const tag = (h: ChannelHit) => `${h.name}${h.handle ? ` (${h.handle})` : h.key.startsWith('youtube.com/') ? ` (${h.key.slice(12)})` : ''}`;
+      clarify = `Two channels match "${name}": ${tag(a)} and ${tag(b)}. Which one?`;
+      add(`ask ${q(`Which channel do you mean: ${tag(a)} or ${tag(b)}?`, 200)}`, 'two channels on the screen match the name equally well', 1);
+      return true;
+    }
+    const n0 = cands.length;
+    for (const h of hits.slice(0, 1)) { if (onScreen(h.el)) add(`click #${h.el}`, `${label(h.el)} is the channel${h.card ? ' result' : ' link'}${h.handle ? ` ${h.handle}` : ''}${why}`, score * h.score * (h.card || h.byUrl ? 1 : 0.95), h.el); else scrollTo(h.el, 'is the channel', score * 0.7); }
+    return cands.length > n0;
+  };
 
   switch (intent.kind) {
     case 'open_app': {
@@ -163,41 +294,66 @@ export function resolve(x: ResolveInput): Resolution {
       break;
     }
     case 'channel': {
-      const name = intent.target!;
-      // Already on the channel's page: its title and the channel tabs (Home, Videos, Shorts...) are there.
-      if (nameScore(winTitle.replace(/\s+-\s+YouTube$/i, ''), name) >= 0.85 && els.some((e) => e.role === 'TabItem' && /^videos$/i.test(e.name.trim()))) { satisfied = `${name} channel is open`; add(`done "${name} channel is open"`, 'the channel page is in front', 1); break; }
-      // A channel link of that name (search result, the channel name under a video, a subscription entry).
-      const links = best(name, /^(?:Hyperlink|ListItem|Button|TreeItem|Text)$/, 0.85).filter((r) => !isWatchUrl(els[r.i].value) && (els[r.i].role !== 'Text'));
-      const byUrl = links.filter((r) => /\/@|\/channel\/|\/c\//.test(els[r.i].value ?? ''));
-      for (const r of [...byUrl, ...links].slice(0, 3)) add(`click #${r.i}`, `${label(r.i)} is the channel link`, 0.9 * r.s, r.i);
-      if (!cands.length && onYouTube(x)) {
-        const box = searchBox(els, offer);
-        add(`go "youtube.com/results?search_query=${encodeURIComponent(name).replace(/%20/g, '+')}"`, `the channel is not on this screen: search YouTube for it`, 0.8);
-        if (box >= 0) add(`set #${box} ${q(name)}\npress enter`, `type the channel name in ${label(box)}`, 0.7, box);
-      } else if (!cands.length) add(`go "youtube.com/results?search_query=${encodeURIComponent(name).replace(/%20/g, '+')}"`, 'search YouTube for the channel', 0.6);
+      const name = intent.target!, handle = /youtube\.com\/(@[\w.-]+)/i.exec(x.url ?? '')?.[1];
+      const hasVideosTab = els.some((e) => e.role === 'TabItem' && /^videos$/i.test(e.name.trim()));
+      // Already on the channel's page: its title (or its @handle address) is the name, and the channel tabs are there.
+      // 0.95: a similarly named channel ("AI with Thiru Clips") is not this one.
+      if (hasVideosTab && (nameScore(pageTitle, name) >= 0.95 || (!!handle && nameScore(handle, name) >= 0.95))) { satisfied = `${name} channel is open`; add(`done "${name} channel is open"`, 'the channel page is in front', 1); break; }
+      if (channelStep(name, 0.95, '')) break;
+      // Not on this screen: the site's own search box (never a made-up channel address).
+      const box = searchBox(els, offer), boxVal = box >= 0 ? els[box].value ?? '' : '';
+      if (box >= 0 && nameScore(boxVal, name) >= 0.95 && (/search_query=/i.test(x.url ?? '') || videoTiles(els).length)) add('scroll down 3', `the results for ${q(name)} are shown but no channel of that name is in view`, 0.6);
+      else if (box >= 0) add(`set #${box} ${q(name)}\npress enter`, `the channel is not on this screen: search for it in ${label(box)}`, 0.85, box);
+      else if (!onYouTube(x)) add('go "youtube.com"', 'open YouTube first, then search there for the channel', 0.6);
       break;
     }
     case 'latest_video': case 'another_video': {
-      const tiles = videoTiles(els).filter((t) => offer.has(t.el)), played = (x.played ?? []).map(norm);
+      const all = videoTiles(els).filter((t) => offer.has(t.el) && !t.ad), tiles = all.filter((t) => onScreen(t.el)), played = (x.played ?? []).map(norm);
       const isPlayed = (t: VideoTile) => played.some((p) => p && (norm(videoName(t)) === p || nameScore(videoName(t), p) >= 0.92));
-      const watching = /\/watch\?v=/.test(x.url ?? '') || els.some((e) => /^(?:like this video|share|subscribe)/i.test(e.name.trim()) && e.role === 'Button') && !els.some((e) => e.role === 'TabItem' && /^videos$/i.test(e.name.trim()));
       const videosTab = els.findIndex((e, i) => offer.has(i) && e.role === 'TabItem' && /^videos$/i.test(e.name.trim()));
-      const onVideosTab = videosTab >= 0 && /selected/i.test(els[videosTab].state ?? '') || /\/videos\b/.test(x.url ?? '');
+      const watching = /\/watch\?v=/.test(x.url ?? '') || (els.some((e) => /^(?:like this video|share|subscribe)/i.test(e.name.trim()) && e.role === 'Button') && !els.some((e) => e.role === 'TabItem' && /^videos$/i.test(e.name.trim())));
+      const onVideosTab = (videosTab >= 0 && /selected/i.test(els[videosTab].state ?? '')) || /\/videos\b/.test(x.url ?? '');
+      const mine = (t: VideoTile) => !!x.channel && !!t.by && nameScore(channelName(t.by), x.channel) >= 0.85;
+      const nowPlaying = x.played?.at(-1);
       if (intent.kind === 'latest_video') {
-        // On the Videos tab the newest upload is the first tile (sorted Latest). Checked from the age text when it is there.
-        if (watching && played.length && nameScore(winTitle.replace(/\s+-\s+YouTube$/i, ''), x.played!.at(-1)!) >= 0.85) { satisfied = 'The latest video is playing'; add(`done "Playing ${x.played!.at(-1)!.slice(0, 60)}"`, 'the newest video is playing', 1); break; }
-        if (onVideosTab && tiles.length) {
-          const aged = tiles.filter((t) => t.age !== null), first = tiles[0], newest = aged.length ? aged.reduce((a, b) => (b.age! < a.age! ? b : a)) : first;
-          const pick = first.age === null || newest.age === first.age ? first : newest;
-          add(`click #${pick.el}`, `${label(pick.el)} is the newest video${pick.age !== null ? ` (${ageText(pick.age)})` : ''}`, 0.95, pick.el);
-        } else if (videosTab >= 0) add(`click #${videosTab}`, `open the channel's Videos tab first (newest first)`, 0.9, videosTab);
-        else if (tiles.length && !watching) { const aged = tiles.filter((t) => t.age !== null); if (aged.length) { const n = aged.reduce((a, b) => (b.age! < a.age! ? b : a)); add(`click #${n.el}`, `${label(n.el)} is the newest video listed (${ageText(n.age!)})`, 0.7, n.el); } }
+        if (watching && nowPlaying && nameScore(pageTitle, nowPlaying) >= 0.85) { satisfied = 'The latest video is playing'; add(`done "Playing ${nowPlaying.slice(0, 60)}"`, 'the newest video is playing', 1); break; }
+        if (onVideosTab && all.length) {
+          // Sorted by Popular or Oldest: the first tile is not the newest. Sort by Latest first.
+          const chip = (re: RegExp) => els.findIndex((e, i) => offer.has(i) && /^(?:Button|RadioButton|TabItem|ListItem|Custom|Hyperlink)$/.test(e.role) && re.test(e.name.trim()));
+          const latest = chip(/^latest$/i), other = chip(/^(?:popular|oldest)$/i), isOn = (i: number) => i >= 0 && /selected|pressed|checked|\bon\b/i.test(els[i].state ?? '');
+          const resort = latest >= 0 && other >= 0 && isOn(other) && !isOn(latest);
+          if (resort) add(`click #${latest}`, `the Videos tab is sorted by ${els[other].name.trim()}: sort it by Latest first`, 0.96, latest);
+          // Newest first on the Videos tab; checked against the age text when it is there (a pinned older video can lead).
+          const aged = all.filter((t) => t.age !== null), first = all[0], newest = aged.length ? aged.reduce((a, b) => (b.age! < a.age! ? b : a)) : first;
+          const pick = first.age === null || newest.age === first.age ? first : newest, why = `is the newest video${pick.age !== null ? ` (${ageText(pick.age)})` : ''}`;
+          if (onScreen(pick.el)) add(`click #${pick.el}`, `${label(pick.el)} ${why}`, resort ? 0.8 : 0.95, pick.el); else scrollTo(pick.el, why, 0.8);
+        } else if (videosTab >= 0) {
+          add(`click #${videosTab}`, `open the channel's Videos tab first (newest first)`, 0.9, videosTab);
+          // The channel's Home lists videos too: the newest by its age text, as a second choice.
+          const aged = tiles.filter((t) => t.age !== null); if (aged.length) { const n = aged.reduce((a, b) => (b.age! < a.age! ? b : a)); add(`click #${n.el}`, `${label(n.el)} is the newest video on this page (${ageText(n.age!)})`, 0.7, n.el); }
+        } else if (x.channel && !watching && channelStep(x.channel, 0.85, ': open the channel first, its Videos tab lists the newest')) { /* the channel first */ }
+        else if (tiles.length && !watching) {
+          const aged = tiles.filter((t) => t.age !== null && (!x.channel || !t.by || mine(t)));
+          if (aged.length) { const n = aged.reduce((a, b) => (b.age! < a.age! ? b : a)); add(`click #${n.el}`, `${label(n.el)} is the newest video listed (${ageText(n.age!)})`, 0.7, n.el); }
+        } else if (watching && x.channel) channelStep(x.channel, 0.75, ': its Videos tab lists the newest');
       } else {
-        if (watching && played.length >= 2 && nameScore(winTitle.replace(/\s+-\s+YouTube$/i, ''), x.played!.at(-1)!) >= 0.85 && norm(x.played!.at(-1)!) !== norm(x.played!.at(-2)!)) { satisfied = 'Another video is playing'; add(`done "Playing ${x.played!.at(-1)!.slice(0, 60)}"`, 'a different video is playing', 1); break; }
-        const fresh = tiles.filter((t) => !isPlayed(t) && nameScore(winTitle.replace(/\s+-\s+YouTube$/i, ''), videoName(t)) < 0.85);
-        for (const t of fresh.slice(0, 3)) add(`click #${t.el}`, `${label(t.el)} is a video not played yet${t.age !== null ? ` (${ageText(t.age)})` : ''}`, onVideosTab ? 0.9 : 0.75, t.el);
+        if (watching && played.length >= 2 && nowPlaying && nameScore(pageTitle, nowPlaying) >= 0.85 && norm(nowPlaying) !== norm(x.played!.at(-2)!)) { satisfied = 'Another video is playing'; add(`done "Playing ${nowPlaying.slice(0, 60)}"`, 'a different video is playing', 1); break; }
+        // "Vera video": one not played yet in this task and not the one in front; the same channel's first when known.
+        const fresh = tiles.filter((t) => !isPlayed(t) && nameScore(pageTitle, videoName(t)) < 0.85).sort((a, b) => Number(mine(b)) - Number(mine(a)));
+        for (const t of fresh.slice(0, 3)) add(`click #${t.el}`, `${label(t.el)} is a video not played yet${mine(t) ? ` from ${x.channel}` : ''}${t.age !== null ? ` (${ageText(t.age)})` : ''}`, (onVideosTab ? 0.9 : 0.75) + (mine(t) ? 0.04 : 0), t.el);
         if (!fresh.length && videosTab >= 0) add(`click #${videosTab}`, `open the channel's Videos tab`, 0.8, videosTab);
+        else if (!fresh.length && watching) add('press alt+left', 'go back to the list of videos', 0.6);
       }
+      break;
+    }
+    case 'nth_result': {
+      // The n-th result in reading order, as the person counts it: ads and Shorts are not counted.
+      const n = intent.n ?? 1, vids = videoTiles(els).filter((t) => offer.has(t.el) && !t.ad).map((t) => ({ el: t.el, kind: 'video' as const }));
+      const chans = allChannelCards(els, offer).map((el) => ({ el, kind: 'channel' as const }));
+      const list = (intent.of === 'video' ? vids : intent.of === 'channel' ? chans : [...vids, ...chans]).sort((a, b) => a.el - b.el), hit = list[n - 1];
+      if (hit && onScreen(hit.el)) add(`click #${hit.el}`, `${label(hit.el)} is result ${n}${intent.of !== 'any' ? ` (${intent.of}s only)` : ''}, ads left out`, 0.9, hit.el);
+      else if (hit) scrollTo(hit.el, `is result ${n}`, 0.8);
+      else if (list.length) add('scroll down 3', `only ${list.length} result${list.length === 1 ? ' is' : 's are'} listed`, 0.6);
       break;
     }
     case 'play_named': {
@@ -244,6 +400,7 @@ export function resolve(x: ResolveInput): Resolution {
     }
   }
   cands.sort((a, b) => b.score - a.score);
+  if (clarify) return { intent, candidates: cands.filter((c) => c.line.startsWith('ask ')).slice(0, 1), clarify };
   return { intent, candidates: cands.slice(0, 3), ...(satisfied ? { satisfied } : {}) };
 }
 const roleRank = (r: string) => (r === 'Hyperlink' || r === 'Button' || r === 'TabItem' || r === 'MenuItem' ? 0 : r === 'ListItem' || r === 'TreeItem' ? 1 : 2);
@@ -260,6 +417,7 @@ function ageText(s: number): string { const u = Object.entries(UNIT).reverse().f
  */
 export function hintBlock(r: Resolution): string {
   if (!r.candidates.length) return '';
+  if (r.clarify) return `The screen does not show which one was meant: ${r.clarify} Do not guess. Ask the person:\n${r.candidates[0].line}`;
   const opts = r.candidates.map((c, i) => `Option ${i + 1} (${c.why}):\n${c.line}`);
   return `${r.satisfied ? `The screen already shows this is done: ${r.satisfied}.\n` : ''}Likely next commands for the newest instruction, checked against the controls above. Write the lines of the best option, or better commands if the screen shows otherwise:\n${opts.join('\n')}`;
 }

@@ -30,7 +30,8 @@ const SHELL_DANGER = /\b(?:rm\s+-\w*[rf]|rmdir|rd\s+\/s|del\s|erase\s|remove-ite
 
 export interface GateContext { guide: boolean; elements: UiElement[]; processName: string; windowTitle: string; task: string; private: boolean; ownWindow?: boolean;
   /** The person's own words in this task (task and follow-ups), to judge whether a web address came from them or from the screen. */
-  words?: string; /** A coordinate click that hits no known control: nothing tells what it would press. */ unnamed?: boolean }
+  words?: string; /** A coordinate click that hits no known control: nothing tells what it would press. */ unnamed?: boolean;
+  /** The page address in front, when known: a channel or video address may repeat it. */ url?: string }
 const BROWSER = /^(?:chrome|msedge|firefox|brave|opera|vivaldi|arc|iexplore)$/i;
 /** Card numbers, Aadhaar-style 12-digit ids, IBAN-like strings: typed private data deserves a look first. */
 const PRIVATE_NUMBER = /\b(?:\d[ -]?){13,19}\b|\b\d{4}\s?\d{4}\s?\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/;
@@ -106,6 +107,9 @@ export function gate(c: Command, x: GateContext): Verdict {
       if (/^[a-z][\w+.-]*:/i.test(c.name) && !/^(?:https?|mailto|ms-settings):/i.test(c.name)) return { kind: 'refuse', why: 'Only apps by name, and web, mail or Settings addresses, can be opened.' };
       // A web address is opened without asking only when its site is one the person named. One read from the screen could
       // carry what is on the screen out in its query string.
+      // A YouTube channel or video address must be one the screen shows (a link's address, a shown @handle) or the person
+      // gave: a made-up one opens the wrong channel or nothing. The site's search box finds it instead.
+      if (!evidencedUrl(c.name, x.elements, x.url) && !evidencedUrl(c.name, ((x.words ?? '').match(/\S*youtu\S*/gi) ?? []).map((value) => ({ id: '', role: 'Text', name: '', rect: [0, 0, 0, 0] as [number, number, number, number], enabled: true, value })))) return { kind: 'refuse', why: 'That YouTube channel or video address is not on the screen, so it may be made up. Click the channel or video in the list, or type its name in the site\'s search box.' };
       if (/^(?:https?:|mailto:)/i.test(c.name) || /^(?:www\.)?[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/|$)/i.test(c.name)) {
         const h = hostOf(c.name), said = (x.words ?? x.task).toLowerCase(), site = h.split('.').slice(-2, -1)[0] ?? '';
         if (/^mailto:/i.test(c.name)) return confirm(`Start an email to ${c.name.slice(7, 80)}.`, 'prepares a message to someone');
@@ -116,6 +120,23 @@ export function gate(c: Command, x: GateContext): Verdict {
   }
   return { kind: 'refuse', why: 'Unknown command.' };
 }
+
+/** YouTube addresses that name one channel or one video: such an address must come from the screen, never be made up. */
+const YT_IDENTITY = /^(?:https?:\/\/)?(?:(?:www|m)\.)?(?:youtube\.com\/(?:@|channel\/|c\/|user\/|watch\b|shorts\/|playlist\b|live\/)|youtu\.be\/)/i;
+const urlKey = (u: string) => u.trim().replace(/^https?:\/\//i, '').replace(/^(?:www|m)\.(?=youtube\.com)/i, '').replace(/[?&](?:pp|si|feature|t)=[^&]*/g, '').replace(/\/+$/, '').toLowerCase();
+/**
+ * May the browser be sent to this address? true for anything that does not name one YouTube channel or video;
+ * for one that does, only when a control on the screen carries that address (a link's value), or its handle is shown.
+ */
+export function evidencedUrl(url: string, elements: UiElement[], currentUrl?: string): boolean {
+  if (!YT_IDENTITY.test(url)) return true;
+  const k = urlKey(url), base = k.replace(/\/(?:videos|featured|shorts|streams|playlists|about)$/, '');
+  const known = [...elements.map((e) => e.value ?? ''), currentUrl ?? ''].filter((v) => /youtu/i.test(v) || /^\/(?:@|channel\/|c\/|user\/|watch\?|shorts\/)/i.test(v)).map((v) => urlKey(v.startsWith('/') ? `youtube.com${v}` : v));
+  if (known.some((v) => v === k || v === base || v.replace(/\/(?:videos|featured|shorts|streams|playlists|about)$/, '') === base)) return true;
+  const handle = /youtube\.com\/(@[\w.-]+)/i.exec(k)?.[1];
+  return !!handle && elements.some((e) => e.name.toLowerCase().split(/[\s•·]+/).includes(handle));
+}
+
 /** The smallest known control that contains a point: names a coordinate click so the gate can judge it. */
 export function elementAt(elements: UiElement[], x: number, y: number): number {
   let best = -1, area = Infinity;
