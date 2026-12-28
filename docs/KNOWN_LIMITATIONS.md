@@ -17,9 +17,9 @@
 | **No other model.** A task fails rather than falling back. | Directive | By design: there is no cloud route and no fallback. The error says what to do (start Ollama, download the model). |
 
 ## Voice: BLOCKED by the directive
-- **Spoken instructions are not available.** Qwen3.5-2B has no audio input (model card, config.json, chat template, Ollama "Text, Image"), and any speech-to-text engine is prohibited. These matrix rows are BLOCKED: VOI-02 to VOI-06, VOI-08, TXT-03, TXT-04 and COL-05.
-- **The wake word** (a keyword spotter, not speech-to-text) is kept, and it opens the panel for typing. Its engine folder `C:\SPIDY-WakeWord` is not on this computer, so it cannot run here (VOI-07, CTRL-08). Settings says so.
-- **No speech output in this app.** Speech belongs to the main SPIDY assistant, which talks to SPIDY COMPUTER over the local SPIDY link.
+- **Spoken instructions** use the owner's existing Parakeet Tamil Kili STT (chunked rolling-window inference, not native streaming); live microphone results still need the owner. See `VOICE_TEST_REPORT.md`.
+- **The wake word** ("Spidy" / "Hey Spidy") is spotted in the STT transcripts, because no separate wake-word engine is on this computer. It starts a listening session and keeps the words after the wake phrase.
+- **No speech output.** **SPIDY COMPUTER supports voice input through existing Parakeet STT and displays responses as text. Text-to-Speech is intentionally excluded.**
 
 ## Screen and overlay
 - **Several monitors, rotation and mixed scaling** are handled in code (physical pixels, Per-Monitor-V2, negative origins), but they have not been tested on hardware. This laptop has one monitor.

@@ -66,7 +66,7 @@ These are honest names. "Chunked rolling-window inference" is what the STT does,
 | Part | Missing | Effect |
 |---|---|---|
 | Wake word | The engine (`C:\SPIDY-WakeWord` or `SPIDY-WAKEWORD`) | A voice session starts from the panel's mic button or the shortcut |
-| TTS | The approved engine, which the owner's friend builds | Answers are shown as text. The hook is defined, so TTS can be connected when delivered. |
+| Speech output | None: Text-to-Speech is intentionally excluded (owner's scope decision, 28 Dec 2026) | Answers are shown as text in the panel and the Work page. |
 | SPIDY Brain | A running Brain process, an agreed pipe contract, and owner approval | The existing SPIDY link (`bridge.ts`) stays. The missing contract is documented. |
 
 ## Hardware budget (8 GB RAM, RTX 3050 4 GB)

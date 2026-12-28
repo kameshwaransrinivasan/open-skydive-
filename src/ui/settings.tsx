@@ -35,7 +35,8 @@ function OllamaPanel({ edit, set }: { edit: ModelConfig; set: (p: Partial<ModelC
       <li>This computer: {st.system.ramAvailableMB} of {st.system.ramTotalMB} MB RAM free{st.system.gpu ? ` · ${st.system.gpu.name}: ${st.system.gpu.vramUsedMB} of ${st.system.gpu.vramTotalMB} MB VRAM used, ${st.system.gpu.utilization}% busy` : ''}</li></ul>}
     <div className="row"><Field label="Context (tokens)" hint="Memory for the conversation and pictures. Larger needs more RAM/VRAM."><select value={lim.contextTokens} onChange={(e) => setLim({ contextTokens: +e.target.value })}>{[2048, 4096, 6144, 8192, 12288, 16384].map((n) => <option key={n} value={n}>{n}</option>)}</select></Field>
       <Field label="Longest answer (tokens)"><select value={lim.maxOutput} onChange={(e) => setLim({ maxOutput: +e.target.value })}>{[256, 512, 1024, 2048].map((n) => <option key={n} value={n}>{n}</option>)}</select></Field>
-      <Field label="Unload when idle for"><select value={lim.keepAliveMin} onChange={(e) => setLim({ keepAliveMin: +e.target.value })}>{[0, 1, 2, 5, 10, 30].map((n) => <option key={n} value={n}>{n ? `${n} min` : 'at once'}</option>)}</select></Field></div>
+      <Field label="Unload when idle for"><select value={lim.keepAliveMin} onChange={(e) => setLim({ keepAliveMin: +e.target.value })}>{[0, 1, 2, 5, 10, 30].map((n) => <option key={n} value={n}>{n ? `${n} min` : 'at once'}</option>)}</select></Field>
+      <Field label="Model speed" hint={lim.speed === 'fastest' ? 'Smaller screen pictures (640 px), so the first command comes sooner; the model stays loaded for at least 15 minutes (about 1.6 GB of graphics memory).' : 'Sharper screen pictures (1024 px). The model unloads after the idle time above.'}><select value={lim.speed} onChange={(e) => setLim({ speed: e.target.value === 'fastest' ? 'fastest' : 'default' })}><option value="default">Default</option><option value="fastest">Fastest</option></select></Field></div>
     <div className="row"><button type="button" disabled={a.busy} onClick={() => void refresh()}>Refresh</button>
       {st?.running && !st.downloaded && <button type="button" disabled={a.busy || !edit.model} onClick={() => a.act(slip.call('ollamaPull', edit)).then((x) => { if (x) { setSt(x); setProg(''); } })}>{a.busy && prog ? `Downloading… ${prog}` : `Download ${edit.model}`}</button>}
       {st?.loaded && <button type="button" disabled={a.busy} onClick={() => a.act(slip.call('ollamaUnload', edit)).then((x) => x && setSt(x))}>Unload from memory</button>}</div><Problem text={a.error} /></div>;
@@ -105,6 +106,6 @@ function MemoryView({ s, put }: P) {
 }
 function SpidyView({ s, put }: P) {
   const [b, setB] = useState<Awaited<ReturnType<import('../shared/api').Api['bridgeInfo']>> | null>(null); useEffect(() => { void slip.call('bridgeInfo').then(setB); }, [s.spidy.bridge]);
-  return <div className="stack"><p className="note">SPIDY COMPUTER is part of the SPIDY assistant. The main assistant (which has its own voice) can hand it desktop work.</p>
+  return <div className="stack"><p className="note">SPIDY COMPUTER is part of the SPIDY assistant. The main assistant can hand it desktop work.</p>
     <Check on={s.spidy.bridge} set={(v) => put({ spidy: { ...s.spidy, bridge: v } })}><b>Let the main SPIDY assistant send me tasks</b><small>A local named pipe ({b?.pipe ?? '…'}) protected by a token in {b?.tokenFile ?? '…'}. Requests go through the same safety checks and confirmations as your own. {b ? `${b.running ? 'Running' : 'Off'}: ${b.requests} requests, ${b.refused} refused.` : ''}</small></Check></div>;
 }

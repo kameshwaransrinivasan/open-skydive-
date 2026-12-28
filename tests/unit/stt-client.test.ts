@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_STT_ROOT, SpidyStt, STT_ROOTS, sttPython, type JsonlLike, type SttEvent } from '../../src/main/spidy/voice';
+import { canonicalShortcut, DEFAULT_STT_ROOT, DEFAULT_VOICE_SHORTCUT, SpidyStt, STT_ROOTS, sttPython, voiceShortcutProblem, voiceToggleAction, type JsonlLike, type SttEvent } from '../../src/main/spidy/voice';
 
 /** A fake sidecar: records commands, answers like spidy_stt_service.py would, and can crash on demand. */
 class FakeProc extends EventEmitter implements JsonlLike {
@@ -182,5 +182,38 @@ describe('SpidyStt wake mode, pause, health and cancel', () => {
     const p = new FakeProc((cmd, q) => { if (cmd.op === 'file') q.ev({ type: 'file_done', path: cmd.path }); });
     const stt = new SpidyStt({ sidecars: 'x', proc: p }); await stt.file('a.wav', { mode: 'wake' });
     expect(p.sent).toEqual([{ op: 'file', path: 'a.wav', realtime: false, mode: 'wake' }]);
+  });
+});
+
+describe('replay (live-path harness) and the voice shortcut', () => {
+  test('replay() sends the paths, collects events except level, and resolves on its own replay_done', async () => {
+    const p = new FakeProc((cmd, q) => { if (cmd.op === 'replay') { q.ev({ type: 'speaking', utt: 1, source: 'replay', listen: 'wake' }); q.ev({ type: 'level', value: 0.2 }); q.ev({ type: 'replay_done', path: 'someone-else', paths: 1, blocks: 1, dropped: 0, queueMax: 200, cancelled: false }); q.ev({ type: 'final', utt: 1, raw: 'hey spidey', normalized: 'hey spidey', corrections: [], requiresConfirmation: false, words: [], audioMs: 900, decodeMs: 90, at: 900, mode: 'full', source: 'replay' }); q.ev({ type: 'replay_done', path: cmd.label, paths: 2, blocks: 640, dropped: 0, queueMax: 200, cancelled: false }); } });
+    const stt = new SpidyStt({ sidecars: 'x', proc: p });
+    const r = await stt.replay(['a.wav', 'b.wav'], { mode: 'wake', speed: 2, gapMs: 500 });
+    expect(p.sent[0]).toMatchObject({ op: 'replay', paths: ['a.wav', 'b.wav'], speed: 2, gapMs: 500, mode: 'wake' });
+    expect(r.levels).toBe(1); expect(r.done).toMatchObject({ blocks: 640, dropped: 0 });
+    expect(r.events.map((e) => e.type)).toEqual(['speaking', 'replay_done', 'final', 'replay_done']);
+  });
+  test('replay() rejects with cancelled after cancel(), and with the error when the sidecar refuses', async () => {
+    const p = new FakeProc((cmd, q) => { if (cmd.op === 'cancel') { q.ev({ type: 'cancelled', op: 'replay', path: 'x' }); q.ev({ type: 'replay_done', path: (p.sent[0] as { label: string }).label, paths: 1, blocks: 10, dropped: 0, queueMax: 200, cancelled: true }); } });
+    const stt = new SpidyStt({ sidecars: 'x', proc: p }); const run = stt.replay(['a.wav']); await new Promise((r) => setTimeout(r, 0));
+    expect(await stt.cancel()).toBe('replay'); await expect(run).rejects.toThrow('cancelled');
+    const q = new FakeProc((cmd, x) => { if (cmd.op === 'replay') x.ev({ type: 'error', message: 'busy: stop listening or wait for the current file', stage: 'command', op: 'replay' }); });
+    await expect(new SpidyStt({ sidecars: 'x', proc: q }).replay(['a.wav'])).rejects.toThrow('busy');
+  });
+  test('voice shortcut: canonical form, clashes refused, default allowed', () => {
+    expect(canonicalShortcut('ctrl+alt+space')).toBe('Control+Alt+Space'); expect(canonicalShortcut('Shift+CmdOrCtrl+v')).toBe('Control+Shift+V');
+    expect(voiceShortcutProblem(DEFAULT_VOICE_SHORTCUT, ['Control+Shift+Space', 'Control+Alt+Backspace'])).toBeNull();
+    expect(voiceShortcutProblem('Ctrl+Shift+V')).toMatch(/already uses/);
+    expect(voiceShortcutProblem('Win+H')).toMatch(/already uses/);
+    expect(voiceShortcutProblem('Control+Shift+Space', ['Control+Shift+Space'])).toMatch(/SPIDY already/);
+    expect(voiceShortcutProblem('Shift+A')).toMatch(/types a character/); expect(voiceShortcutProblem('Space')).toMatch(/needs/); expect(voiceShortcutProblem('Control+Alt')).toMatch(/needs/);
+  });
+  test('voice shortcut action: start / stop / end the wake session / muted', () => {
+    expect(voiceToggleAction({ listening: false, mode: 'push', sessionOpen: false, muted: false })).toBe('start');
+    expect(voiceToggleAction({ listening: true, mode: 'push', sessionOpen: true, muted: false })).toBe('stop');
+    expect(voiceToggleAction({ listening: true, mode: 'wake', sessionOpen: false, muted: false })).toBe('start');
+    expect(voiceToggleAction({ listening: true, mode: 'wake', sessionOpen: true, muted: false })).toBe('end-session');
+    expect(voiceToggleAction({ listening: true, mode: 'push', sessionOpen: true, muted: true })).toBe('muted');
   });
 });

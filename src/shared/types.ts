@@ -9,8 +9,9 @@ export interface Capabilities { text: boolean; streaming: boolean | 'unknown'; s
 /** A picture the person gave with an instruction. Held in memory for the task only; never written to disk. */
 export interface Attachment { mediaType: 'image/jpeg' | 'image/png'; base64: string; name?: string }
 /** Memory limits for Qwen3.5-2B in Ollama. Defaults suit 8 GB RAM / 4 GB VRAM: 8192 context (measured 100% on the GPU, 2.7 GB peak), 512 output, unload after 2 idle minutes. */
-export interface LocalLimits { contextTokens?: number; maxOutput?: number; keepAliveMin?: number }
-export const LOCAL_DEFAULTS: Required<LocalLimits> = { contextTokens: 8192, maxOutput: 512, keepAliveMin: 2 };
+/** `speed` is SET-05 Model speed (src/main/providers/speed.ts): same model and num_ctx, smaller screen picture and longer keep-alive for Fastest. */
+export interface LocalLimits { contextTokens?: number; maxOutput?: number; keepAliveMin?: number; speed?: 'default' | 'fastest' }
+export const LOCAL_DEFAULTS: Required<LocalLimits> = { contextTokens: 8192, maxOutput: 512, keepAliveMin: 2, speed: 'default' };
 /** What Ollama reports about itself and one model (Settings › Models). VRAM figures come from Ollama's /api/ps and nvidia-smi. */
 export interface OllamaStatus { running: boolean; error?: string; version?: string; base: string; model: string; downloaded: boolean; sizeBytes?: number; quantization?: string; parameters?: string; family?: string;
   loaded: boolean; loadedBytes?: number; vramBytes?: number; gpuPercent?: number; expiresAt?: string; contextLength?: number; others: string[]; system: { ramAvailableMB: number; ramTotalMB: number; gpu?: { name: string; vramUsedMB: number; vramTotalMB: number; utilization: number } } }

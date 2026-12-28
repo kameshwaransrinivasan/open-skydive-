@@ -120,3 +120,21 @@ test('tool-call arguments that are not an object become {} (the strict parser th
   const out = await all(createAdapter(cfg(s.base)).stream({ ...req(), tools: [{ name: 'click', description: 'Click', schema: { type: 'object' } }] }));
   expect(out.find((c) => c.type === 'call')).toMatchObject({ call: { name: 'click', args: {} } });
 });
+
+// ---- SET-05 model speed and exact image token counts ----
+test('SET-05: Fastest keeps the model loaded at least 15 minutes; num_ctx and sampling never change with the speed', async () => {
+  const s = await ollama(() => ok('x'));
+  await all(createAdapter(cfg(s.base, { speed: 'fastest' } as ModelConfig['local'])).stream(req()));
+  await all(createAdapter(cfg(s.base, { keepAliveMin: 30, speed: 'fastest' } as ModelConfig['local'])).stream(req()));
+  await all(createAdapter(cfg(s.base, { speed: 'default' } as ModelConfig['local'])).stream(req()));
+  const chats = s.hits.filter((h) => h.url === '/api/chat').map((h) => h.body);
+  expect(chats.map((c) => c.keep_alive)).toEqual(['15m', '30m', '2m']);
+  expect(new Set(chats.map((c) => JSON.stringify(c.options))).size).toBe(1);
+});
+test('pictures with a known size are counted exactly, so a 6-frame segment at 768 px fits the 8192 context', async () => {
+  const s = await ollama(() => ok('x')), img = { mediaType: 'image/jpeg' as const, base64: 'AAAA', width: 768, height: 432 };
+  await all(createAdapter(cfg(s.base)).stream({ system: 's', messages: [{ role: 'user', text: 'q', images: Array(6).fill(img) }] }));
+  expect(s.hits.filter((h) => h.url === '/api/chat')).toHaveLength(1);
+  // Without sizes the old upper estimate (1150 a picture) refuses the same request.
+  await expect(all(createAdapter(cfg(s.base)).stream({ system: 's', messages: [{ role: 'user', text: 'q', images: Array(7).fill({ mediaType: 'image/jpeg', base64: 'AAAA' }) }] }))).rejects.toThrow(/needs about/);
+});

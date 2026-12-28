@@ -1,5 +1,7 @@
 # Voice baseline report
 
+> **Scope note (28 December 2026):** Text-to-Speech is intentionally excluded from SPIDY COMPUTER; the TTS lines below are history. SPIDY COMPUTER supports voice input through existing Parakeet STT and displays responses as text. Text-to-Speech is intentionally excluded.
+
 27 December 2026. Phase 0 of the real-time voice directive. This covers the whole voice path as found. STT measurements are in `STT_BASELINE_REPORT.md`.
 
 ## Components

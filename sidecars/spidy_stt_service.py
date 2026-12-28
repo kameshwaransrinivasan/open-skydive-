@@ -40,10 +40,15 @@ Protocol: JSON Lines. Commands on stdin, events on stdout, logs on stderr. Every
                                                    progress is finalized (or, with discard, dropped: event discarded)
        {"op":"health"} | {"op":"devices"} | {"op":"stats"}
        {"op":"file","path":"x.wav","realtime":false,"mode":"command"} | {"op":"decode","path":"x.wav"}
-       {"op":"cancel"}                             stop the file/decode in flight (see cancelled)
+       {"op":"replay","paths":["a.wav",...],"speed":1.0,"gapMs":1000,"mode":"wake","endMs":550}
+                                                   TEST HARNESS: the recordings, joined in memory with gapMs of silence,
+                                                   are pushed at speed x real time into the SAME bounded queue and worker
+                                                   the microphone uses (pause, mute, drops, queue depth and health behave
+                                                   as live). Events carry source "replay"; the device is never opened.
+       {"op":"cancel"}                             stop the file/decode/replay in flight (see cancelled)
        {"op":"shutdown"}
   out: ready, devices, listening, level, speaking, partial, commit, revision, final, timing, stopped, muted, paused,
-       mode, discarded, health, file_done, decoded, cancelled, stats, error
+       mode, discarded, health, file_done, replay_done, decoded, cancelled, stats, error
     partial  {utt, seq, committed, tentative, normalized, at, listen} committed/tentative are raw text
     commit   {utt, seq, words:[{w,start,end}], raw, normalized, listen} only words not committed before
     revision {utt, before, after, listen}                              final differs from committed words
@@ -60,8 +65,10 @@ Protocol: JSON Lines. Commands on stdin, events on stdout, logs on stderr. Every
              counts words by writing system. A SCRIPT estimate, not language identification: romanized Tamil
              ("open pannu") counts as Latin.
     health   {loaded, listening, listen, paused, muted, device, index, rssMb, lastError, queueDepth, queueMax,
-              droppedBlocks, droppedTotal, busy, utterance, uptimeMs, listeningMs}
-    cancelled {op:"file"|"decode"|null, path}                         op null: nothing was in flight
+              droppedBlocks, droppedTotal, busy, utterance, uptimeMs, listeningMs, cpuS}
+             cpuS: CPU seconds used by this process so far (all threads), to measure CPU load between two health calls
+    replay_done {paths, blocks, dropped, queueMax, cancelled}          end of a replay
+    cancelled {op:"file"|"decode"|"replay"|null, path}                         op null: nothing was in flight
   at = ms of utterance audio covered. Word times (start, end) are seconds from the utterance start (pre-roll included).
 
 Privacy: audio lives in memory only and is dropped when its utterance ends. Nothing is written to disk; the file and
@@ -298,7 +305,7 @@ class Service:
         self.pause_discard = False
         self.mode = "command"
         self.running = False
-        self.busy: str | None = None  # 'file' | 'decode' while a recording is being processed
+        self.busy: str | None = None  # 'file' | 'decode' | 'replay' while a recording is being processed
         self.busy_path: str | None = None
         self.cancel = threading.Event()
         self.next_uid = 0
@@ -462,8 +469,9 @@ class Service:
     # ------------------------------------------------------------------ audio path (microphone and file share it)
     def run_path(self, feed, source: str) -> None:
         """feed yields (arrival ms, int16 block). VAD, rolling steps and finals, all on this thread, in order."""
-        mic = source == "microphone"
-        cancel = None if mic else self.cancel
+        # "replay" behaves exactly like the microphone (pause, mute, level, the session's end of speech) but can be cancelled
+        mic = source in ("microphone", "replay")
+        cancel = None if source == "microphone" else self.cancel
         vad, u, last_level = Vad(self.end_ms if mic else END_MS, MAX_S), None, 0.0
         try:
             for arrival, b in feed:
@@ -547,6 +555,73 @@ class Service:
             emit("file_done", path=path, failed=True)
         finally:
             self.mode = "command"
+            self.busy = self.busy_path = None
+
+    def run_replay(self, label: str, paths: list, speed: float, gap_ms: int, mode: str, end_ms) -> None:
+        """Test harness for the live path without a microphone: the recordings, joined in memory with gap_ms of silence,
+        are pushed at speed x real time by a feeder thread into a fresh bounded queue exactly like the WASAPI callback does
+        (put_nowait; a full queue drops the block and counts it), and run_path consumes that queue on this thread."""
+        self.mode = mode
+        self.end_ms = min(1500, max(300, int(end_ms))) if end_ms else END_MS
+        q: "queue.Queue[tuple[float, np.ndarray] | None]" = queue.Queue(maxsize=QUEUE_MAX)
+        self.blocks, self.dropped, self.listen_t = q, 0, now_ms()
+        pushed = [0]
+
+        def feeder():
+            t0, k = time.monotonic(), 0
+            try:
+                for p in paths:
+                    x = read_48k(p)  # memory only; nothing is written
+                    for seg in (x, np.zeros(int(CAPTURE_RATE * gap_ms / 1000), np.int16)):
+                        for i in range(0, len(seg), BLOCK):
+                            if self.cancel.is_set():
+                                return
+                            k += 1
+                            delay = t0 + k * BLOCK / CAPTURE_RATE / speed - time.monotonic()
+                            if delay > 0:
+                                time.sleep(delay)
+                            blk = seg[i:i + BLOCK]
+                            if len(blk) < BLOCK:
+                                blk = np.pad(blk, (0, BLOCK - len(blk)))
+                            try:
+                                q.put_nowait((now_ms(), blk))
+                                pushed[0] += 1
+                            except queue.Full:
+                                self.dropped += 1
+                                self.dropped_total += 1
+            except Exception as e:  # noqa: BLE001
+                emit("error", message=str(e), stage="replay", op="replay")
+            finally:
+                q.put(None)  # end marker (blocks until the worker makes room)
+
+        def feed():
+            while True:
+                item = q.get()
+                if item is None:
+                    return
+                yield item
+
+        th = threading.Thread(target=feeder, daemon=True)
+        th.start()
+        cancelled = False
+        try:
+            self.run_path(feed(), source="replay")
+        except Cancelled:
+            cancelled = True
+            emit("cancelled", op="replay", path=label)
+        except Exception as e:  # noqa: BLE001
+            emit("error", message=str(e), stage="replay", op="replay")
+        finally:
+            self.cancel.set()  # the feeder stops too
+            while th.is_alive():
+                try:
+                    q.get(timeout=0.1)  # unblock its final put
+                except queue.Empty:
+                    pass
+            th.join(timeout=2)
+            emit("replay_done", path=label, paths=len(paths), blocks=pushed[0], dropped=self.dropped,
+                 queueMax=QUEUE_MAX, cancelled=cancelled)
+            self.mode, self.end_ms, self.listen_t = "command", END_MS, None
             self.busy = self.busy_path = None
 
     def run_decode(self, path: str) -> None:
@@ -672,7 +747,8 @@ class Service:
                 "lastError": _last_error, "queueDepth": self.blocks.qsize(), "queueMax": QUEUE_MAX,
                 "droppedBlocks": self.dropped, "droppedTotal": self.dropped_total, "busy": self.busy,
                 "utterance": self.cur_uid, "uptimeMs": round(now_ms()),
-                "listeningMs": round(now_ms() - self.listen_t) if self.listen_t is not None else 0}
+                "listeningMs": round(now_ms() - self.listen_t) if self.listen_t is not None else 0,
+                "cpuS": round(time.process_time(), 2)}
 
 
 def read_48k(path: str) -> np.ndarray:
@@ -754,6 +830,16 @@ def main() -> None:
                 if mode not in MODES:
                     raise RuntimeError(f"mode must be one of {MODES}, not {mode!r}")
                 s.begin("file", str(c["path"]), s.run_file, bool(c.get("realtime")), mode)
+            elif op == "replay":  # test harness: recordings through the microphone's queue and worker (see docstring)
+                mode = c.get("mode") or "command"
+                if mode not in MODES:
+                    raise RuntimeError(f"mode must be one of {MODES}, not {mode!r}")
+                paths = [str(x) for x in (c.get("paths") or [])]
+                if not paths:
+                    raise RuntimeError("replay needs paths")
+                speed = min(8.0, max(0.25, float(c.get("speed") or 1.0)))
+                label = str(c.get("label") or paths[0])
+                s.begin("replay", label, s.run_replay, paths, speed, int(c.get("gapMs") or 1000), mode, c.get("endMs"))
             elif op == "decode":  # whole recording in one offline pass (tests compare finals with it)
                 s.begin("decode", str(c["path"]), s.run_decode)
             elif op == "cancel":

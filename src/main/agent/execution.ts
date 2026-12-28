@@ -93,8 +93,16 @@ export class Ledger {
     for (const r of this.records) if (ids.has(r.segmentId)) { if (PENDING.has(r.state)) { this.obsolete(r.id, why); obsoleted.push(r); } else if (r.state === 'running') running = r; }
     return { obsoleted, running };
   }
-  /** Stop: every record not yet finished is cancelled and dispatch closes. */
-  cancelAll(why = 'stopped') { const out: ActionRecord[] = []; for (const r of this.records) if (!isFinal(r.state)) { this.cancel(r.id, why); out.push(r); } this.close(); return out; }
+  /**
+   * Stop: dispatch closes first, then every record not yet finished ends. Planned and validated ones are cancelled (they
+   * never reached the helper). A running one was already sent and may have half happened (some letters typed), so it
+   * becomes `unknown`, never `cancelled`: the next look at the screen decides.
+   */
+  cancelAll(why = 'stopped') {
+    this.close(); const out: ActionRecord[] = [];
+    for (const r of this.records) if (!isFinal(r.state)) { if (r.state === 'running') this.markUnknown(r.id, `${why} while it was running; check the screen`); else this.cancel(r.id, why); out.push(r); }
+    return out;
+  }
 
   /** The latest record with this key that still blocks a repeat (running, or done and not superseded). */
   byKey(key: string): ActionRecord | undefined {

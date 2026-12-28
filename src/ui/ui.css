@@ -65,3 +65,4 @@ nav{background:var(--side);display:flex;flex-direction:column;padding:12px 10px;
 .ollama .facts { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.6; }
 .engine{margin:0 0 18px}.engine article{border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:12px}.engine h3{margin:0;font-size:14px}
 .advanced{margin-top:8px}.advanced>summary{color:var(--dim);cursor:pointer}
+.panel .clears{flex-wrap:wrap;justify-content:center;max-width:340px}.panel .clears .all{font-weight:650}.panel .clears button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}

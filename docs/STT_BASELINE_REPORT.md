@@ -56,4 +56,4 @@ Each strategy was compared with the full decode of the same audio, using the own
 The built-in microphone is "Microphone Array (Realtek(R) Audio)": WASAPI, 2 channels, 48 kHz. The ASUS AI noise-cancelling, AudioRelay and Steam virtual microphones are also present.
 
 ## Wake word and TTS
-See `VOICE_BASELINE_REPORT.md`. Neither engine is on this computer.
+See `VOICE_BASELINE_REPORT.md`. No separate wake-word engine is on this computer (the wake phrase is spotted in STT transcripts). Text-to-Speech is intentionally excluded (28 Dec 2026 scope decision).

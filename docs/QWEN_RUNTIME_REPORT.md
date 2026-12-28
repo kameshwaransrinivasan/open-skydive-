@@ -103,6 +103,30 @@ After parsing, `gate()` in decide.ts checks every command against the screen bef
 Privacy: `tests/unit/privacy.test.ts` passes. Every network host in src/native/sidecars is 127.0.0.1/localhost (plus the
 allowed download hosts), there is no cloud SDK, and `assertQwen` refuses non-local URLs, other models and `-cloud` tags.
 
+## 3a. SET-05 Model speed: Default vs Fastest (measured 28 Dec, 13:36)
+
+Run: `SPIDY_EVAL_OUT=qwen-speed.json npx vitest run tests/integration/qwen-runtime.test.ts -t "SET-05"`. Source: `test-results/qwen-speed.json`.
+
+Setup:
+- The same Qwen3.5-2B (`qwen3.5:2b-q4_K_M`), the same num_ctx and the same sampling for both settings.
+- The 15 eval cases, each with a rendered tagged screenshot, run twice per setting.
+- Requests went one at a time with nothing else on the GPU.
+
+The two settings differ only in picture size and keep-alive (`src/main/providers/speed.ts`).
+
+| | Default (1024 px) | Fastest (640 px) |
+|---|---|---|
+| First command, median | 974 ms | 583 ms |
+| Whole reply, median | 1138 ms | 854 ms |
+| Prompt evaluation, median | 773 ms | 367 ms |
+| Prompt tokens, median | 1262 | 906 |
+| Correct first command | 14/30 | 13/30 |
+| Cold first command (model not loaded) | 10.5 s (load 8.7 s) | 9.5 s (load 7.9 s) |
+
+- Fastest gave the first command 40% sooner, with accuracy within one case of Default. It also keeps the model loaded for at least 15 minutes, so a later command skips the ~8 s reload.
+- The setting is in Settings › Models › Model speed (stored as `local.speed`). `main.ts` sets the capture's long edge from it, and `ollama.ts` sets keep-alive.
+- Accuracy in both settings is low: under half of first commands were right. This eval ran without the `resolve.ts` hints, which are now wired into the orchestrator. Their effect is measured by `tests/integration/planner-trials.test.ts` (`docs/PLANNER_ACCURACY_REPORT.md`).
+
 ## 4. Not verified
 
 - Planner choice quality with the real tagged screenshot (the protocol comparison was text only).

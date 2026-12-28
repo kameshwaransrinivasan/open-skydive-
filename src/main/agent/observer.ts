@@ -59,30 +59,36 @@ export class VisualObserver {
   private lastWindowsAt = 0; private fg: { hwnd: number | null; title: string } = { hwnd: null, title: '' };
   private lastUia: { hwnd: number; names: Set<string>; secure: Rect[]; signature: Uint8Array } | null = null;
   private actions = new Map<string, string>();
+  /** Frames are kept one at a time, in order: a timer tick and an action's before/after frame never interleave. */
+  private keeping: Promise<void> = Promise.resolve();
+  private counts = { since: 0, ticks: 0, skipped: 0, peeks: 0, peekMs: [] as number[], kept: 0, keepMs: [] as number[], noStream: 0 };
   private readonly o: Required<Omit<ObserverOptions, 'now' | 'manual'>> & { now: () => number; manual: boolean };
 
   constructor(private src: ObserverSource, opts: ObserverOptions = {}) {
     this.o = { now: Date.now, manual: false, actingHz: 4, waitingHz: 1, windowsHz: 2, maxFrames: 24, maxAgeMs: 60_000, changeAt: 0.02, calmBelow: 0.004, calmTicks: 2, ...opts };
+    this.counts.since = this.o.now();
   }
 
   get state() { return this.mode; }
   /** idle: off. waiting: 1 check a second. acting: 4 a second. The window list is read 2 a second whenever not idle. */
   setMode(m: ObserverMode) {
-    if (m === this.mode) return; this.mode = m; if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (m === this.mode) return; if (this.mode === 'idle') this.resetCounts(); this.mode = m; if (this.timer) { clearInterval(this.timer); this.timer = null; }
     if (m === 'idle') { this.pending = false; this.calm = 0; return; }
     if (!this.o.manual) { this.timer = setInterval(() => void this.tick(), 1000 / (m === 'acting' ? this.o.actingHz : this.o.waitingHz)); this.timer.unref?.(); }
   }
   /** Forget everything (a new task, or Stop). */
-  reset() { this.frames = []; this.events = []; this.actions.clear(); this.prev = this.live = null; this.pending = false; this.calm = 0; this.lastUia = null; }
+  reset() { this.resetCounts(); this.frames = []; this.events = []; this.actions.clear(); this.prev = this.live = null; this.pending = false; this.calm = 0; this.lastUia = null; }
+  private resetCounts() { this.counts = { since: this.o.now(), ticks: 0, skipped: 0, peeks: 0, peekMs: [], kept: 0, keepMs: [], noStream: 0 }; }
   dispose() { this.setMode('idle'); this.reset(); }
 
   /** One sampling step. Safe to call from a timer: a step still running makes the next one a no-op. */
   async tick(): Promise<void> {
-    if (this.mode === 'idle' || this.busy) return; this.busy = true;
+    if (this.mode === 'idle') return; if (this.busy) { this.counts.skipped++; return; } this.busy = true; this.counts.ticks++;
     try {
       const now = this.o.now();
       if (now - this.lastWindowsAt >= 1000 / this.o.windowsHz) { this.lastWindowsAt = now; await this.readWindows(); }
-      let s: Uint8Array; try { s = sig8(await this.src.peek()); } catch { return; } // the stream is not running: nothing to see
+      const t0 = performance.now(); let s: Uint8Array; try { s = sig8(await this.src.peek()); } catch { this.counts.noStream++; return; } // the stream is not running: nothing to see
+      this.counts.peeks++; this.counts.peekMs.push(performance.now() - t0); if (this.counts.peekMs.length > 400) this.counts.peekMs.shift();
       const step = this.live ? difference(this.live, s) : 1; this.live = s;
       const base = this.frames.at(-1)?.signature ?? this.prev;
       if (!base || difference(base, s) > this.o.changeAt) this.pending = true;
@@ -117,6 +123,24 @@ export class VisualObserver {
     let bytes = 0; for (const f of this.frames) bytes += (f.jpeg?.length ?? 0) + f.signature.byteLength + 256 + (f.title.length + (f.action?.length ?? 0)) * 2;
     return { frames: this.frames.length, bytes };
   }
+  /**
+   * The newest `n` kept frames, oldest first, for anything that needs the recent sequence (the live-video path): strictly
+   * increasing `seq` and `at`, each with its age in ms. `pictures` (default true) skips frames without a JPEG.
+   * Since a frame is kept only once the screen settles after a change (or before/after an action), consecutive frames
+   * show different screens.
+   */
+  recentChanged(n = 8, o: { pictures?: boolean; sinceSeq?: number } = {}): (ObservedFrame & { ageMs: number })[] {
+    this.prune(); const now = this.o.now(), pics = o.pictures ?? true;
+    return this.frames.filter((f) => (!pics || !!f.jpeg) && (o.sinceSeq === undefined || f.seq > o.sinceSeq)).slice(-Math.max(0, n)).map((f) => ({ ...f, ageMs: Math.max(0, now - f.at) }));
+  }
+  /**
+   * Measured sampling since the last reset or the last start from idle: checks run, checks skipped because the previous one was still running, peeks
+   * that read the stream and their latency, frames kept and how long keeping one took. Rates are per second of wall time.
+   */
+  stats() {
+    const c = this.counts, secs = Math.max(0.001, (this.o.now() - c.since) / 1000), q = (a: number[], p: number) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return Math.round(s[Math.max(0, Math.ceil(p * s.length) - 1)]); };
+    return { mode: this.mode, seconds: +secs.toFixed(2), ticks: c.ticks, skipped: c.skipped, noStream: c.noStream, peeks: c.peeks, peekHz: +(c.peeks / secs).toFixed(2), peekMs: { p50: q(c.peekMs, 0.5), p95: q(c.peekMs, 0.95) }, kept: c.kept, keepMs: { p50: q(c.keepMs, 0.5), p95: q(c.keepMs, 0.95) }, ...this.memoryBytes() };
+  }
   /** All kept frames, oldest first. */
   list(): ObservedFrame[] { this.prune(); return [...this.frames]; }
   /** The last `n` things seen, oldest first, as short lines for the prompt: `[-3.2s] after "Open chrome": "New Tab - Google Chrome", screen changed 42%`. */
@@ -136,7 +160,11 @@ export class VisualObserver {
    * Keeps one frame. Password fields are masked from a UI Automation read of the window in front: a fresh one when the
    * source can read in the background, else the last one if the screen has hardly changed since. Otherwise no picture.
    */
-  private async keep(phase: ObservedFrame['phase'], actionId?: string, readUia = phase === 'change') {
+  private keep(phase: ObservedFrame['phase'], actionId?: string, readUia = phase === 'change'): Promise<void> {
+    const run = this.keeping.then(() => this.keepNow(phase, actionId, readUia)); this.keeping = run.catch(() => {}); return run;
+  }
+  private async keepNow(phase: ObservedFrame['phase'], actionId?: string, readUia = phase === 'change') {
+    const t0 = performance.now();
     await this.readWindows(); const hwnd = this.fg.hwnd;
     try { this.live = sig8(await this.src.peek()); } catch { /* the still below will fail too */ }
     let uia: ObservedFrame['uia']; let secure: Rect[] | null = null;
@@ -155,8 +183,10 @@ export class VisualObserver {
     if (!secure) { const k = this.src.knownMask?.() ?? null; if (k && fits(k)) secure = k.secure; }
     let g; try { g = await this.src.still(secure); } catch { return; }
     const signature = sig8(g.signature), last = this.frames.at(-1), label = actionId ? this.actions.get(actionId) ?? '' : '';
-    const f: ObservedFrame = { seq: ++this.seq, at: g.at || this.o.now(), phase, ...(actionId ? { actionId } : {}), ...(label ? { action: label } : {}), hwnd, title: this.fg.title, signature, diff: last ? difference(last.signature, signature) : 1, jpeg: g.jpeg, width: g.width, height: g.height, ...(uia ? { uia } : {}) };
-    this.frames.push(f); this.prev = signature; this.live ??= signature; this.prune();
+    // Never let a frame's time run backwards (the capture window's clock and ours are the same wall clock, but be safe).
+    const at = Math.max(g.at || this.o.now(), last?.at ?? 0);
+    const f: ObservedFrame = { seq: ++this.seq, at, phase, ...(actionId ? { actionId } : {}), ...(label ? { action: label } : {}), hwnd, title: this.fg.title, signature, diff: last ? difference(last.signature, signature) : 1, jpeg: g.jpeg, width: g.width, height: g.height, ...(uia ? { uia } : {}) };
+    this.frames.push(f); this.prev = signature; this.live ??= signature; this.prune(); this.counts.kept++; this.counts.keepMs.push(performance.now() - t0); if (this.counts.keepMs.length > 200) this.counts.keepMs.shift();
     const what = phase === 'change' ? 'screen changed' : phase === 'before' ? `before "${short(label || actionId!, 50)}"` : `after "${short(label || actionId!, 50)}"`;
     const extra = uia && (uia.added.length || uia.removed.length) ? `; new: ${uia.added.slice(0, 3).join(', ') || 'none'}` : '';
     this.event(`${what}: "${short(f.title)}"${phase === 'before' ? '' : `, ${pct(f.diff)} of the screen differs`}${extra}`);

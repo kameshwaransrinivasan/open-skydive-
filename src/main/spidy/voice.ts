@@ -25,7 +25,7 @@ export interface SttWord { w: string; start: number; end: number }
  */
 export type SttListen = 'command' | 'wake';
 /** listen: the listening mode when the event was emitted (absent from sidecars older than wake mode). */
-interface Base { t: number; source?: 'microphone' | 'file'; listen?: SttListen }
+interface Base { t: number; source?: 'microphone' | 'file' | 'replay'; listen?: SttListen }
 /** Softmax probability of each token the greedy TDT decoder chose, from its own joint logits. Uncalibrated: rank, do not threshold blindly. */
 export interface SttConfidence { mean: number; min: number; tokens: number; kind: 'greedy-token-softmax' }
 /** Words counted by writing system. A SCRIPT estimate, not language identification (romanized Tamil counts as latin). */
@@ -44,12 +44,13 @@ export interface SttFinal extends Base { type: 'final'; utt: number; raw: string
 export interface SttTiming extends Base { type: 'timing'; utt: number; seq: number; stepMs: number; encodeMs: number; audioMs: number; lagMs: number; last?: boolean }
 export interface SttDevice { index: number; name: string; api: string }
 /** Runtime health of the sidecar. droppedBlocks: 50 ms microphone blocks dropped this session because inference fell behind. */
-export interface SttHealth { loaded: boolean; listening: boolean; listen: SttListen; paused: boolean; muted: boolean; device: string | null; index: number | null; rssMb: number; lastError: { message: string; stage?: string; t: number } | null; queueDepth: number; queueMax: number; droppedBlocks: number; droppedTotal: number; busy: 'file' | 'decode' | null; utterance: number | null; uptimeMs: number; listeningMs: number }
+export interface SttHealth { loaded: boolean; listening: boolean; listen: SttListen; paused: boolean; muted: boolean; device: string | null; index: number | null; rssMb: number; lastError: { message: string; stage?: string; t: number } | null; queueDepth: number; queueMax: number; droppedBlocks: number; droppedTotal: number; busy: 'file' | 'decode' | 'replay' | null; utterance: number | null; uptimeMs: number; listeningMs: number; cpuS?: number }
 export type SttEvent = SttReady | SttSpeaking | SttPartial | SttCommit | SttRevision | SttFinal | SttTiming
   | (Base & { type: 'listening'; device: string; index: number; rate: number }) | (Base & { type: 'level'; value: number })
   | (Base & { type: 'stopped' }) | (Base & { type: 'muted'; on: boolean }) | (Base & { type: 'devices'; list: SttDevice[] })
   | (Base & { type: 'paused'; on: boolean; discard: boolean }) | (Base & { type: 'mode' }) | (Base & { type: 'discarded'; utt: number; audioMs: number })
-  | (Base & { type: 'health' } & SttHealth) | (Base & { type: 'cancelled'; op: 'file' | 'decode' | null; path: string | null })
+  | (Base & { type: 'health' } & SttHealth) | (Base & { type: 'cancelled'; op: 'file' | 'decode' | 'replay' | null; path: string | null })
+  | (Base & { type: 'replay_done'; path: string; paths: number; blocks: number; dropped: number; queueMax: number; cancelled: boolean })
   | (Base & { type: 'file_done'; path: string; failed?: boolean; cancelled?: boolean }) | (Base & { type: 'decoded'; path: string; raw: string; decodeMs: number; confidence?: SttConfidence | null; script?: SttScript })
   | (Base & { type: 'stats'; rssMb: number }) | (Base & { type: 'error'; message: string; stage?: string; fatal?: boolean; op?: string });
 
@@ -164,7 +165,7 @@ export class SpidyStt extends EventEmitter {
     const { type: _t, t: _tt, ...h } = (await w) as SttHealth & { type: string; t: number }; return h;
   }
   /** Stops the file()/decode() in flight; resolves with what was cancelled (null: nothing was running). That call rejects with 'cancelled'. */
-  async cancel(): Promise<'file' | 'decode' | null> {
+  async cancel(): Promise<'file' | 'decode' | 'replay' | null> {
     if (!this.proc.alive) return null;
     const w = this.proc.wait<{ op: 'file' | 'decode' | null }>((e) => e.type === 'cancelled', 10_000); this.proc.send({ op: 'cancel' }); return (await w).op;
   }
@@ -193,6 +194,24 @@ export class SpidyStt extends EventEmitter {
       return events;
     } finally { this.off('event', f); }
   }
+  /**
+   * Test harness for the live path without a microphone: the recordings are joined in memory (gapMs of silence between
+   * them) and pushed at speed x real time into the same bounded queue and worker the microphone uses, so pause(), mute(),
+   * setListenMode(), health() (queue depth, dropped blocks, RSS, CPU) behave as when listening. Events carry
+   * source 'replay'. Resolves with every event except 'level' (counted in levels) and the replay_done summary. Nothing is stored.
+   */
+  async replay(paths: string[], opts: { speed?: number; gapMs?: number; mode?: SttListen; endMs?: number; timeoutMs?: number } = {}): Promise<{ events: SttEvent[]; levels: number; done: Extract<SttEvent, { type: 'replay_done' }> }> {
+    await this.load(); const events: SttEvent[] = []; let levels = 0, done = false; const label = `replay:${Date.now()}`;
+    const f = (e: SttEvent) => { if (done) return; if (e.type === 'level') { levels++; return; } events.push(e); if (e.type === 'replay_done' && e.path === label) done = true; };
+    this.on('event', f);
+    try {
+      const w = this.proc.wait<SttEvent>((e) => (e.type === 'replay_done' && e.path === label) || (e.type === 'error' && (e as any).op === 'replay' && (e as any).stage === 'command'), opts.timeoutMs ?? 3_600_000);
+      this.proc.send({ op: 'replay', label, paths, speed: opts.speed ?? 1, gapMs: opts.gapMs ?? 1000, ...(opts.mode ? { mode: opts.mode } : {}), ...(opts.endMs ? { endMs: opts.endMs } : {}) });
+      const end = await w; if (end.type === 'error') throw new Error(end.message);
+      if (end.type === 'replay_done' && end.cancelled) throw new Error('cancelled');
+      return { events, levels, done: end as Extract<SttEvent, { type: 'replay_done' }> };
+    } finally { this.off('event', f); }
+  }
   /** One offline decode of a whole recording (tests compare finals with it). Rejects with 'cancelled' after cancel(). */
   async decode(path: string): Promise<{ raw: string; decodeMs: number; confidence?: SttConfidence | null; script?: SttScript }> {
     await this.load();
@@ -202,6 +221,50 @@ export class SpidyStt extends EventEmitter {
   }
   async stats(): Promise<number> { await this.load(); const w = this.proc.wait((e) => e.type === 'stats', 5000); this.proc.send({ op: 'stats' }); return (await w).rssMb; }
   async close() { this.closing = true; this.wantListen = null; await this.proc.stop(); this.ready = null; this.listening = false; this.closing = false; }
+}
+
+// ------------------------------------------------------------------------------------------------- voice shortcut
+/**
+ * Global shortcut that starts or ends a spoken command session without the mouse. Ctrl+Alt+Space: not used by Windows 11,
+ * Chrome, Edge or Office defaults, and different from SPIDY's own panel (Ctrl+Shift+Space) and stop (Ctrl+Alt+Backspace)
+ * shortcuts. (Ctrl+Shift+V was rejected: it is "paste as plain text" in Chrome, Edge, Word and many other apps, and a global
+ * shortcut would take it from all of them.)
+ */
+export const DEFAULT_VOICE_SHORTCUT = 'Control+Alt+Space';
+const MOD_ORDER = ['Control', 'Alt', 'Shift', 'Super'];
+const MOD_ALIAS: Record<string, string> = { control: 'Control', ctrl: 'Control', commandorcontrol: 'Control', cmdorctrl: 'Control', alt: 'Alt', option: 'Alt', altgr: 'Alt', shift: 'Shift', super: 'Super', meta: 'Super', win: 'Super', cmd: 'Super', command: 'Super' };
+/** An Electron accelerator in one canonical form ("ctrl+alt+space" -> "Control+Alt+Space"), so equal shortcuts compare equal. */
+export function canonicalShortcut(accel: string): string {
+  const parts = accel.split('+').map((x) => x.trim()).filter(Boolean); const mods = new Set<string>(); let key = '';
+  for (const p of parts) { const m = MOD_ALIAS[p.toLowerCase()]; if (m) mods.add(m); else key = p.length === 1 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1).toLowerCase(); }
+  return [...MOD_ORDER.filter((m) => mods.has(m)), key].filter(Boolean).join('+');
+}
+/** Shortcuts Windows, Chrome/Edge or Office already use; registering one globally would take it away from every app. */
+export const TAKEN_SHORTCUTS = ['Control+Shift+V', 'Control+Alt+V', 'Control+Shift+T', 'Control+Shift+N', 'Control+Shift+W', 'Control+Shift+Q', 'Control+Shift+B', 'Control+Shift+I', 'Control+Shift+J', 'Control+Shift+M', 'Control+Shift+O', 'Control+Shift+Delete', 'Control+Shift+Escape', 'Control+Alt+Delete', 'Control+Space', 'Control+Shift+Tab', 'Alt+Space', 'Alt+Tab', 'Alt+F4', 'Super+H', 'Super+V', 'Super+Space', 'Super+Period', 'Super+L', 'Super+D', 'Super+Alt+H', 'Super+Alt+K']
+  .map(canonicalShortcut);
+/**
+ * Why `accel` cannot be the voice shortcut, or null when it can. `own` are SPIDY's other shortcuts (panel, stop).
+ * A shortcut must have a modifier and a key, must not be a Windows/browser default, and must not repeat SPIDY's own.
+ */
+export function voiceShortcutProblem(accel: string, own: string[] = []): string | null {
+  const c = canonicalShortcut(accel), parts = c.split('+'), key = parts.at(-1) ?? '';
+  if (!key || MOD_ORDER.includes(key) || parts.length < 2) return 'A shortcut needs at least one of Ctrl, Alt, Shift or Win and one other key.';
+  if (parts.length === 2 && parts[0] === 'Shift') return 'Shift with one key types a character; add Ctrl or Alt.';
+  if (own.map(canonicalShortcut).includes(c)) return 'SPIDY already uses that shortcut for something else.';
+  if (TAKEN_SHORTCUTS.includes(c)) return 'Windows or your browser already uses that shortcut.';
+  return null;
+}
+/**
+ * What the voice shortcut does now. Not listening, or only waiting for "Hey Spidy": start a command session ('start').
+ * A wake session is open: end it and go back to waiting for the wake phrase ('end-session'). Listening on the mic button:
+ * stop ('stop'). Muted: nothing would be heard, so say so ('muted') instead of pretending to listen.
+ */
+export type VoiceToggle = 'start' | 'stop' | 'end-session' | 'muted';
+export function voiceToggleAction(s: { listening: boolean; mode: 'push' | 'wake'; sessionOpen: boolean; muted: boolean }): VoiceToggle {
+  if (s.muted) return 'muted';
+  if (!s.listening) return 'start';
+  if (s.mode === 'wake') return s.sessionOpen ? 'end-session' : 'start';
+  return 'stop';
 }
 
 // ---------------------------------------------------------------------------------------------------------- wake word

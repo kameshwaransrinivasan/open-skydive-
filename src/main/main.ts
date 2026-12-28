@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session as webSession, shell, Tray } from 'electron';
 import { join } from 'node:path';
 import type { Api, Events, Name } from '../shared/api';
+import { speedProfile } from './providers/speed';
 import { LOCAL_DEFAULTS, type Attachment, type Confirmation, type Drawing, type LocalLimits, type ModelConfig, type OllamaStatus, type OverlayUpdate, type PanelState, type Rect, type Settings } from '../shared/types';
 import { LiveDesktop } from './agent/desktop-live';
 import { isStop } from './agent/decide';
@@ -109,7 +110,8 @@ async function start() {
     options: async () => {
       const s = store.settings; let appHwnd: number | null = null;
       if (s.capture === 'app') { const w = pick(await live.windows(), s.captureApp); if (!s.captureApp || !w) throw new ProviderError('bad_request', `SPIDY COMPUTER is limited to “${s.captureApp || 'one app'}”, which is not open. Open it, or change this in Settings → Privacy.`); appHwnd = w.hwnd; }
-      live.maxEdge = 1024; // encoding a large picture takes the small local model most of its time (measured: docs/MODEL_COMPATIBILITY_REPORT.md)
+      // Encoding a large picture takes the small local model most of its time (docs/MODEL_COMPATIBILITY_REPORT.md); Fastest sends a smaller one (SET-05, providers/speed.ts).
+      live.maxEdge = speedProfile(s.models.find((x) => x.id === s.plannerId)?.local?.speed).imageEdge;
       return { cursorSpeed: s.cursorSpeed, pauseMs: s.pace === 'deliberate' ? 600 : s.pace === 'fast' ? 0 : 120, sendScreenshots: s.sendScreenshots, custom: s.customInstructions, appHwnd, displayId: s.displayId, autoResume: s.autoResume, resumeAfterMs: s.resumeAfterMs, memory: s.memory.enabled ? memory.forPrompt() : '' };
     },
     state: (run, status) => { if (run === 'thinking' && coldModel && /^Thinking|^Working out/.test(status)) status = `${status} (loading ${QWEN_LABEL} into memory first${lowRam ? `; only ${lowRam} MB of RAM is free, so this can take a few minutes. Closing other programs helps` : ''})`; push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); voice?.activity(); if (['done', 'failed', 'stopped', 'idle'].includes(run)) observer.setMode('idle'); else if (observer.state === 'idle') observer.setMode('waiting'); if (run === 'done' || run === 'failed') voice?.ended(run); },
@@ -217,7 +219,7 @@ async function start() {
   // ---- API
   let lastMain = store.settings.plannerId;
   const saved = (s: Settings) => { send('settings', s); refreshReady(); paint({}); if (s.plannerId !== lastMain) { lastMain = s.plannerId; push({ error: '' }); void checkMainModel(); } return s; };
-  const cleanLocal = (l: LocalLimits): LocalLimits => ({ contextTokens: Math.min(32768, Math.max(2048, Math.round(Number(l.contextTokens) || LOCAL_DEFAULTS.contextTokens))), maxOutput: Math.min(4096, Math.max(128, Math.round(Number(l.maxOutput) || LOCAL_DEFAULTS.maxOutput))), keepAliveMin: Math.min(60, Math.max(0, Number(l.keepAliveMin ?? LOCAL_DEFAULTS.keepAliveMin))) });
+  const cleanLocal = (l: LocalLimits): LocalLimits => ({ contextTokens: Math.min(32768, Math.max(2048, Math.round(Number(l.contextTokens) || LOCAL_DEFAULTS.contextTokens))), maxOutput: Math.min(4096, Math.max(128, Math.round(Number(l.maxOutput) || LOCAL_DEFAULTS.maxOutput))), keepAliveMin: Math.min(60, Math.max(0, Number(l.keepAliveMin ?? LOCAL_DEFAULTS.keepAliveMin))), speed: l.speed === 'fastest' ? 'fastest' : 'default' });
   /** Only Qwen3.5-2B on a local Ollama server passes; anything else is refused with the reason. */
   const cleanModel = (c: ModelConfig): ModelConfig => { const m: ModelConfig = { id: QWEN_MODEL.id, label: QWEN_LABEL, kind: 'ollama', model: String(c?.model || QWEN_MODEL.model).trim(), baseUrl: c?.baseUrl?.trim() || undefined, hasKey: false, coords: c?.coords === 'pixels' || c?.coords === 'norm1000' ? c.coords : 'auto', capabilities: c?.capabilities, ...(c?.local ? { local: cleanLocal(c.local) } : {}) }; assertQwen(m); return m; };
   const registerShortcut = (accel: string) => { let ok = false; try { ok = globalShortcut.register(accel, togglePanel); } catch { /* not a valid combination */ } return ok; };

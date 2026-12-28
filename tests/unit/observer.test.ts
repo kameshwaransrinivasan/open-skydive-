@@ -123,3 +123,28 @@ test('shiftDrawing: boxes take the element\'s new rectangle; every other kind mo
   expect(shiftDrawing({ id: 'p', kind: 'pointer', at: [5, 5] }, m)).toMatchObject({ at: [35, -5] });
   expect(shiftDrawing({ id: 'l', kind: 'line', points: [[0, 0], [1, 1]] }, m)).toMatchObject({ points: [[30, -10], [31, -9]] });
 });
+
+test('recentChanged: the newest frames, oldest first, with strictly increasing seq and time, and their age', async () => {
+  let now = 10_000; const f = fake({ uia: true }), o = new VisualObserver(f.src, { manual: true, now: () => now });
+  o.setMode('acting');
+  for (const v of [10, 90, 170, 250]) { f.sig = screen(v); f.title = `Page ${v}`; for (let i = 0; i < 3; i++) { now += 250; await o.tick(); } }
+  const r = o.recentChanged(3); expect(r.map((x) => x.title)).toEqual(['Page 90', 'Page 170', 'Page 250']);
+  for (let i = 1; i < r.length; i++) { expect(r[i].seq).toBeGreaterThan(r[i - 1].seq); expect(r[i].at).toBeGreaterThanOrEqual(r[i - 1].at); }
+  expect(r.at(-1)!.ageMs).toBe(now - r.at(-1)!.at);
+  expect(o.recentChanged(10, { sinceSeq: r[1].seq }).map((x) => x.title)).toEqual(['Page 250']);
+  expect(o.list().length).toBe(4);
+});
+
+test('frames kept by a timer tick and by an action at the same moment are kept one at a time, in order', async () => {
+  let now = 1000; const f = fake(), o = new VisualObserver(f.src, { manual: true, now: () => now });
+  let release!: () => void; const gate = new Promise<void>((r) => (release = r)); let first = true;
+  const still = f.src.still; f.src.still = async (s) => { if (first) { first = false; await gate; } now += 5; return { ...(await still(s)), at: now }; };
+  const a = o.beginAction('a', 'Click'), b = o.endAction('a'); release(); await Promise.all([a, b]);
+  const l = o.list(); expect(l.map((x) => x.phase)).toEqual(['before', 'after']); expect(l[1].at).toBeGreaterThanOrEqual(l[0].at);
+});
+
+test('stats: measured checks, peeks and kept frames since sampling started', async () => {
+  let now = 0; const f = fake(), o = new VisualObserver(f.src, { manual: true, now: () => now });
+  o.setMode('acting'); for (let i = 0; i < 8; i++) { now += 250; await o.tick(); }
+  const s = o.stats(); expect(s).toMatchObject({ mode: 'acting', ticks: 8, peeks: 8, peekHz: 4, kept: 1, frames: 1 }); expect(s.bytes).toBeGreaterThan(0);
+});
