@@ -1,8 +1,10 @@
 # Architecture
 
-_Updated for 0.3.0 (27 December 2026): Qwen3.5-2B through local Ollama is the only model; speech-to-text, Gemini, LM Studio, the checking model and the fallback model were removed._
+_Updated 28 December 2026: Qwen3.5-2B through local Ollama is the only reasoning model. The owner's existing Parakeet Tamil Kili STT is kept and improved (incremental voice, transcript-based wake word). Gemini, LM Studio, the checking model, the fallback model, REA and Craft Anything are removed._
 
-SPIDY COMPUTER is an Electron app with one small native helper and one Python sidecar that uses the existing SPIDY wake-word engine. It follows the publicly observable behaviour of OpenAI's Skydive (SKYDIVE_REFERENCE_AUDIT.md), but it is not an OpenAI product. The detailed 0.3.0 design and its reasons are in ARCHITECTURE_REPORT.md and MODEL_COMPATIBILITY_REPORT.md.
+**SPIDY COMPUTER supports voice input through existing Parakeet STT and displays responses as text. Text-to-Speech is intentionally excluded.**
+
+SPIDY COMPUTER is an Electron app with one small native helper and a Python sidecar that runs the owner's Parakeet STT (`sidecars/spidy_stt_service.py`); the voice path is described in REALTIME_VOICE_ARCHITECTURE.md. It follows the publicly observable behaviour of OpenAI's Skydive (SKYDIVE_REFERENCE_AUDIT.md), but it is not an OpenAI product. The detailed 0.3.0 design and its reasons are in ARCHITECTURE_REPORT.md and MODEL_COMPATIBILITY_REPORT.md.
 
 ```
  panel  overlay(s)  workspace  capture (hidden)        renderer pages: sandboxed, one bundle, chosen by ?view=

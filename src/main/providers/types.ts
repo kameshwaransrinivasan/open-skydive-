@@ -1,5 +1,11 @@
 import type { Capabilities, ModelConfig } from '../../shared/types';
-export interface ImagePart { mediaType: 'image/jpeg' | 'image/png'; base64: string }
+/** A picture for the model. width/height (px), when known, let the adapter count its tokens exactly instead of estimating. */
+/**
+ * Image tokens Qwen3.5-2B uses for one picture: 16 px patches merged 2x2, one token per 32x32 px. Measured through Ollama on
+ * this laptop: 1024x576 -> 597 prompt tokens, 768x432 -> 357, 640x360 -> 241, 512x288 -> 165 (each with a ~20-token question).
+ */
+export const qwenImageTokens = (w: number, h: number) => Math.ceil(Math.max(1, w) / 32) * Math.ceil(Math.max(1, h) / 32) + 2;
+export interface ImagePart { mediaType: 'image/jpeg' | 'image/png'; base64: string; width?: number; height?: number }
 export interface ToolDef { name: string; description: string; schema: Record<string, unknown> }
 export interface ToolCall { id: string; name: string; args: Record<string, unknown>; raw?: unknown }
 export type ChatMessage =

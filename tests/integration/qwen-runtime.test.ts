@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -170,6 +170,55 @@ describe.skipIf(!reachable)('Qwen3.5-2B on local Ollama', () => {
     expect(results.length).toBe(CASES.length * MODES.length * REPS);
   }, 1_800_000);
 });
+// ---------------- SET-05 Model speed: Default vs Fastest on the same real planner prompts ----------------
+// Run: npx vitest run tests/integration/qwen-runtime.test.ts -t "SET-05"  (SPIDY_EVAL_OUT=qwen-speed.json keeps the other results)
+describe.skipIf(!reachable)('SET-05 model speed (Default vs Fastest), same Qwen3.5-2B, same num_ctx', () => {
+  /** A screenshot for one eval case: the window title and each control as a labelled box with its yellow number tag. */
+  function caseShot(c: Case, ci: number, w: number, quality: number) {
+    const h = Math.round((w * 576) / 1024), f = join(dir, `case${ci}-${w}.html`), png = join(dir, `case${ci}-${w}.png`), jpg = join(dir, `case${ci}-${w}-q${quality}.jpg`);
+    if (!existsSync(png)) {
+      const boxes = c.elements.map((el, i) => `<div style="position:relative;display:inline-block;margin:14px 10px;padding:${el.role === 'Edit' || el.role === 'ComboBox' ? '9px 140px 9px 10px' : '9px 16px'};border:1px solid #888;border-radius:4px;background:${el.role === 'Button' ? '#e9eef6' : '#fff'};font-size:15px">${el.name.replace(/</g, '&lt;')}<span style="position:absolute;left:-8px;top:-10px;background:#ffd400;color:#000;font:bold 12px Arial;padding:1px 4px;border-radius:3px">${i}</span></div>`).join('');
+      writeFileSync(f, `<!doctype html><html><body style="margin:0;width:1024px;height:576px;overflow:hidden;zoom:${w / 1024};font:14px Segoe UI,Arial;background:#2b5f8a"><div style="margin:18px;background:#fff;height:500px;border:1px solid #666"><div style="background:#202020;color:#fff;padding:8px 12px">${(c.active?.title ?? 'Desktop').replace(/</g, '&lt;')}</div><div style="padding:16px">${boxes}</div></div></body></html>`);
+      for (let i = 0; i < 2 && !existsSync(png); i++) { try { execFileSync(ELECTRON, [resolve('tests/integration/helpers/render.cjs'), f, String(w), String(h), png, join(dir, `case${ci}-${w}.json`)], { timeout: 40_000 }); } catch (e) { if (i) throw e; } }
+    }
+    if (!existsSync(jpg)) execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Drawing; $i=[Drawing.Image]::FromFile('${png}'); $c=[Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()|?{$_.MimeType -eq 'image/jpeg'}; $p=New-Object Drawing.Imaging.EncoderParameters 1; $p.Param[0]=New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality),${quality}L; $i.Save('${jpg}',$c,$p); $i.Dispose()`], { timeout: 20_000 });
+    return { jpeg: readFileSync(jpg).toString('base64'), width: w, height: h };
+  }
+  const SPEEDS = [['default', 1024], ['fastest', 640]] as const;
+  async function turn(speed: 'default' | 'fastest', c: Case, shot: { jpeg: string; width: number; height: number }) {
+    const a = createAdapter({ ...cfg(), local: { speed } as ModelConfig['local'] });
+    const sys = systemPrompt({ guide: !!c.guide, space: 'norm1000', image: true, custom: '' });
+    const user = turnPrompt({ task: c.task, updates: [], turn: c.results?.length ? 2 : 1, frame: { at: Date.now(), jpeg: shot.jpeg, width: shot.width, height: shot.height, region: [0, 0, 1920, 1080], signature: [], marked: [] }, windows: c.windows ?? [], active: c.active, elements: c.elements, truncated: false, results: c.results ?? [], notes: [], history: [], compact: true });
+    const t = Date.now(), p = new LineParser(); let firstCmd = 0, text = '', timing: any = {}, input = 0, output = 0; const cmds: Command[] = [];
+    for await (const ch of a.stream({ system: sys, messages: [{ role: 'user', text: user, images: [{ mediaType: 'image/jpeg', base64: shot.jpeg, width: shot.width, height: shot.height }] }], maxTokens: 400 })) {
+      if (ch.type === 'text') { text += ch.text; const got = p.push(ch.text); if (got.length) { firstCmd ||= Date.now() - t; cmds.push(...got); } }
+      if (ch.type === 'usage') { timing = ch.timing ?? {}; input = ch.usage.input; output = ch.usage.output; }
+    }
+    const rest = p.end(); if (rest.length) { firstCmd ||= Date.now() - t; cmds.push(...rest); }
+    const first = cmds.find((x) => x.op !== 'say' && x.op !== 'note' && x.op !== 'wait');
+    return { firstCommandMs: firstCmd, totalMs: Date.now() - t, promptTokens: input, outTokens: output, promptMs: timing.promptMs, loadMs: timing.loadMs, correct: !!first && c.ok(first, cmds), first: first ? JSON.stringify(first) : null, raw: text.slice(0, 160) };
+  }
+
+  test('SET-05: first command latency, total and accuracy on the 15 eval cases with a screenshot, Default (1024 px) vs Fastest (640 px)', async () => {
+    const reps = Number(process.env.SPIDY_SPEED_REPS ?? 2), rows: any[] = [];
+    // Cold start: the model is unloaded (what happens after the keep-alive runs out), then one planner turn.
+    const cold: any = {};
+    for (const [speed, w] of SPEEDS) {
+      await fetch(`${BASE}/api/generate`, { method: 'POST', body: JSON.stringify({ model: MODEL, keep_alive: 0 }) }); await new Promise((r) => setTimeout(r, 3000));
+      cold[speed] = await turn(speed, CASES[0], caseShot(CASES[0], 0, w, 70));
+      cold[speed].keepAliveAfter = (await ps()).map((m: any) => m.expires_at);
+    }
+    // Interleave the two speeds so that background load on the laptop affects both alike. The JPEG quality differs per
+    // repetition (82, 81, …) so Ollama's prompt cache cannot reuse a previous picture.
+    for (let rep = 0; rep < reps; rep++) for (const [ci, c] of CASES.entries()) for (const [speed, w] of SPEEDS) rows.push({ rep, case: c.name, speed, ...(await turn(speed, c, caseShot(c, ci, w, 82 - rep))) });
+    const sum = (sp: string) => { const r = rows.filter((x) => x.speed === sp); return { n: r.length, correct: r.filter((x) => x.correct).length, firstCommandMsMedian: median(r.map((x) => x.firstCommandMs).filter(Boolean)), totalMsMedian: median(r.map((x) => x.totalMs)), promptMsMedian: median(r.map((x) => x.promptMs ?? 0)), promptTokensMedian: median(r.map((x) => x.promptTokens)), outTokensMax: Math.max(...r.map((x) => x.outTokens)) }; };
+    report.speed = { reps, cold, summary: { default: sum('default'), fastest: sum('fastest') }, rows };
+    console.log(JSON.stringify({ cold: Object.fromEntries(Object.entries(cold).map(([k, v]: any) => [k, { firstCommandMs: v.firstCommandMs, loadMs: v.loadMs }])), summary: report.speed.summary }, null, 1));
+    expect(rows.length).toBe(reps * CASES.length * 2);
+  }, 3_600_000);
+});
+const median = (a: number[]) => { const x = [...a].sort((p, q) => p - q); return x.length ? x[Math.floor(x.length / 2)] : 0; };
+
 
 // ---------------- the evaluation set: real SPIDY turn prompts (controls as UI Automation reports them) ----------------
 function w(title: string, process: string, hwnd = 1): WindowInfo { return { hwnd, title, process, pid: hwnd, className: '', minimized: false, foreground: true, rect: [0, 0, 1920, 1080] }; }

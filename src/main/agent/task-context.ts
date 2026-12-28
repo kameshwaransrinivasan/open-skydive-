@@ -28,6 +28,8 @@ export interface AppState { hwnd?: number; title?: string; process?: string; url
 export interface Correction { segmentId: string; cancelled: string[]; replacement?: string }
 export interface PendingDecision { id: string; question: string; actionId?: string }
 /** What checking the screen after an action found (fed by the orchestrator's verify step). `ok: null` means it could not be checked. */
+/** Something the task opened from a list: the channel, or a video that played. The newest is the current selection. */
+export interface Selection { kind: 'channel' | 'video' | 'item'; name: string; at: number }
 export interface Verification { actionId: string; ok: boolean | null; detail: string; at: number }
 
 /** What the intent rules decided about one stable clause (src/main/voice/intent.ts `classify`). */
@@ -61,6 +63,10 @@ export class TaskContext {
   verified: Verification[] = [];
   /** When the task ended (done, failed or stopped); a follow-up within FOLLOW_WINDOW_MS continues it. */
   endedAt = 0;
+  /** Window titles seen in front during this task, oldest first (at most 30): how a click is known to have opened something. */
+  titles: string[] = [];
+  /** Things the task picked and opened, oldest first: a channel, then each video played ("vera video" adds the next one). */
+  selections: Selection[] = [];
   private n = 0; private tasks = 0; private ledger: () => ActionRecord[] = () => this.own; private own: ActionRecord[] = [];
   constructor(private now: () => number = Date.now) { this.reset(); }
 
@@ -76,12 +82,41 @@ export class TaskContext {
     if (this.status === 'stopped') return false;
     return !ENDED.includes(this.status) || at - this.endedAt <= FOLLOW_WINDOW_MS;
   }
-  reset() { this.id = `t${(++this.tasks).toString(36)}-${this.now().toString(36)}`; this.goal = ''; this.segments = []; this.corrections = []; this.pending = []; this.verified = []; this.status = 'listening'; this.endedAt = 0; this.own = []; }
+  reset() { this.id = `t${(++this.tasks).toString(36)}-${this.now().toString(36)}`; this.goal = ''; this.segments = []; this.corrections = []; this.pending = []; this.verified = []; this.status = 'listening'; this.endedAt = 0; this.own = []; this.titles = []; this.selections = []; }
   setStatus(s: TaskStatus) { this.status = s; this.endedAt = ENDED.includes(s) ? this.now() : 0; }
   /** The window (and page) being controlled now: replaces what was known. */
-  setApp(a: AppState) { this.app = { ...a }; }
+  setApp(a: AppState) { this.app = { ...a }; this.seen(a.title); }
   /** Part of it changed (a new URL in the same browser window): merges. */
-  updateApp(a: Partial<AppState>) { this.app = { ...this.app, ...Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)) }; }
+  updateApp(a: Partial<AppState>) { this.app = { ...this.app, ...Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)) }; this.seen(a.title); }
+  private seen(t?: string) {
+    const s = (t ?? '').replace(/\s+-\s+(?:Google Chrome|Microsoft\u200b? Edge|Mozilla Firefox|Brave)$/i, '').trim(); if (!s || this.titles.at(-1) === s) return;
+    this.titles.push(s); if (this.titles.length > 30) this.titles.shift();
+    // A click whose control name is now the page in front opened that thing: on YouTube a "<title> - YouTube" page after
+    // clicking "<title>" is a video that plays (a channel page is recorded as the channel).
+    const page = s.replace(/^\(\d+\)\s+/, '').replace(/\s+-\s+YouTube$/i, '').trim(), low = page.toLowerCase();
+    const clicked = this.actions.filter((a) => a.kind === 'click' && a.state === 'done').map((a) => /“(.+)”/.exec(a.target)?.[1] ?? '').filter(Boolean);
+    const hit = clicked.reverse().find((c) => { const n = c.toLowerCase(); return n === low || (n.length > 12 && (low.startsWith(n.slice(0, 40)) || n.startsWith(low.slice(0, 40)))); });
+    if (!hit || this.selections.at(-1)?.name === page) return;
+    const channel = this.channelAsked();
+    this.select(channel && channel.toLowerCase() === low ? 'channel' : /youtube/i.test(s) ? 'video' : 'item', page);
+  }
+  /** Record what was opened from a list (the orchestrator may call it directly when it knows; titles do it otherwise). */
+  select(kind: Selection['kind'], name: string) { this.selections.push({ kind, name, at: this.now() }); if (this.selections.length > 20) this.selections.shift(); }
+  /** Titles of the videos played in this task, oldest first ("vera video" must pick one not in this list). */
+  played(): string[] { return this.selections.filter((x) => x.kind === 'video').map((x) => x.name); }
+  /** The current selection: the newest thing opened from a list. */
+  get selection(): Selection | undefined { return this.selections.at(-1); }
+  /** The channel the person named in this task ("AI with Thiru channel open pannu"), newest first. */
+  channelAsked(): string | undefined {
+    for (const s of [...this.live()].reverse()) { const m = /^(?:hey\s+)?(?:spidy[,\s]+)?(.+?)\s+(?:youtube\s+)?channel\b/i.exec(s.normalized) ?? /\b(?:open|go to)\s+(?:the\s+)?(.+?)\s+channel\b/i.exec(s.normalized); if (m) return m[1].replace(/^(?:open|go to)\s+(?:the\s+)?/i, '').trim(); }
+    return undefined;
+  }
+  /** The instruction being worked on now: the newest live segment (a correction counts by its replacement). */
+  current(): string {
+    const s = this.live().at(-1); if (!s) return this.goal;
+    if (s.kind === 'correction') return this.corrections.find((c) => c.segmentId === s.id)?.replacement ?? s.normalized;
+    return s.normalized;
+  }
   /**
    * What checking the screen found after an action: `ok` true (it happened), false (it did not) or null (could not tell). A
    * later check of the same action replaces the earlier one. Shown to Qwen as "Checked:", so a follow-up plans from what is
@@ -160,7 +195,7 @@ export class TaskContext {
       corr.length ? `Corrections: ${corr.join(' | ')}` : '',
       group('Done', ['done'], n), group('Running now', ['running'], n), group('Still to do', ['planned', 'validated'], n), group('Outcome unknown, check the screen', ['unknown'], n),
       ch.length ? `Checked on the screen: ${ch.join('; ')}` : '',
-      app, this.pending.length ? `Waiting for the person: ${this.pending.map((d) => q(d.question, 80)).join('; ')}` : '',
+      app, this.selections.length ? `Opened from lists: ${this.selections.slice(-4).map((x) => `${x.kind} ${q(x.name, 70)}`).join('; ')} (newest is the current one)` : '', this.pending.length ? `Waiting for the person: ${this.pending.map((d) => q(d.question, 80)).join('; ')}` : '',
     ].filter(Boolean).join('\n'); };
     // Over the cap, give up detail in this order: the full text of all but the 3 newest segments, long action lists (down to
     // 4 each), the oldest one-line segments, the full text of all but the newest, then action lists down to 2. The newest

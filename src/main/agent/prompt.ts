@@ -50,6 +50,10 @@ answer "sentence"
 done "summary"
 fail "reason"${o.remember ? '\nremember "preference"' : ''}
 ${rules}
+- Something listed on screen (a channel, a video, a tab, a link, a menu) is opened with click #N, even when the person says "open". open is only for apps.
+- A question gets an answer line from what the screen shows, then done.
+- If the screen already shows the result of the newest instruction, write only done "summary".
+- "Likely next commands", when given, were checked against this screen: usually write the lines of one of them.
 - Write only the next commands you are sure of (at most 6). ${o.oneApp ? 'You can only work inside the window that is in front.' : 'The window you need is usually already in front: do not open or focus it again. To open an app use open, never the Start menu.'}
 - To change the text in a field use set with the field's number, like the example; type only adds text at the cursor.${o.oneApp ? '' : '\n- New words from the person continue the same task in the same app and tab. To visit a website in the browser that is already open, use go, e.g. go "youtube.com"; do not open the browser again.'}
 - Do not write done in the same reply as an action: you will see the screen again first. Write done only when the screen shows the result.
@@ -84,7 +88,8 @@ export function elementLines(elements: UiElement[], max: number): string[] {
 }
 
 export interface TurnContext { startedAt?: number; task: string; updates: string[];
-  /** TaskContext.promptBlock(): segments, corrections, actions, app. When given it replaces the plain list of updates. */ context?: string; turn: number; frame: Frame; windows: WindowInfo[]; active: WindowInfo | null; elements: UiElement[]; truncated: boolean; results: string[]; notes: string[]; history: string[]; compact: boolean }
+  /** TaskContext.promptBlock(): segments, corrections, actions, app. When given it replaces the plain list of updates. */ context?: string;
+  /** resolve.ts `hintBlock`: checked candidate commands for the newest instruction on this screen ('' when none). */ hints?: string; turn: number; frame: Frame; windows: WindowInfo[]; active: WindowInfo | null; elements: UiElement[]; truncated: boolean; results: string[]; notes: string[]; history: string[]; compact: boolean }
 export function turnPrompt(x: TurnContext): string {
   const out = [`Task: ${x.task}`];
   if (x.context) out.push(x.context);
@@ -97,6 +102,7 @@ export function turnPrompt(x: TurnContext): string {
   const others = x.windows.filter((w) => w.hwnd !== x.active?.hwnd).slice(0, x.compact ? 6 : 14); if (others.length) out.push(`Other open windows: ${others.map((w) => `"${w.title.slice(0, 60)}" (${w.process}${w.minimized ? ', minimised' : ''})`).join(', ')}`);
   const els = elementLines(x.elements, x.compact ? LIST_CAP : 130); out.push(els.length ? `Controls in the active window:\n${els.join('\n')}${x.truncated || els.length < x.elements.length ? '\n(more controls exist; scroll or use the screenshot)' : ''}` : 'The active window lists no controls. Use the screenshot.');
   out.push(x.results.length ? `What happened:\n${x.results.slice(-10).map((r) => `- ${r}`).join('\n')}` : 'Nothing has been done yet.');
+  if (x.hints) out.push(x.hints);
   out.push('Next commands:');
   return out.join('\n\n');
 }

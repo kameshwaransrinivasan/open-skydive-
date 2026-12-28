@@ -90,6 +90,11 @@ export class VoiceSession {
   private typedN = 0;
   /** Dispatch runs one clause at a time, in the order heard: a correction never overtakes the clause it corrects. */
   private chain: Promise<void> = Promise.resolve();
+  /**
+   * Stop generation. Every stop (spoken, the Stop button, a stop clause) adds one. A clause queued or held before a stop
+   * carries the old number and is dropped when its turn comes: Stop cancels what is running AND what was waiting to run.
+   */
+  private gen = 0;
 
   private mode: ListenMode; private quietMs: number; private now: () => number;
   private open = false; private lastActivity = 0; private timer: ReturnType<typeof setTimeout> | null = null;
@@ -180,7 +185,7 @@ export class VoiceSession {
 
   /** Stop first: before any clause of this event, and without waiting for anything queued. */
   private stopNow(): Promise<void> {
-    this.held.clear(); this.task.setStatus('stopped'); this.hooks.heard(null);
+    this.gen++; this.held.clear(); this.task.setStatus('stopped'); this.hooks.heard(null);
     if (this.mode === 'wake') { for (const g of this.gates.values()) if (g.admitted) g.stopped = true; this.close('stop'); }
     const stopped = this.hooks.stopAll('You said stop');
     this.chain = this.chain.then(() => stopped, () => stopped);
@@ -196,7 +201,8 @@ export class VoiceSession {
     if (ev.type === 'final') {
       this.hooks.heard(null);
       const utt = String(ev.utt), wait = this.held.get(utt) ?? []; this.held.delete(utt);
-      for (const h of wait) this.chain = this.chain.then(() => this.dispatch(h.clause, h.seg, h.k, 'voice', [], h.started)).catch(() => {});
+      const g = this.gen;
+      for (const h of wait) this.chain = this.chain.then(() => (g === this.gen ? this.dispatch(h.clause, h.seg, h.k, 'voice', [], h.started, g) : undefined)).catch(() => {});
     }
   }
 
@@ -209,15 +215,16 @@ export class VoiceSession {
   }
 
   /** Stop pressed elsewhere: nothing held may run later. */
-  stopped() { this.held.clear(); this.tracker.clear(); this.task.setStatus('stopped'); for (const g of this.gates.values()) if (g.admitted) g.stopped = true; this.close('stop'); }
+  stopped() { this.gen++; this.held.clear(); this.tracker.clear(); this.task.setStatus('stopped'); for (const g of this.gates.values()) if (g.admitted) g.stopped = true; this.close('stop'); }
   /** The task ended (done or failed): a follow-up within 2 minutes continues it. */
   ended(state: 'done' | 'failed') { this.task.setStatus(state); }
 
   private enqueue(c: StableClause, via: 'voice' | 'text' | 'spidy', attachments: Attachment[] = []) {
-    this.chain = this.chain.then(() => this.take(c, via, attachments)).catch(() => {});
+    const g = this.gen;
+    this.chain = this.chain.then(() => (g === this.gen ? this.take(c, via, attachments, g) : undefined)).catch(() => {});
   }
 
-  private async take(c: StableClause, via: 'voice' | 'text' | 'spidy', attachments: Attachment[]) {
+  private async take(c: StableClause, via: 'voice' | 'text' | 'spidy', attachments: Attachment[], g = this.gen) {
     // A hum or a noise burst on its own ("ம்.", "hmm") is not an instruction. Measured: a 1 s burst before "Hey Spidy" in a
     // real recording came out as "ம்." and would have started a task.
     if (isFillerOnly(c.normalized) && isFillerOnly(c.raw)) return;
@@ -230,20 +237,22 @@ export class VoiceSession {
     this.hooks.segment?.(seg, k);
     if (r.duplicate) return;
     if (seg.state === 'partial') return; // incomplete and not final yet: wait for more words
-    if (k.kind === 'stop') { this.held.clear(); await this.hooks.stopAll('You said stop'); return; }
+    if (k.kind === 'stop') { this.gen++; this.held.clear(); await this.hooks.stopAll('You said stop'); return; }
     if (k.unclear) { this.hooks.status(`Which one do you mean by “${c.normalized}”? Please name it.`); return; }
     // Partial speech never authorizes anything with a risk: hold it until the person has finished speaking.
     if (k.risk && !c.final) { const l = this.held.get(c.utt) ?? []; l.push({ clause: c, seg, k, started: r.started }); this.held.set(c.utt, l); this.hooks.status('Waiting for you to finish before anything sensitive.'); return; }
+    if (g !== this.gen) return;
     if (this.hooks.options().earlyStart) {
       const o = this.hooks.options(), ea = earlyAction({ raw: seg.raw, normalized: seg.normalized, kind: k.kind, replacement: k.replacement }, { personWords: this.task.personWords(), private: o.private });
       if (ea) void this.agent.early(this.like(seg, via), ea).catch(() => {});
     }
-    await this.dispatch(c, seg, k, via, attachments, r.started);
+    await this.dispatch(c, seg, k, via, attachments, r.started, g);
   }
 
   private like(seg: Segment, via: string): SegmentLike { return { id: seg.id, raw: seg.raw, normalized: seg.normalized, state: seg.state, kind: seg.kind, cancels: seg.cancels, source: via, at: seg.at }; }
 
-  private async dispatch(c: StableClause, seg: Segment, k: Classified, via: 'voice' | 'text' | 'spidy', attachments: Attachment[] = [], started = true) {
+  private async dispatch(c: StableClause, seg: Segment, k: Classified, via: 'voice' | 'text' | 'spidy', attachments: Attachment[] = [], started = true, g = this.gen) {
+    if (g !== this.gen) return; // a stop came after these words were heard
     const meta: Pick<TaskEvent, 'raw' | 'via'> = { via, ...(c.raw && c.raw !== c.normalized ? { raw: c.raw } : {}) }, s = this.like(seg, via);
     if (k.kind === 'correction') { await this.started(this.agent.update(s, 'correct', meta, attachments)); return; }
     // An explicit new task ("pudhu task ...") ends the running one first.
@@ -255,6 +264,7 @@ export class VoiceSession {
       this.task.setStatus('planning'); await this.started(this.agent.update(s, 'append', meta, attachments)); return;
     }
     if (this.hooks.prepare && !(await this.hooks.prepare())) return;
+    if (g !== this.gen) return; // stopped while the consent or focus check was open
     this.task.setStatus('planning');
     await this.started(this.agent.instruct(seg.normalized, { ...meta, segment: s }, attachments, this.agent.ticket()));
   }

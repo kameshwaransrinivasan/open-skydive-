@@ -9,6 +9,7 @@ A Windows desktop agent in the SPIDY ecosystem. Speak or type a request, in Tami
 - **Shows instead of doing.** Ask "show me where…" or "…enga irukku?" and it draws on the screen (boxes, circles, arrows, labels, steps, in the colours you ask for) without clicking.
 - **Checks its work.** When it has acted, Qwen3.5-2B looks at the final screen before the task counts as done; if that check does not say yes, the answer says so.
 - **Remembers preferences** (text only, never secrets), but only when you ask it to. You can edit or reset them.
+- **Answers as text.** **SPIDY COMPUTER supports voice input through existing Parakeet STT and displays responses as text. Text-to-Speech is intentionally excluded.**
 - **Reachable by the SPIDY assistant** over a local, token-protected pipe.
 
 > **Status.** See [the acceptance matrix](docs/82_FEATURE_ACCEPTANCE_MATRIX.md) for the state of each of the 82 features, and [the test report](docs/TEST_REPORT.md). Rows that need a person at the microphone are marked as not yet tested live.
@@ -34,7 +35,7 @@ Some integration tests move the real mouse. Read [the test section](docs/BUILD_A
 | [Architecture](docs/ARCHITECTURE.md) · [Architecture report](docs/ARCHITECTURE_REPORT.md) · [Model compatibility](docs/MODEL_COMPATIBILITY_REPORT.md) · [Wake word](docs/WAKEWORD_INTEGRATION.md) | How it is built |
 | [82-feature acceptance matrix](docs/82_FEATURE_ACCEPTANCE_MATRIX.md) · [Test plan](docs/TEST_PLAN_ALL_82.md) · [Test report](docs/TEST_REPORT.md) | What is proven |
 | [Skydive reference audit](docs/SKYDIVE_REFERENCE_AUDIT.md) | The behaviour it follows, and the differences |
-| [SPIDY integration](docs/SPIDY_INTEGRATION.md) · [SPIDY Brain](docs/SPIDY_BRAIN_INTEGRATION_REPORT.md) | Integrations |
+| [SPIDY integration](docs/SPIDY_INTEGRATION.md) | Integrations |
 | [Security and privacy](docs/SECURITY_AND_PRIVACY.md) · [Windows compatibility](docs/WINDOWS_COMPATIBILITY.md) | Safeguards and limits |
 | [Graphify analysis](docs/GRAPHIFY_ARCHITECTURE_ANALYSIS.md) · [Implementation plan](docs/IMPLEMENTATION_PLAN.md) · [Release notes](docs/RELEASE_NOTES.md) · [Third-party notices](docs/THIRD_PARTY_NOTICES.md) | Development |
 

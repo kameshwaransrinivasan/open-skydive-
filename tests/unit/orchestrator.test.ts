@@ -248,3 +248,17 @@ test('typed words and words from the SPIDY link stay in one running task, each r
     expect(prompt(1)).toMatch(/make it red[\s\S]*and bold/); expect(o.state).toBe('done');
   }
 });
+
+test('resolve.ts hints reach the turn prompt as options and nothing runs from them', async () => {
+  turns = ['done "ok"'];
+  const o = make(); await o.instruct('click Apply');
+  expect(prompt(0)).toContain('Likely next commands for the newest instruction');
+  expect(prompt(0)).toMatch(/click #0/);
+  expect(acts()).toEqual([]); // the planner said done; the hint did not click anything
+});
+
+test('no hints when the instruction names nothing on the screen', async () => {
+  turns = ['done "ok"'];
+  const o = make(); await o.instruct('what time is it in Tokyo');
+  expect(prompt(0)).not.toContain('Likely next commands');
+});

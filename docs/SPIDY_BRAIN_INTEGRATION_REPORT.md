@@ -1,5 +1,7 @@
 # SPIDY Brain integration report
 
+> **Deferred (owner, 28 December 2026):** SPIDY Brain is outside this release. It is not restored, connected, started or tested, and it is not counted as a gap. This page is kept only as the record of the 28 Dec check.
+
 Date: 28 December 2026. Evidence only. Nothing here is simulated.
 
 ## Result

@@ -3,7 +3,8 @@ import { freemem, totalmem } from 'node:os';
 import { LOCAL_DEFAULTS, type Capabilities, type ModelConfig, type OllamaStatus } from '../../shared/types';
 import { CUTS_LINE, GUARD_DEFAULTS, StreamGuard } from './guard';
 import { lines, request, statusError } from './http';
-import { ProviderError, type Adapter, type ChatRequest } from './types';
+import { keepAliveFor, type ModelSpeed } from './speed';
+import { ProviderError, qwenImageTokens, type Adapter, type ChatRequest } from './types';
 
 /**
  * Ollama's own API: unlike its OpenAI-compatible one it reports capabilities, sets the context size and can turn thinking off.
@@ -23,7 +24,7 @@ async function lane<T>(base: string, signal: AbortSignal | undefined, f: () => P
 }
 /** Waits up to 6 s for free RAM to rise after an unload (Windows returns it gradually). */
 async function waitForMemory() { const start = freemem(); for (let i = 0; i < 12; i++) { await new Promise((r) => setTimeout(r, 500)); if (freemem() > start + 256 * 1048576) return; } }
-export const OOM = /out of memory|cudaMalloc failed|insufficient (system )?memory|requires more system memory|not enough memory|unable to allocate|memory layout cannot be allocated/i;
+export const OOM = /out of memory|bad_alloc|cudaMalloc failed|insufficient (system )?memory|requires more system memory|not enough memory|unable to allocate|memory layout cannot be allocated/i;
 const mb = (b: number) => Math.round(b / 1048576);
 /**
  * Sampling for Qwen3.5-2B in non-thinking mode. Values from the model card's recommendation for non-thinking vision work
@@ -37,6 +38,8 @@ export class OllamaAdapter implements Adapter {
   private base: string; private caps: string[] | null = null;
   constructor(readonly config: ModelConfig) { this.base = (config.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '').replace(/\/v1$/, ''); }
   get limits() { return { ...LOCAL_DEFAULTS, ...this.config.local }; }
+  /** SET-05: Default or Fastest (providers/speed.ts), from `config.local.speed`. */
+  get speed(): ModelSpeed { return this.config.local?.speed === 'fastest' ? 'fastest' : 'default'; }
   private async show(signal?: AbortSignal): Promise<string[]> {
     if (this.caps) return this.caps;
     const r = await request(`${this.base}/api/show`, { method: 'POST', body: JSON.stringify({ model: this.config.model }), signal }, 15_000);
@@ -56,12 +59,13 @@ export class OllamaAdapter implements Adapter {
     // Qwen3.5-2B is in docs/MODEL_COMPATIBILITY_REPORT.md), plus the answer. The cap is the person's
     // setting; a request that cannot fit is refused with the numbers rather than silently cut (Ollama drops the start of
     // an over-long prompt, which would lose the instructions).
-    const chars = JSON.stringify([req.messages.map((m) => m.text), req.tools ?? []]).length + req.system.length, pictures = req.messages.reduce((n, m) => n + (m.role === 'user' ? m.images?.length ?? 0 : 0), 0), need = Math.ceil(chars / 3 + pictures * 1150 + limit);
+    // A picture whose size is given counts exactly (qwenImageTokens); one without a size counts the old upper estimate.
+    const chars = JSON.stringify([req.messages.map((m) => m.text), req.tools ?? []]).length + req.system.length, pictures = req.messages.reduce((n, m) => n + (m.role === 'user' ? (m.images ?? []).reduce((t, i) => t + (i.width && i.height ? qwenImageTokens(i.width, i.height) + 8 : 1150), 0) : 0), 0), need = Math.ceil(chars / 3 + pictures + limit);
     if (need > lim.contextTokens) throw new ProviderError('bad_request', `This request needs about ${need} tokens, but this local model is limited to ${lim.contextTokens} (Settings › Models › context). Raise the limit if memory allows (on a 4 GB graphics card, above 4096 part of the model runs on the processor and is slower), or turn off Send pictures.`);
     // One fixed context size: Ollama reloads the model whenever num_ctx changes (measured ~11.6 s each time with Qwen3.5-2B),
     // and 8192 fits 100% on the 4 GB GPU, so every request uses the configured size.
     const ctxFor = (cap: number) => cap;
-    const body = (ctx: number) => JSON.stringify({ model: this.config.model, messages, stream: true, keep_alive: `${lim.keepAliveMin}m`, options: { num_ctx: ctx, num_predict: limit, ...SAMPLING, ...(req.temperature !== undefined ? { temperature: req.temperature } : {}) }, think: false,
+    const body = (ctx: number) => JSON.stringify({ model: this.config.model, messages, stream: true, keep_alive: `${keepAliveFor(this.speed, lim.keepAliveMin)}m`, options: { num_ctx: ctx, num_predict: limit, ...SAMPLING, ...(req.temperature !== undefined ? { temperature: req.temperature } : {}) }, think: false,
       ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })) } : {}) });
     const self = this;
     async function* once(ctx: number) {

@@ -229,3 +229,77 @@ test('after Stop the same words start a new task again (they are not a duplicate
   expect(agent.calls.filter((c) => c === 'instruct Chrome open pannu')).toHaveLength(2); expect(v.task.id).not.toBe(id);
   expect(v.task.segments.map((s) => s.kind)).toEqual(['new']);
 });
+
+// ------------------------------------------------------------------ mandatory scenario with task memory and the resolvers (Agent 3)
+import { resolve as resolveNext } from '../../src/main/agent/resolve';
+import type { UiElement, WindowInfo } from '../../src/shared/types';
+const win = (title: string, process = 'chrome'): WindowInfo => ({ hwnd: 1, title, process, pid: 1, className: '', minimized: false, foreground: true, rect: [0, 0, 1366, 768] });
+let ek = 0; const el = (role: string, name: string, extra: Partial<UiElement> = {}): UiElement => ({ id: `e${ek++}`, role, name, rect: [10, 10 + ek * 20, 200, 18], enabled: true, ...extra });
+/** A channel's Videos tab as UI Automation lists it in Chrome (shape taken from the real capture: title link, then its age text). */
+const videosTab = () => [el('TabItem', 'Home'), el('TabItem', 'Videos', { state: 'selected' }), el('TabItem', 'Shorts'),
+  el('Hyperlink', 'Claude Code full tutorial in Tamil', { value: 'https://www.youtube.com/watch?v=aaa' }), el('Text', '1.2K views'), el('Text', '2 days ago'),
+  el('Hyperlink', 'Gemini 3 review in Tamil', { value: 'https://www.youtube.com/watch?v=bbb' }), el('Text', '900 views'), el('Text', '9 days ago'),
+  el('Hyperlink', 'Top 5 AI tools', { value: 'https://www.youtube.com/watch?v=ccc' }), el('Text', '3 weeks ago')];
+/** Plays what the planner would click: the ledger records the click, the next look at the screen shows its page in front. */
+const played = (agent: FakeAgent, v: VoiceSession, name: string) => {
+  const r = agent.ledger.create({ segmentId: v.task.live().at(-1)!.id, turn: 1, epoch: 1, kind: 'click', target: `Click “${name}”` }); agent.ledger.validate(r.id, 'low'); agent.ledger.start(r.id, 1); agent.ledger.finish(r.id, true, 'clicked');
+  v.task.updateApp({ title: `${name} - YouTube - Google Chrome`, process: 'chrome' });
+};
+
+test('mandatory scenario: one task from "Hey Spidy, Chrome open pannu" to "Vera video open pannu"; vera video moves the selection; Stop ends it', async () => {
+  let t = 0; const { agent, v } = makeW({ now: () => t });
+  await say(v, 1, 'Hey Spidy, Chrome open pannu.'); const id = v.task.id; t += 3000;
+  expect(resolveNext({ instruction: v.task.current(), elements: [el('Document', 'Text editor')], active: win('notes - Notepad', 'Notepad') }).candidates[0].line).toBe('open "Chrome"');
+  await say(v, 2, 'YouTube open pannu.'); t += 3000;
+  expect(resolveNext({ instruction: v.task.current(), elements: [el('Edit', 'Address and search bar')], active: win('New Tab - Google Chrome') }).candidates[0].line).toBe('go "youtube.com"');
+  await say(v, 3, 'AI with Thiru channel open pannu.'); t += 3000;
+  expect(v.task.channelAsked()).toBe('AI with Thiru');
+  const results = [el('ComboBox', 'Search', { value: 'AI with Thiru' }), el('Hyperlink', 'AI with Thiru', { value: 'https://www.youtube.com/@aiwiththiru' }), el('Hyperlink', 'ChatGPT tricks', { value: 'https://www.youtube.com/watch?v=zzz' })];
+  const ch = resolveNext({ instruction: v.task.current(), elements: results, active: win('AI with Thiru - YouTube - Google Chrome') });
+  expect(ch.candidates[0].line).toBe('click #1');
+  await say(v, 4, 'Last video play pannu.'); t += 3000;
+  const tab = videosTab(), latest = resolveNext({ instruction: v.task.current(), elements: tab, active: win('AI with Thiru - YouTube - Google Chrome'), channel: v.task.channelAsked(), played: v.task.played() });
+  expect(latest.candidates[0].line).toBe('click #3'); // the first tile, 2 days ago
+  played(agent, v, 'Claude Code full tutorial in Tamil');
+  expect(v.task.played()).toEqual(['Claude Code full tutorial in Tamil']); expect(v.task.selection?.kind).toBe('video');
+  // On the watch page of that video the same instruction is finished: done is offered first.
+  expect(resolveNext({ instruction: v.task.current(), elements: [el('Button', 'Pause (k)')], active: win('Claude Code full tutorial in Tamil - YouTube - Google Chrome'), url: 'https://www.youtube.com/watch?v=aaa', played: v.task.played() }).satisfied).toBeTruthy();
+  await say(v, 5, 'Vera video open pannu.'); t += 3000;
+  expect(v.task.current()).toMatch(/vera video/i);
+  const other = resolveNext({ instruction: v.task.current(), elements: videosTab(), active: win('AI with Thiru - YouTube - Google Chrome'), played: v.task.played() });
+  expect(other.intent.kind).toBe('another_video'); expect(other.candidates[0].line).toBe('click #6'); // not the one already played
+  played(agent, v, 'Gemini 3 review in Tamil');
+  expect(v.task.selection?.name).toBe('Gemini 3 review in Tamil'); expect(v.task.played()).toHaveLength(2);
+  expect(v.task.promptBlock()).toContain('video "Gemini 3 review in Tamil"');
+  // Every instruction joined the same task, in order: one instruct, then appends.
+  expect(v.task.id).toBe(id);
+  expect(agent.calls.filter((c) => /^(instruct|append|correct)/.test(c))).toEqual(['instruct Chrome open pannu', 'append YouTube open pannu', 'append AI with Thiru channel open pannu', 'append Last video play pannu', 'append Vera video open pannu']);
+  await v.handle(partial(6, 'Stop')); expect(agent.calls.at(-1)).toBe('stopAll You said stop'); expect(v.task.status).toBe('stopped');
+});
+
+test('Stop cancels the clause being dispatched AND the clauses queued behind it', async () => {
+  const agent = new FakeAgent(); let release: (ok: boolean) => void = () => {};
+  const v = new VoiceSession(agent, { heard: () => {}, status: () => {}, stopAll: async (why) => { agent.calls.push(`stopAll ${why}`); agent.active = false; }, options: () => ({ earlyStart: false, private: false }), prepare: () => new Promise<boolean>((ok) => { release = ok; }) });
+  void v.handle(final(1, 'Chrome open pannu.')); // waits in prepare (consent / focus check)
+  await new Promise((r) => setTimeout(r, 10));
+  void v.handle(final(2, 'YouTube open pannu.')); void v.typed('AI with Thiru channel open pannu');
+  void v.handle(partial(3, 'stop')); await new Promise((r) => setTimeout(r, 10));
+  expect(agent.calls).toEqual(['stopAll You said stop']);
+  release(true); await new Promise((r) => setTimeout(r, 50));
+  expect(agent.calls).toEqual(['stopAll You said stop']);
+  // New words after the stop work again.
+  void v.typed('Notepad open pannu'); await new Promise((r) => setTimeout(r, 10)); release(true); await new Promise((r) => setTimeout(r, 30));
+  expect(agent.calls.at(-1)).toBe('instruct Notepad open pannu');
+});
+
+test('Scenario 3: "Google open pannu" then "YouTube open pannu" updates the task: the newest instruction is planned on the Google page', async () => {
+  const { agent, v } = makeW({ mode: 'push' });
+  await say(v, 1, 'Google open pannu.'); await say(v, 2, 'YouTube open pannu.');
+  expect(agent.calls.filter((c) => /^(instruct|append)/.test(c))).toEqual(['instruct Google open pannu', 'append YouTube open pannu']);
+  expect(v.task.current()).toMatch(/YouTube/);
+  const r = resolveNext({ instruction: v.task.current(), elements: [el('ComboBox', 'Search')], active: win('Google - Google Chrome') });
+  expect(r.candidates[0].line).toBe('go "youtube.com"'); expect(r.satisfied).toBeUndefined();
+  // Said as a correction instead, the Google segment is taken back and the replacement is the current instruction.
+  const w = makeW({ mode: 'push' }); await say(w.v, 1, 'Google open pannu.'); await say(w.v, 2, 'Google vendam, YouTube open pannu.');
+  expect(w.v.task.current()).toMatch(/YouTube open pannu/); expect(w.v.task.personWords()).not.toMatch(/google/i);
+});

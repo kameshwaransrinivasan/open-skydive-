@@ -1,5 +1,7 @@
 # Phase 0: forensic audit (read-only)
 
+> **Scope note (28 December 2026):** Text-to-Speech is intentionally excluded from SPIDY COMPUTER; the TTS lines below are history. SPIDY COMPUTER supports voice input through existing Parakeet STT and displays responses as text. Text-to-Speech is intentionally excluded.
+
 SPIDY COMPUTER, 27 December 2026. Done by five specialist agents and reviewed by the team lead before any code changed. The audit worked against the tree as it was then: 0.2.0, uncommitted on top of commit 9b69cf0. That tree is now preserved as commit `24cb357` on branch `qwen35-migration`.
 
 The full working reports are in the session scratchpad: `agent1_codebase_audit.md`, `agent2_model_compat.md`, `agent3_vision_overlay.md`, `agent4_automation.md` and `agent5_safety_qa.md`. This file gives their findings, checked and consolidated. Everything below is cited from the source. Anything nobody could confirm is marked **UNVERIFIED**.
