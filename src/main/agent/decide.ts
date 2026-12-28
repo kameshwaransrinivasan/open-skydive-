@@ -42,7 +42,9 @@ const NOT_A_FIELD = new Set(['Text', 'Button', 'CheckBox', 'RadioButton', 'Hyper
 const allow: Verdict = { kind: 'allow' };
 /** Every command passes here before it can reach the mouse or keyboard. Labels on screen can raise the risk, never lower it. */
 export function gate(c: Command, x: GateContext): Verdict {
-  if (['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail', 'box', 'circle', 'arrow', 'label', 'step', 'clear', 'wait', 'release'].includes(c.op)) return allow;
+  if (['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail', 'box', 'circle', 'arrow', 'label', 'step', 'pointer', 'clear', 'wait', 'release'].includes(c.op)) return allow;
+  // Navigating the current browser tab gets exactly the checks of opening a web address.
+  if (c.op === 'go') return gate({ op: 'open', name: (c as { url: string }).url } as Command, x);
   if (x.guide) return { kind: 'refuse', why: 'The person asked to be shown, not to have it done. Draw and explain instead.' };
   const el = (n: number | undefined) => (n === undefined ? undefined : x.elements[n]);
   const missing = (n: number): Verdict => ({ kind: 'refuse', why: `There is no control #${n} in the current list.` });

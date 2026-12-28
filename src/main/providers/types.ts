@@ -6,7 +6,9 @@ export type ChatMessage =
   | { role: 'user'; text: string; images?: ImagePart[] }
   | { role: 'assistant'; text: string; calls?: ToolCall[]; raw?: unknown }
   | { role: 'tool'; callId: string; name: string; text: string; error?: boolean };
-export interface ChatRequest { system: string; messages: ChatMessage[]; tools?: ToolDef[]; maxTokens?: number; signal?: AbortSignal; schema?: Record<string, unknown> }
+export interface ChatRequest { system: string; messages: ChatMessage[]; tools?: ToolDef[]; maxTokens?: number; signal?: AbortSignal; schema?: Record<string, unknown>;
+  /** Override the sampling temperature (e.g. 0 for the deterministic clause rewrite). Other sampling stays as measured. */
+  temperature?: number }
 export interface Usage { input: number; output: number; costUsd: number | null }
 export interface Timing { loadMs?: number; promptMs?: number; evalMs?: number; totalMs?: number }
 export type ChatChunk = { type: 'text'; text: string } | { type: 'call'; call: ToolCall } | { type: 'usage'; usage: Usage; timing?: Timing } | { type: 'raw'; raw: unknown };

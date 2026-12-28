@@ -689,7 +689,7 @@ namespace Slipstream
     static class Program
     {
         static readonly BlockingCollection<string> outbox = new BlockingCollection<string>();
-        static readonly BlockingCollection<Dictionary<string, object>> actions = new BlockingCollection<Dictionary<string, object>>(), reads = new BlockingCollection<Dictionary<string, object>>();
+        static readonly BlockingCollection<Dictionary<string, object>> actions = new BlockingCollection<Dictionary<string, object>>(), reads = new BlockingCollection<Dictionary<string, object>>(), background = new BlockingCollection<Dictionary<string, object>>();
         static readonly bool testMode = Environment.GetEnvironmentVariable("SLIPSTREAM_TEST_INPUT") == "1";
         [ThreadStatic] static JavaScriptSerializer js;
         static JavaScriptSerializer Json { get { if (js == null) { js = new JavaScriptSerializer(); js.MaxJsonLength = int.MaxValue; js.RecursionLimit = 200; } return js; } }
@@ -711,7 +711,9 @@ namespace Slipstream
             var writer = new Thread(delegate() { foreach (var s in outbox.GetConsumingEnumerable()) try { stdout.WriteLine(s); } catch (IOException) { return; } }); writer.IsBackground = true; writer.Start();
             bool hooks = Hooks.Start();
             // Actions run strictly one after another; reads (UIA, windows) have their own lane so observing never waits for an action.
-            Worker(actions); Worker(reads);
+            // Background reads (the observer's periodic UIA snapshots) have a third, low-priority lane, so a slow snapshot never
+            // delays a read the executor is waiting on (elementRect, focused).
+            Worker(actions); Worker(reads); Worker(background, ThreadPriority.BelowNormal);
             Event("ready", new Dictionary<string, object> { { "hooks", hooks }, { "version", 1 } });
             string line;
             while ((line = stdin.ReadLine()) != null)
@@ -721,14 +723,15 @@ namespace Slipstream
                 string m = Str(req, "method");
                 if (m == "cancel" || m == "takeover" || m == "input.keepFocus" || m == "timing") Run(req); // never queued
                 else if (m.StartsWith("act.")) actions.Add(req);
+                else if (Str(req, "lane") == "background") background.Add(req);
                 else reads.Add(req);
             }
             Control.Cancel("the app closed"); Control.ReleaseAll();
             return 0;
         }
-        static void Worker(BlockingCollection<Dictionary<string, object>> q)
+        static void Worker(BlockingCollection<Dictionary<string, object>> q, ThreadPriority priority = ThreadPriority.Normal)
         {
-            var t = new Thread(delegate() { foreach (var r in q.GetConsumingEnumerable()) Run(r); }); t.IsBackground = true; t.SetApartmentState(ApartmentState.MTA); t.Start();
+            var t = new Thread(delegate() { foreach (var r in q.GetConsumingEnumerable()) Run(r); }); t.IsBackground = true; t.Priority = priority; t.SetApartmentState(ApartmentState.MTA); t.Start();
         }
         static void Run(Dictionary<string, object> req)
         {

@@ -116,8 +116,8 @@ test('one app only: other windows are neither named to the model nor reachable',
   turns = ['open "Private diary"\n', 'focus "Private diary"\n', 'done "ok"', 'done "ok"']; const o = make({ options: async () => ({ ...OPTS, appHwnd: 7 }) });
   await o.instruct('go'); expect(prompt(0)).not.toContain('Private diary'); expect(acts()).toEqual([]);
 });
-test('opening the same app over and over is stopped', async () => {
-  turns = Array(12).fill('open "Calculator"\n'); const o = make(); await o.instruct('go'); expect(desk.log.filter((l) => l.startsWith('open')).length).toBe(2); expect(o.state).toBe('failed');
+test('opening the same app over and over is stopped, and never run twice (ledger dedup)', async () => {
+  turns = Array(12).fill('open "Calculator"\n'); const o = make(); await o.instruct('go'); expect(desk.log.filter((l) => l.startsWith('open')).length).toBe(1); expect(prompt(2)).toContain('already done (a1)'); expect(o.state).toBe('failed');
 });
 test('switching back and forth is fine while work gets done', async () => {
   turns = [...Array(4).fill(['open "A"\n', 'click #0\n']).flat(), 'done "ok"']; const o = make(); await o.instruct('go'); expect(desk.log.filter((l) => l.startsWith('open')).length).toBe(4); expect(o.state).toBe('done');

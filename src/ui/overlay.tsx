@@ -29,6 +29,15 @@ export function Overlay() {
       if (d.kind === 'box' || d.kind === 'circle') { const [x, y, w, h] = d.rect; if (!inside(x + w / 2, y + h / 2)) return null; const pad = d.kind === 'circle' ? 10 : 5; return <div key={d.id} style={own(d)}><div className={`mark ${d.kind}`} style={{ left: X(x) - pad, top: Y(y) - pad, width: w / k + pad * 2, height: h / k + pad * 2 }}>{kill}</div>{tag(d, X(x), Y(y + h) + pad + 6 > oh / k - 40 ? Y(y) - pad - 36 : Y(y + h) + pad + 6, d.label)}</div>; }
       if (d.kind === 'arrow') return inside(...d.to) ? <div key={d.id} style={own(d)}><div className="mark spot" style={{ left: X(d.from[0]) - 12, top: Y(d.from[1]) - 12, width: 24, height: 24 }}>{kill}</div>{tag(d, X(d.from[0]) - 20, d.from[1] < d.to[1] ? Y(d.from[1]) - 38 : Y(d.from[1]) + 8, d.label)}</div> : null;
       if (d.kind === 'step') return inside(...d.at) ? <div key={d.id} className="mark badge" style={{ ...own(d), left: X(d.at[0]) - 14, top: Y(d.at[1]) - 14 }}><b>{d.n}</b>{d.label && <span>{d.label}</span>}{kill}</div> : null;
+      if (d.kind === 'pointer') {
+        // A pointer, not an arrow: a cursor-shaped hand whose tip rests on the spot, with a pulse round the tip.
+        if (!inside(...d.at)) return null; const x = X(d.at[0]), y = Y(d.at[1]), fill = { fill: 'var(--mark)' }, ring = { stroke: 'var(--mark)' };
+        return <div key={d.id} style={own(d)}><div className="mark pointer" style={{ left: x - 4, top: y - 2, width: 30, height: 38 }}>
+          <svg width="30" height="38" viewBox="0 0 30 38" overflow="visible" style={{ filter: 'drop-shadow(0 2px 4px #0008)' }} aria-hidden="true">
+            <circle cx="4" cy="2" r="5" fill="none" strokeWidth="3" style={ring}><animate attributeName="r" values="4;16;4" dur="1.4s" repeatCount="indefinite" /><animate attributeName="opacity" values="0.9;0;0.9" dur="1.4s" repeatCount="indefinite" /></circle>
+            <path d="M4 2 L4 30 L11 23.5 L15.5 34 L20.5 32 L16 21.5 L25 21.5 Z" stroke="#fff" strokeWidth="2" strokeLinejoin="round" style={fill} />
+          </svg>{kill}</div>{tag(d, x + 24, y + 34 > oh / k - 40 ? y - 40 : y + 34, d.label)}</div>;
+      }
       if (d.kind === 'label') return inside(...d.at) ? <div key={d.id} className="mark tag" style={{ ...own(d), left: X(d.at[0]), top: Y(d.at[1]) }}>{d.label}{kill}</div> : null; return null; })}
     {c?.visible && inside(c.x, c.y) && <div className="buddy" style={{ transform: `translate(${X(c.x)}px, ${Y(c.y)}px)`, transitionDuration: `${c.ms}ms` }}><i key={`${c.x},${c.y},${c.click ?? 0}`} className={c.click ? 'tap' : ''} style={{ animationDelay: `${c.ms}ms` }} /></div>}
   </div>;

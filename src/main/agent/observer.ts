@@ -1,0 +1,201 @@
+import type { Rect, UiElement, WindowInfo } from '../../shared/types';
+import { difference } from './desktop';
+
+/**
+ * Continuous observation while a task runs: a timestamped sequence of still frames sampled from the live capture stream.
+ * This is sampled observation, not video: Qwen3.5-2B is shown still frames (one per call) plus a short text timeline.
+ * Everything lives in memory and is dropped after 60 s or 24 frames; nothing is ever written to disk.
+ */
+
+/** What the observer needs from the computer. The real one is `LiveDesktop.observerSource()`; tests use a fake. */
+export interface ObserverSource {
+  /** The 96×54 luma signature of the live stream. Throws when the stream is not running. */
+  peek(): Promise<ArrayLike<number>>;
+  windows(): Promise<WindowInfo[]>;
+  /** A UI Automation read of a window on the helper's background lane, or null when it could not be read. Absent: no UIA. */
+  snapshot?(hwnd: number): Promise<{ elements: UiElement[]; secure: Rect[] } | null>;
+  /** Where the password fields were at the last full observation (the orchestrator's own UIA read), if known. */
+  knownMask?(): { hwnd: number; secure: Rect[]; signature: ArrayLike<number> } | null;
+  /**
+   * A still picture of the stream with these password rects blacked out. `secure: null` means it is not known where the
+   * password fields are: the source must then return no picture (jpeg null), only the signature.
+   */
+  still(secure: Rect[] | null): Promise<{ jpeg: string | null; width: number; height: number; at: number; signature: ArrayLike<number> }>;
+}
+
+export type ObserverMode = 'idle' | 'waiting' | 'acting';
+export interface ObservedFrame {
+  seq: number; at: number; phase: 'change' | 'before' | 'after'; actionId?: string; action?: string;
+  hwnd: number | null; title: string; signature: Uint8Array;
+  /** Share of the screen changed since the previous kept frame (0–1). */
+  diff: number;
+  /** JPEG (base64) at the capture's long edge (1024 px), password fields blacked out; null when that could not be ensured. */
+  jpeg: string | null; width: number; height: number;
+  /** Names added and removed since the previous UI Automation read, when one was taken after this frame settled. */
+  uia?: { count: number; added: string[]; removed: string[] };
+}
+export interface ObserverOptions {
+  now?: () => number;
+  /** Signature checks a second. */
+  actingHz?: number; waitingHz?: number;
+  /** Window list checks a second while a task is active. */
+  windowsHz?: number;
+  maxFrames?: number; maxAgeMs?: number;
+  /** A frame is kept when the screen differs from the last kept one by more than this, and has then stopped changing. */
+  changeAt?: number; calmBelow?: number; calmTicks?: number;
+  /** Turn the internal timer off (tests drive `tick()` themselves). */
+  manual?: boolean;
+}
+interface Ev { at: number; text: string }
+
+const sig8 = (a: ArrayLike<number>) => Uint8Array.from(a as ArrayLike<number>, (v) => Math.max(0, Math.min(255, Math.round(v))));
+const pct = (d: number) => `${Math.round(d * 100)}%`;
+const short = (s: string, n = 70) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+export class VisualObserver {
+  private frames: ObservedFrame[] = []; private events: Ev[] = []; private seq = 0;
+  private mode: ObserverMode = 'idle'; private timer: ReturnType<typeof setInterval> | null = null; private busy = false;
+  private live: Uint8Array | null = null; private prev: Uint8Array | null = null; private pending = false; private calm = 0;
+  private lastWindowsAt = 0; private fg: { hwnd: number | null; title: string } = { hwnd: null, title: '' };
+  private lastUia: { hwnd: number; names: Set<string>; secure: Rect[]; signature: Uint8Array } | null = null;
+  private actions = new Map<string, string>();
+  private readonly o: Required<Omit<ObserverOptions, 'now' | 'manual'>> & { now: () => number; manual: boolean };
+
+  constructor(private src: ObserverSource, opts: ObserverOptions = {}) {
+    this.o = { now: Date.now, manual: false, actingHz: 4, waitingHz: 1, windowsHz: 2, maxFrames: 24, maxAgeMs: 60_000, changeAt: 0.02, calmBelow: 0.004, calmTicks: 2, ...opts };
+  }
+
+  get state() { return this.mode; }
+  /** idle: off. waiting: 1 check a second. acting: 4 a second. The window list is read 2 a second whenever not idle. */
+  setMode(m: ObserverMode) {
+    if (m === this.mode) return; this.mode = m; if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (m === 'idle') { this.pending = false; this.calm = 0; return; }
+    if (!this.o.manual) { this.timer = setInterval(() => void this.tick(), 1000 / (m === 'acting' ? this.o.actingHz : this.o.waitingHz)); this.timer.unref?.(); }
+  }
+  /** Forget everything (a new task, or Stop). */
+  reset() { this.frames = []; this.events = []; this.actions.clear(); this.prev = this.live = null; this.pending = false; this.calm = 0; this.lastUia = null; }
+  dispose() { this.setMode('idle'); this.reset(); }
+
+  /** One sampling step. Safe to call from a timer: a step still running makes the next one a no-op. */
+  async tick(): Promise<void> {
+    if (this.mode === 'idle' || this.busy) return; this.busy = true;
+    try {
+      const now = this.o.now();
+      if (now - this.lastWindowsAt >= 1000 / this.o.windowsHz) { this.lastWindowsAt = now; await this.readWindows(); }
+      let s: Uint8Array; try { s = sig8(await this.src.peek()); } catch { return; } // the stream is not running: nothing to see
+      const step = this.live ? difference(this.live, s) : 1; this.live = s;
+      const base = this.frames.at(-1)?.signature ?? this.prev;
+      if (!base || difference(base, s) > this.o.changeAt) this.pending = true;
+      this.calm = step < this.o.calmBelow ? this.calm + 1 : 0;
+      if (this.pending && this.calm >= this.o.calmTicks) { this.pending = false; await this.keep('change'); }
+    } finally { this.busy = false; }
+  }
+
+  /** Call just before an action runs: keeps a "before" frame and turns sampling up. */
+  async beginAction(id: string, label = '') { this.actions.set(id, label); this.setMode('acting'); await this.keep('before', id); }
+  /** Call after the action has settled: keeps an "after" frame (with a UI Automation read when available). */
+  async endAction(id: string, next: ObserverMode = 'waiting') { await this.keep('after', id, true); this.setMode(next); }
+
+  /** The newest kept frame that has a picture. */
+  latestStill(): ObservedFrame | null { this.prune(); for (let i = this.frames.length - 1; i >= 0; i--) if (this.frames[i].jpeg) return this.frames[i]; return null; }
+  /** The before and after frames of one action. */
+  around(actionId: string): { before: ObservedFrame | null; after: ObservedFrame | null } {
+    this.prune(); const f = this.frames.filter((x) => x.actionId === actionId);
+    return { before: f.find((x) => x.phase === 'before') ?? null, after: [...f].reverse().find((x) => x.phase === 'after') ?? null };
+  }
+  /** Frames kept after `seq`, and how much the live screen differs from frame `seq` (1 when that frame is gone). */
+  changedSince(seq: number): { changed: boolean; diff: number; frames: ObservedFrame[] } {
+    this.prune(); const from = this.frames.find((f) => f.seq === seq), frames = this.frames.filter((f) => f.seq > seq);
+    const diff = from && this.live ? difference(from.signature, this.live) : from ? (frames.length ? difference(from.signature, frames.at(-1)!.signature) : 0) : 1;
+    return { changed: diff > this.o.calmBelow || frames.some((f) => f.diff > this.o.changeAt), diff, frames };
+  }
+  /** All kept frames, oldest first. */
+  list(): ObservedFrame[] { this.prune(); return [...this.frames]; }
+  /** The last `n` things seen, oldest first, as short lines for the prompt: `[-3.2s] after "Open chrome": "New Tab - Google Chrome", screen changed 42%`. */
+  timeline(n = 6): string[] {
+    this.prune(); const now = this.o.now();
+    return this.events.slice(-n).map((e) => `[-${Math.max(0, (now - e.at) / 1000).toFixed(1)}s] ${e.text}`);
+  }
+
+  private async readWindows() {
+    let ws: WindowInfo[]; try { ws = await this.src.windows(); } catch { return; }
+    const w = ws.find((x) => x.foreground) ?? ws.find((x) => !x.minimized) ?? null, hwnd = w?.hwnd ?? null, title = w?.title ?? '';
+    if (hwnd !== this.fg.hwnd || title !== this.fg.title) { if (this.fg.hwnd !== null || this.fg.title) this.event(hwnd !== this.fg.hwnd ? `window in front: "${short(title)}"` : `title changed to "${short(title)}"`); this.fg = { hwnd, title }; }
+  }
+  private event(text: string) { this.events.push({ at: this.o.now(), text }); if (this.events.length > 60) this.events.splice(0, this.events.length - 60); }
+
+  /**
+   * Keeps one frame. Password fields are masked from a UI Automation read of the window in front: a fresh one when the
+   * source can read in the background, else the last one if the screen has hardly changed since. Otherwise no picture.
+   */
+  private async keep(phase: ObservedFrame['phase'], actionId?: string, readUia = phase === 'change') {
+    await this.readWindows(); const hwnd = this.fg.hwnd;
+    try { this.live = sig8(await this.src.peek()); } catch { /* the still below will fail too */ }
+    let uia: ObservedFrame['uia']; let secure: Rect[] | null = null;
+    if (readUia && hwnd !== null && this.src.snapshot) {
+      const snap = await this.src.snapshot(hwnd).catch(() => null);
+      if (snap) {
+        const names = new Set(snap.elements.map((e) => `${e.role} "${short(e.name, 50)}"`).filter((x) => !x.endsWith(' ""')));
+        const old = this.lastUia?.hwnd === hwnd ? this.lastUia.names : null;
+        uia = { count: snap.elements.length, added: old ? [...names].filter((x) => !old.has(x)).slice(0, 8) : [], removed: old ? [...old].filter((x) => !names.has(x)).slice(0, 8) : [] };
+        secure = snap.secure; this.lastUia = { hwnd, names, secure, signature: this.live ?? new Uint8Array() };
+      }
+    }
+    // No fresh read: an older mask is trusted only for the same window on a screen that has hardly changed since.
+    const fits = (m: { hwnd: number; signature: ArrayLike<number> } | null | undefined): boolean => !!m && m.hwnd === hwnd && !!this.live && m.signature.length > 0 && difference(m.signature, this.live) <= this.o.changeAt;
+    if (!secure && fits(this.lastUia)) secure = this.lastUia!.secure;
+    if (!secure) { const k = this.src.knownMask?.() ?? null; if (k && fits(k)) secure = k.secure; }
+    let g; try { g = await this.src.still(secure); } catch { return; }
+    const signature = sig8(g.signature), last = this.frames.at(-1), label = actionId ? this.actions.get(actionId) ?? '' : '';
+    const f: ObservedFrame = { seq: ++this.seq, at: g.at || this.o.now(), phase, ...(actionId ? { actionId } : {}), ...(label ? { action: label } : {}), hwnd, title: this.fg.title, signature, diff: last ? difference(last.signature, signature) : 1, jpeg: g.jpeg, width: g.width, height: g.height, ...(uia ? { uia } : {}) };
+    this.frames.push(f); this.prev = signature; this.live ??= signature; this.prune();
+    const what = phase === 'change' ? 'screen changed' : phase === 'before' ? `before "${short(label || actionId!, 50)}"` : `after "${short(label || actionId!, 50)}"`;
+    const extra = uia && (uia.added.length || uia.removed.length) ? `; new: ${uia.added.slice(0, 3).join(', ') || 'none'}` : '';
+    this.event(`${what}: "${short(f.title)}"${phase === 'before' ? '' : `, ${pct(f.diff)} of the screen differs`}${extra}`);
+  }
+  private prune() {
+    const cut = this.o.now() - this.o.maxAgeMs;
+    while (this.frames.length && (this.frames.length > this.o.maxFrames || this.frames[0].at < cut)) this.frames.shift();
+    while (this.events.length && this.events[0].at < cut) this.events.shift();
+  }
+}
+
+/** One neighbour of an element: its index in the element list, the element, and the gap between them in pixels. */
+export interface Near { i: number; e: UiElement; gap: number }
+export interface Neighbours { anchor: number; left: Near[]; right: Near[]; above: Near[]; below: Near[] }
+
+/**
+ * The nearest elements in the same row (left, right) and the same column (above, below) of one element, from the
+ * rectangles UI Automation reported. `id` is the element's index (#N) or its UI Automation id. Elements that contain the
+ * anchor or lie inside it (its window, its own label) are not neighbours. Null when the element is unknown.
+ */
+export function neighbours(elements: UiElement[], id: number | string, limit = 2): Neighbours | null {
+  const a = typeof id === 'number' ? id : elements.findIndex((e) => e.id === id), e = elements[a]; if (!e || e.rect[2] < 2 || e.rect[3] < 2) return null;
+  const [ax, ay, aw, ah] = e.rect, ar = ax + aw, ab = ay + ah, out: Neighbours = { anchor: a, left: [], right: [], above: [], below: [] }, slack = 4;
+  const overlap = (p1: number, l1: number, p2: number, l2: number) => Math.max(0, Math.min(p1 + l1, p2 + l2) - Math.max(p1, p2));
+  const seen = new Set<string>();
+  elements.forEach((c, i) => {
+    if (i === a || c.rect[2] < 2 || c.rect[3] < 2) return; const [x, y, w, h] = c.rect, r = x + w, b = y + h;
+    if ((x <= ax && y <= ay && r >= ar && b >= ab) || (x >= ax && y >= ay && r <= ar && b <= ab)) return; // container or contained
+    const key = `${x},${y},${w},${h},${c.name}`; if (seen.has(key)) return; seen.add(key);
+    const row = overlap(y, h, ay, ah) >= 0.5 * Math.min(h, ah), col = overlap(x, w, ax, aw) >= 0.5 * Math.min(w, aw);
+    if (row && r <= ax + slack) out.left.push({ i, e: c, gap: Math.max(0, ax - r) });
+    else if (row && x >= ar - slack) out.right.push({ i, e: c, gap: Math.max(0, x - ar) });
+    else if (col && b <= ay + slack) out.above.push({ i, e: c, gap: Math.max(0, ay - b) });
+    else if (col && y >= ab - slack) out.below.push({ i, e: c, gap: Math.max(0, y - ab) });
+  });
+  // Ties go to the one best lined up with the anchor (centre to centre across the direction of travel).
+  const off = (p: Near, k: string) => k === 'left' || k === 'right' ? Math.abs(p.e.rect[1] + p.e.rect[3] / 2 - (ay + ah / 2)) : Math.abs(p.e.rect[0] + p.e.rect[2] / 2 - (ax + aw / 2));
+  // A control's own text or icon inside it is the same neighbour: keep the outer one.
+  const inside = (p: Near, q: Near) => p !== q && p.e.rect[0] >= q.e.rect[0] && p.e.rect[1] >= q.e.rect[1] && p.e.rect[0] + p.e.rect[2] <= q.e.rect[0] + q.e.rect[2] && p.e.rect[1] + p.e.rect[3] <= q.e.rect[1] + q.e.rect[3];
+  for (const k of ['left', 'right', 'above', 'below'] as const) out[k] = out[k].filter((p, _, all) => !all.some((q) => inside(p, q))).sort((p, q) => p.gap - q.gap || off(p, k) - off(q, k) || p.i - q.i).slice(0, limit);
+  return out;
+}
+
+/** Neighbours as prompt lines: `left of #12 "File": #11 MenuItem "Home" (8 px)`. */
+export function neighbourLines(elements: UiElement[], n: Neighbours): string[] {
+  const name = (i: number) => `#${i} ${elements[i].role} "${short(elements[i].name.replace(/"/g, "'"), 60)}"`, out: string[] = [];
+  const where = { left: 'left of', right: 'right of', above: 'above', below: 'below' } as const;
+  for (const k of ['left', 'right', 'above', 'below'] as const) if (n[k].length) out.push(`${where[k]} ${name(n.anchor)}: ${n[k].map((x) => `${name(x.i)} (${Math.round(x.gap)} px)`).join('; ')}`);
+  return out.length ? out : [`nothing is next to ${name(n.anchor)} in the controls Windows reported`];
+}

@@ -3,6 +3,7 @@ import type { Attachment, PanelState } from '../shared/types';
 import { slip, useBoot, useEvent } from './bridge';
 
 const MicOff = () => <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden><rect x="7.2" y="2.6" width="5.6" height="9.4" rx="2.8" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M4.4 9.6a5.6 5.6 0 0 0 11.2 0M10 15.2v2.4M3 3l14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
+const Mic = () => <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden><rect x="7.2" y="2.6" width="5.6" height="9.4" rx="2.8" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M4.4 9.6a5.6 5.6 0 0 0 11.2 0M10 15.2v2.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
 type Pic = Attachment & { url: string };
 /** A picture becomes a JPEG of at most 1600 px on its longest side, drawn on a canvas: smaller to send, and photo metadata (place, camera) is dropped. */
 const toPic = (f: File): Promise<Pic> => new Promise((ok, no) => {
@@ -33,12 +34,14 @@ export function Panel() {
   return <main className="panel" data-theme={s.theme}>
     <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void add([...e.dataTransfer.files]); }} onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); void add(f); } }} className={`pill hit ${live || busy ? 'blue' : ''} ${s.captureActive ? 'seeing' : ''}`} onMouseDown={(e) => { if ((e.target as Element).closest('input,button')) return; drag.current = 1; void slip.call('dragPanel', 'start'); }} onMouseEnter={() => (entered.current = true)}>
       <button className="x" title="Minimize (the shortcut reopens it)" aria-label="Minimize SPIDY COMPUTER" onClick={() => slip.call('minimizePanel')}>×</button>
-      {wakeOn && !s.muted && <i className="wake" title="Listening for the wake word “Spidy” or “Hey Spidy” only (no speech-to-text)" aria-label="Wake word on" />}
-      {line && !text && <span key={line} className={`line ${busy ? 'shimmer' : ''}`} role="status">{line}</span>}
+      {wakeOn && !s.muted && <i className="wake" title="Listening for the wake word “Spidy” or “Hey Spidy”" aria-label="Wake word on" />}
+      {s.heard && !text && <span className="line heard" role="status" aria-live="polite" title={s.heard.normalized !== `${s.heard.committed} ${s.heard.tentative}`.trim() ? `Normalized: ${s.heard.normalized}` : undefined}>{s.heard.committed} <i>{s.heard.tentative}</i></span>}
+      {line && !text && !s.heard && <span key={line} className={`line ${busy ? 'shimmer' : ''}`} role="status">{line}</span>}
       {pics.map((p, i) => <button key={i} className="pic" title={`${p.name ?? 'Picture'}: click to remove`} aria-label={`Remove picture ${i + 1}`} onClick={() => setPics((x) => x.filter((_, j) => j !== i))}><img src={p.url} alt="" /></button>)}
       <input ref={input} value={text} aria-label="Tell SPIDY COMPUTER what to do" placeholder={line ? '' : 'Type what SPIDY should do'} onChange={(e) => typing(e.target.value)} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) go(); }} spellCheck={false} />
       <button className="attach" title="Attach a picture (or paste or drop one)" aria-label="Attach a picture" onClick={() => file.current?.click()}><Clip /></button><input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => { void add([...(e.target.files ?? [])]); e.target.value = ''; }} />
-      {(wakeOn || s.muted) && <button className={`mute ${s.muted ? 'on' : ''}`} title={s.muted ? 'Unmute the microphone (wake word)' : 'Mute the microphone (wake word)'} aria-label={s.muted ? 'Unmute' : 'Mute'} aria-pressed={s.muted} onClick={() => slip.call('setMute', !s.muted)}><MicOff /></button>}
+      <button className={`listen ${s.listening ? 'on' : ''}`} title={s.listening ? 'Stop listening' : 'Speak to SPIDY (speech stays on this computer)'} aria-label={s.listening ? 'Stop listening' : 'Start listening'} aria-pressed={s.listening} onClick={() => slip.call('listen', !s.listening)}><Mic /></button>
+      {(wakeOn || s.muted) && <button className={`mute ${s.muted ? 'on' : ''}`} title={s.muted ? 'Unmute the microphone' : 'Mute the microphone'} aria-label={s.muted ? 'Unmute' : 'Mute'} aria-pressed={s.muted} onClick={() => slip.call('setMute', !s.muted)}><MicOff /></button>}
       {paused && <button className="resume" title="Resume" aria-label="Resume" onClick={() => slip.call('resumeTask')}>▶</button>}
       {busy && <button className="stop" title="Stop (Esc twice)" aria-label="Stop" onClick={() => slip.call('stop')}><i /></button>}
     </div>

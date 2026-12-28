@@ -17,7 +17,8 @@ import { testModel } from './providers/check';
 import { adoptOld, QWEN_MODEL, Store } from './store';
 import { SpidyBridge } from './spidy/bridge';
 import { MemoryStore } from './spidy/memory';
-import { SpidyWakeWord } from './spidy/voice';
+import { SpidyStt, SpidyWakeWord } from './spidy/voice';
+import { VoiceSession } from './voice/session';
 
 const env = (k: string) => process.env[`SPIDY_${k}`] ?? process.env[`SLIPSTREAM_${k}`];
 const TEST = env('TEST') === '1' && !app.isPackaged;
@@ -38,7 +39,7 @@ async function start() {
   const roles = new Map<number, Role>(); const overlays = new Map<number, BrowserWindow>(); let panel: BrowserWindow, capture: BrowserWindow, workspace: BrowserWindow | null = null, tray: Tray, quitting = false, tab = 'work';
   let drawings: Drawing[] = [], cursor: OverlayUpdate['cursor'], draftTimer: NodeJS.Timeout | null = null, idleCapture: NodeJS.Timeout | null = null, panelAnswerTimer: NodeJS.Timeout | null = null;
   const pending = new Map<string, (ok: boolean) => void>();
-  const state: PanelState = { run: 'idle', status: '', captureActive: false, confirmation: null, answer: '', error: '', sessionId: null, modelLabel: '', modelLocal: true, ready: { model: false, consent: false }, shortcut: store.settings.shortcut, theme: store.settings.theme, muted: store.settings.micMuted, wake: 'OFF' };
+  const state: PanelState = { run: 'idle', status: '', captureActive: false, confirmation: null, answer: '', error: '', sessionId: null, modelLabel: '', modelLocal: true, ready: { model: false, consent: false }, shortcut: store.settings.shortcut, theme: store.settings.theme, muted: store.settings.micMuted, wake: 'OFF', listening: false, heard: null };
   const memory = new MemoryStore(store.dir);
   if (store.removed.length) setTimeout(() => push({ answer: `SPIDY COMPUTER now runs only ${QWEN_LABEL} on this computer, so these model settings were removed: ${store.removed.map((m) => `${m.label} (${m.kind}, ${m.model})`).join(', ')}. Any API keys saved for them are still in Windows Credential Manager; delete them there if you no longer need them.` }), 3000);
 
@@ -113,7 +114,7 @@ async function start() {
       live.maxEdge = 1024; // encoding a large picture takes the small local model most of its time (measured: docs/MODEL_COMPATIBILITY_REPORT.md)
       return { cursorSpeed: s.cursorSpeed, pauseMs: s.pace === 'deliberate' ? 600 : s.pace === 'fast' ? 0 : 120, sendScreenshots: s.sendScreenshots, custom: s.customInstructions, appHwnd, displayId: s.displayId, autoResume: s.autoResume, resumeAfterMs: s.resumeAfterMs, memory: s.memory.enabled ? memory.forPrompt() : '' };
     },
-    state: (run, status) => { if (run === 'thinking' && coldModel && /^Thinking|^Working out/.test(status)) status = `${status} (loading ${QWEN_LABEL} into memory first${lowRam ? `; only ${lowRam} MB of RAM is free, so this can take a few minutes. Closing other programs helps` : ''})`; push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); },
+    state: (run, status) => { if (run === 'thinking' && coldModel && /^Thinking|^Working out/.test(status)) status = `${status} (loading ${QWEN_LABEL} into memory first${lowRam ? `; only ${lowRam} MB of RAM is free, so this can take a few minutes. Closing other programs helps` : ''})`; push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); if (run === 'done' || run === 'failed') voice?.ended(run); },
     answer: (text) => { push({ answer: text }); if (panelAnswerTimer) clearTimeout(panelAnswerTimer); if (!panel.isVisible()) panel.showInactive(); }, saved: (s) => { store.saveSession(s); send('session', s); }, confirm,
     beforeKeyboard: async (hwnd, signal) => {
       if (!store.settings.keepFocus) return; // without Keep Focus, typing to SPIDY pauses the task as any other typing does
@@ -144,17 +145,23 @@ async function start() {
   };
   const engineStatus = (text: string) => { if (agent.active) push({ status: text }); };
   const showError = (e: unknown) => push({ error: (e as Error).message, run: agent.active ? state.run : 'idle', status: '' });
-  const instruct = async (text: string, from: { raw?: string; via?: 'voice' | 'text' | 'spidy' } = {}, attachments: Attachment[] = []) => {
-    if (isStop(text) || (from.raw && isStop(from.raw))) { await stopAll('You said stop'); return; }
-    const s = store.settings; if (!s.consent.screen || !s.consent.control) { push({ error: 'SPIDY COMPUTER needs your permission to see and control the screen.' }); openWorkspace('settings:privacy'); return; }
+  /** Before a new task: permission to see and control the screen, and the keyboard given back to the app the person was in. */
+  const prepare = async (): Promise<boolean> => {
+    const s = store.settings; if (!s.consent.screen || !s.consent.control) { push({ error: 'SPIDY COMPUTER needs your permission to see and control the screen.' }); openWorkspace('settings:privacy'); return false; }
     if (idleCapture) clearTimeout(idleCapture); push({ answer: '', error: '' });
     // Give the keyboard back to the app the person was in, so the first keystroke lands there and not in our panel.
     if (!agent.active) { const own = new Set(app.getAppMetrics().map((m) => m.pid)), top = (await live.windows()).find((w) => !w.minimized && !own.has(w.pid)); if (top && panel.isFocused()) { panel.blur(); await helper.act('focusWindow', helper.epoch, { hwnd: top.hwnd }).catch(() => {}); } }
-    void agent.instruct(text, from, attachments).catch(showError);
+    return true;
+  };
+  /** Typed (panel) and SPIDY-link words: classified like spoken ones (follow-up, correction, new task) by the voice session. */
+  const instruct = async (text: string, from: { raw?: string; via?: 'voice' | 'text' | 'spidy' } = {}, attachments: Attachment[] = []) => {
+    if (isStop(text) || (from.raw && isStop(from.raw))) { await stopAll('You said stop'); return; }
+    if (!agent.active && !(await prepare())) return;
+    void voice.typed(text, attachments, from.via === 'spidy' ? 'spidy' : 'text').catch(showError);
   };
   /** Pictures from the panel: at most 3, JPEG or PNG, each under 6 MB once encoded. Kept in memory for the task only. */
   const checkAttachments = (a: unknown): Attachment[] => { if (a == null) return []; if (!Array.isArray(a) || a.length > 3) throw new Error('Attach up to 3 pictures.'); return a.map((x: any) => { if (!['image/jpeg', 'image/png'].includes(x?.mediaType) || typeof x.base64 !== 'string' || x.base64.length > 8_000_000 || !/^[A-Za-z0-9+/=]+$/.test(x.base64.slice(0, 200))) throw new Error('That picture could not be used. Use a JPEG or PNG under 6 MB.'); return { mediaType: x.mediaType, base64: x.base64, name: typeof x.name === 'string' ? x.name.slice(0, 80) : undefined }; }); };
-  const stopAll = async (why: string) => { for (const f of [...pending.values()]) f(false); await agent.stop(why); };
+  const stopAll = async (why: string) => { for (const f of [...pending.values()]) f(false); voice?.stopped(); await agent.stop(why); };
 
   // ---- Microphone: the SPIDY wake word only (C:\SPIDY-WakeWord). There is no speech-to-text in SPIDY COMPUTER: Qwen3.5-2B
   // takes no audio and a separate recogniser is not allowed, so spoken commands are not understood. "Spidy" opens the panel
@@ -167,7 +174,24 @@ async function start() {
   wake.on('wake', () => { if (state.muted || !store.settings.consent.microphone) return; showPanel(); push({ status: 'Wake word heard. Type what you want me to do.' }); });
   wake.on('error', (m: string) => push({ error: `Wake word: ${m}` }));
   const wakeSync = () => { const s = store.settings; if (s.wakeWord && s.consent.microphone && !s.micMuted) wake.start(); else void wake.stop(); };
-  const setMute = (on: boolean) => { push({ muted: on }); store.update({ micMuted: on }); if (on) wake.pause(); else wakeSync(); send('settings', store.settings); };
+  const setMute = (on: boolean) => { push({ muted: on }); store.update({ micMuted: on }); if (on) wake.pause(); else wakeSync(); stt.mute(on); send('settings', store.settings); };
+  // ---- Voice input: the owner's Parakeet Tamil Kili INT8 STT (chunked rolling-window inference, not native streaming) in
+  // its own sidecar process. STT events → stop check → stable clauses → rules → task context → orchestrator (voice/session.ts).
+  // The microphone is open only while voice is on; audio stays in the sidecar's memory.
+  const stt = new SpidyStt({ root: store.settings.voice.sttRoot, sidecars: sidecarDir(), endMs: store.settings.voice.endOfSpeechMs });
+  const voice: VoiceSession = new VoiceSession(agent, {
+    heard: (h) => push({ heard: h }), status: (t) => push({ status: t }), stopAll, prepare,
+    options: () => ({ earlyStart: store.settings.voice.earlyStart, private: store.settings.capture === 'app' }),
+  });
+  stt.on('event', (e: { type: string }) => { if (!state.muted) void voice.handle(e as never).catch(showError); });
+  stt.on('listening', () => push({ listening: true })); stt.on('stopped', () => push({ listening: false, heard: null }));
+  stt.on('error', (e: { message: string; fatal?: boolean }) => push({ error: `Speech: ${e.message}`, ...(e.fatal ? { listening: false } : {}) }));
+  const listen = async (on: boolean) => {
+    if (!on) { await stt.stop(); push({ listening: false, heard: null }); return; }
+    if (!store.settings.consent.microphone) { push({ error: 'SPIDY COMPUTER needs your permission to use the microphone.' }); openWorkspace('settings:privacy'); return; }
+    if (!stt.engineFound) { push({ error: `The speech engine was not found in ${stt.root}.` }); return; }
+    push({ status: 'Loading speech recognition…' }); await stt.start({ device: store.settings.voice.device }); push({ status: 'Listening. Speak step by step; say “stop” to stop.' });
+  };
   ipcMain.on('capture:lost', (e, what: string) => { if (roles.get(e.sender.id) !== 'capture') return; if (what === 'screen') live.captureLost(); });
 
   helper.on('user_input', () => agent.personInput());
@@ -195,12 +219,17 @@ async function start() {
   const api: { [K in Name]: (...a: Parameters<Api[K]>) => ReturnType<Api[K]> | Promise<ReturnType<Api[K]>> } = {
     boot: async () => ({ settings: store.settings, panel: state, engines: await engines.status(), version: app.getVersion(), tab }),
     updateSettings: (patch) => {
-      const allowed = new Set(['shortcut', 'stopShortcut', 'cursorSpeed', 'pace', 'keepFocus', 'autoResume', 'resumeAfterMs', 'overlay', 'panelPosition', 'theme', 'wakeWord', 'capture', 'captureApp', 'displayId', 'sendScreenshots', 'keepHistory', 'customInstructions', 'memory', 'projectsDir', 'spidy']);
+      const allowed = new Set(['shortcut', 'stopShortcut', 'cursorSpeed', 'pace', 'keepFocus', 'autoResume', 'resumeAfterMs', 'overlay', 'panelPosition', 'theme', 'wakeWord', 'capture', 'captureApp', 'displayId', 'sendScreenshots', 'keepHistory', 'customInstructions', 'memory', 'projectsDir', 'spidy', 'voice']);
       const p = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.has(k))) as Partial<Settings>;
       if (p.shortcut && p.shortcut !== store.settings.shortcut) { const old = store.settings.shortcut; if (!registerShortcut(p.shortcut)) throw new Error('Another app already uses that shortcut, or it is not valid.'); globalShortcut.unregister(old); }
       if (p.stopShortcut && p.stopShortcut !== store.settings.stopShortcut) { const old = store.settings.stopShortcut; if (!registerStop(p.stopShortcut)) throw new Error('Another app already uses that shortcut, or it is not valid.'); globalShortcut.unregister(old); }
       if (p.cursorSpeed !== undefined) p.cursorSpeed = Math.min(4, Math.max(0.25, Number(p.cursorSpeed) || 1)); if (p.resumeAfterMs !== undefined) p.resumeAfterMs = Math.min(10_000, Math.max(500, Number(p.resumeAfterMs) || 1500));
       if (p.memory) p.memory = { enabled: p.memory.enabled === true }; if (p.spidy) p.spidy = { ...store.settings.spidy, bridge: p.spidy.bridge === true }; // the wake-word folder is fixed: a setting must never choose which program runs
+      // The STT folder decides which python.exe runs, so only the two known locations of the owner's engine are accepted.
+      if (p.voice) { const v = p.voice as Partial<Settings['voice']>, cur = store.settings.voice, roots = ['G:\\My Drive\\SPIDY-STT', 'C:\\SPIDY-STT'];
+        p.voice = { sttRoot: roots.includes(String(v.sttRoot)) ? String(v.sttRoot) : cur.sttRoot, device: typeof v.device === 'string' ? v.device.slice(0, 80) : cur.device,
+          endOfSpeechMs: v.endOfSpeechMs !== undefined ? Math.min(1500, Math.max(300, Number(v.endOfSpeechMs) || 550)) : cur.endOfSpeechMs,
+          earlyStart: v.earlyStart !== undefined ? v.earlyStart === true : cur.earlyStart, keepAudio: v.keepAudio !== undefined ? v.keepAudio === true : cur.keepAudio }; }
       if (p.displayId !== undefined) p.displayId = Number.isInteger(p.displayId) && screen.getAllDisplays().some((d) => d.id === p.displayId) ? p.displayId : null; if (p.keepHistory !== undefined) p.keepHistory = p.keepHistory === true;
       const s = store.update(p); if (p.theme) nativeTheme.themeSource = p.theme; if (p.panelPosition && panel.isVisible()) panel.setPosition(panelHome().x, panelHome().y);
       if (p.wakeWord !== undefined) wakeSync(); if (p.keepFocus !== undefined) syncKeepFocus(); if (p.spidy?.bridge !== undefined) void (p.spidy.bridge ? bridge.start() : bridge.stop()); return saved(s);
@@ -213,7 +242,7 @@ async function start() {
     ollamaStatus: async (c): Promise<OllamaStatus> => ollama.status(cleanModel(c)),
     ollamaUnload: async (c) => { const m = cleanModel(c); await ollama.unload(m); return ollama.status(m); },
     ollamaPull: async (c) => { const m = cleanModel(c); await ollama.pull(m, (p) => send('ollamaPull', { model: m.model, status: String(p.status ?? ''), completed: p.completed, total: p.total }, workspace)); return ollama.status(m); },
-    instruct: (t, att) => instruct(t, { via: 'text' }, checkAttachments(att)), stop: () => stopAll('Stopped'), resumeTask: () => agent.resume(), setMute: (on) => setMute(on === true), endSession: async () => { await stopAll('Session closed'); paint({ drawings: [] }); agent.newSession(); push({ answer: '', error: '', sessionId: null, run: 'idle', status: '' }); hidePanel(); },
+    instruct: (t, att) => instruct(t, { via: 'text' }, checkAttachments(att)), stop: () => stopAll('Stopped'), resumeTask: () => agent.resume(), setMute: (on) => setMute(on === true), listen: (on) => listen(on === true), endSession: async () => { await stopAll('Session closed'); paint({ drawings: [] }); agent.newSession(); push({ answer: '', error: '', sessionId: null, run: 'idle', status: '' }); hidePanel(); },
     minimizePanel: () => { panel.hide(); push({ status: '' }); },
     clearOverlay: (what) => paint({ drawings: drawings.filter((d) => (what === 'all' ? false : what === 'drawings' ? !['box', 'circle', 'line'].includes(d.kind) : what === 'pointers' ? d.kind !== 'arrow' : !['label', 'step'].includes(d.kind))), ...(what === 'pointers' || what === 'all' ? { cursor: { x: 0, y: 0, ms: 0, visible: false } } : {}) }),
     memoryList: () => memory.list(), memoryAdd: (t) => { const l = memory.add(t, 'person'); sendMemory(); return l; }, memoryEdit: (id, t) => { const l = memory.edit(id, t); sendMemory(); return l; }, memoryDelete: (id) => { const l = memory.remove(id); sendMemory(); return l; }, memoryReset: () => { const l = memory.reset(); sendMemory(); return l; },
@@ -246,7 +275,7 @@ async function start() {
     refineRebuild: async (id, text) => { await craft.refine(id, String(text)); }, answerRebuild: async (id, q, a) => { await craft.answer(id, q, a); },
     removeDrawing: (id) => paint({ drawings: drawings.filter((d) => d.id !== id) }), overlayHit: () => {},
   };
-  const PANEL_API = new Set<Name>(['boot', 'instruct', 'stop', 'newSession', 'answerConfirmation', 'draft', 'hidePanel', 'panelHit', 'dragPanel', 'openWorkspace', 'dismissAnswer', 'resumeTask', 'setMute', 'endSession', 'minimizePanel', 'clearOverlay']), OVERLAY_API = new Set<Name>(['removeDrawing', 'overlayHit']);
+  const PANEL_API = new Set<Name>(['boot', 'instruct', 'stop', 'newSession', 'answerConfirmation', 'draft', 'hidePanel', 'panelHit', 'dragPanel', 'openWorkspace', 'dismissAnswer', 'resumeTask', 'setMute', 'listen', 'endSession', 'minimizePanel', 'clearOverlay']), OVERLAY_API = new Set<Name>(['removeDrawing', 'overlayHit']);
   ipcMain.handle('api', async (e, name: Name, args: unknown[]) => {
     const role = roles.get(e.sender.id); if (!Object.hasOwn(api, name) || !role || role === 'capture' || (role === 'panel' && !PANEL_API.has(name)) || (role === 'overlay' && !OVERLAY_API.has(name))) return { ok: false, error: 'Not allowed' };
     if (name === 'overlayHit') { BrowserWindow.fromWebContents(e.sender)?.setIgnoreMouseEvents(args[0] !== true, { forward: true }); return { ok: true }; }
@@ -266,6 +295,6 @@ async function start() {
   syncKeepFocus(); wakeSync(); if (store.settings.spidy.bridge && (!TEST || env('TEST_BRIDGE') === '1')) void bridge.start().catch((e) => push({ error: `SPIDY link: ${(e as Error).message}` }));
   const route = (argv: string[]) => (argv.includes('--settings') ? openWorkspace('settings') : showPanel()); app.on('second-instance', (_e, argv) => route(argv));
   if (!store.settings.consent.screen || !store.settings.models.length) openWorkspace('settings:privacy'); else route(process.argv);
-  app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(`${NAME} closed`); craft.close(); void wake.stop(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
+  app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(`${NAME} closed`); craft.close(); void wake.stop(); void stt.close(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
   if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, wake, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, rea, craft, engines, api, setMute };
 }

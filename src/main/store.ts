@@ -15,6 +15,7 @@ export const defaults = (documents: string): Settings => ({
   models: [QWEN_MODEL], plannerId: QWEN_MODEL.id,
   consent: { screen: false, microphone: false, control: false }, projectsDir: join(documents, 'SPIDY COMPUTER Projects'),
   spidy: { wakeRoot: 'C:\\SPIDY-WakeWord', bridge: true },
+  voice: { sttRoot: 'G:\\My Drive\\SPIDY-STT', device: 'Realtek', endOfSpeechMs: 550, earlyStart: true, keepAudio: false },
 });
 export interface Removed { id: string; label: string; kind: string; model: string; hasKey: boolean }
 /**
@@ -46,7 +47,7 @@ export class Store {
     const d = defaults(documents), m = migrate(readJson<any>(join(dir, 'settings.json')) ?? {}), s = m.settings; this.removed = m.removed;
     // A settings file that exists but cannot be read is kept aside, never silently replaced.
     if (existsSync(join(dir, 'settings.json')) && !Object.keys(s).length) renameSync(join(dir, 'settings.json'), join(dir, `settings.unreadable-${Date.now()}.json`));
-    this.settings = { ...d, ...s, overlay: { ...d.overlay, ...s.overlay }, consent: { ...d.consent, ...s.consent }, memory: { ...d.memory, ...s.memory }, spidy: { ...d.spidy, ...s.spidy } };
+    this.settings = { ...d, ...s, overlay: { ...d.overlay, ...s.overlay }, consent: { ...d.consent, ...s.consent }, memory: { ...d.memory, ...s.memory }, spidy: { ...d.spidy, ...s.spidy }, voice: { ...d.voice, ...s.voice } };
     if (this.removed.length) writeJson(join(dir, 'settings.json'), this.settings);
   }
   update(patch: Partial<Settings>) { this.settings = { ...this.settings, ...patch }; writeJson(join(this.dir, 'settings.json'), this.settings); return this.settings; }

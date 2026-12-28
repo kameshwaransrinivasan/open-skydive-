@@ -20,10 +20,17 @@ export interface Desktop {
   settle(since: number[], maxMs: number, signal?: AbortSignal): Promise<{ changed: number; signature: number[] }>;
   act<T = unknown>(kind: string, epoch: number, params?: Record<string, unknown>): Promise<T>;
   open(name: string, epoch: number, signal: AbortSignal, exact?: boolean): Promise<{ ok: boolean; detail: string }>;
+  /**
+   * Goes to a web address in the CURRENT tab of the person's browser (the browser in front, else Chrome, else another
+   * open browser; Chrome is started when none is open): focus, Ctrl+L, type, Enter, all under `epoch`. Only http(s) and
+   * bare host names. Verified from the window title and the address bar after the page settles.
+   * Optional so fakes without a browser still satisfy the interface.
+   */
+  navigate?(url: string, epoch: number, signal: AbortSignal): Promise<{ ok: boolean; detail: string }>;
   windows(): Promise<WindowInfo[]>;
   focused(): Promise<{ role: string; name: string; password: boolean; value?: string | null }>;
   cancel(reason: string): Promise<number>;
   overlay(u: OverlayUpdate): void;
 }
 export type { Drawing };
-export const difference = (a: number[], b: number[]) => { if (!a.length || a.length !== b.length) return 1; let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 6) n++; return n / a.length; };
+export const difference = (a: ArrayLike<number>, b: ArrayLike<number>) => { if (!a.length || a.length !== b.length) return 1; let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 6) n++; return n / a.length; };
