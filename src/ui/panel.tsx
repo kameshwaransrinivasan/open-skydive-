@@ -40,7 +40,7 @@ export function Panel() {
   const line = busy ? s.status : '', paused = s.run === 'paused' && /Resume/.test(s.status), wakeOn = ['LISTENING', 'COOLDOWN', 'REARMING', 'WAKE_DETECTED'].includes(s.wake);
   return <main className="panel" data-theme={s.theme}>
     <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void add([...e.dataTransfer.files]); }} onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); void add(f); } }} className={`pill hit ${live || busy ? 'blue' : ''} ${s.captureActive ? 'seeing' : ''}`} onMouseDown={(e) => { if ((e.target as Element).closest('input,button')) return; drag.current = 1; void slip.call('dragPanel', 'start'); }} onMouseEnter={() => (entered.current = true)}>
-      <button className="x" title="Minimize (the shortcut reopens it)" aria-label="Minimize SPIDY COMPUTER" onClick={() => slip.call('minimizePanel')}>×</button>
+      <button className="x" title="Minimize (the shortcut or the tray icon reopens it)" aria-label="Minimize SPIDY COMPUTER" onClick={() => slip.call('minimizePanel')}>×</button>
       {wakeOn && !s.muted && <i className="wake" title="Listening for the wake word “Spidy” or “Hey Spidy”" aria-label="Wake word on" />}
       {s.heard && !text && <span className="line heard" role="status" aria-live="polite" title={s.heard.normalized !== `${s.heard.committed} ${s.heard.tentative}`.trim() ? `Normalized: ${s.heard.normalized}` : undefined}>{s.heard.committed} <i>{s.heard.tentative}</i></span>}
       {line && !text && !s.heard && <span key={line} className={`line ${busy ? 'shimmer' : ''}`} role="status">{line}</span>}
@@ -48,7 +48,7 @@ export function Panel() {
       <input ref={input} value={text} aria-label="Tell SPIDY COMPUTER what to do" placeholder={line ? '' : 'Type what SPIDY should do'} onChange={(e) => typing(e.target.value)} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) go(); }} spellCheck={false} />
       <button className="attach" title="Attach a picture (or paste or drop one)" aria-label="Attach a picture" onClick={() => file.current?.click()}><Clip /></button><input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => { void add([...(e.target.files ?? [])]); e.target.value = ''; }} />
       <button className={`listen ${s.listening ? 'on' : ''}`} title={s.listening ? 'Stop listening' : 'Speak to SPIDY (speech stays on this computer)'} aria-label={s.listening ? 'Stop listening' : 'Start listening'} aria-pressed={s.listening} onClick={() => slip.call('listen', !s.listening)}><Mic /></button>
-      {(wakeOn || s.muted) && <button className={`mute ${s.muted ? 'on' : ''}`} title={s.muted ? 'Unmute the microphone' : 'Mute the microphone'} aria-label={s.muted ? 'Unmute' : 'Mute'} aria-pressed={s.muted} onClick={() => slip.call('setMute', !s.muted)}><MicOff /></button>}
+      {(wakeOn || s.listening || s.muted) && <button className={`mute ${s.muted ? 'on' : ''}`} title={s.muted ? 'Unmute the microphone' : 'Mute the microphone'} aria-label={s.muted ? 'Unmute' : 'Mute'} aria-pressed={s.muted} onClick={() => slip.call('setMute', !s.muted)}><MicOff /></button>}
       {paused && <button className="resume" title="Resume" aria-label="Resume" onClick={() => slip.call('resumeTask')}>▶</button>}
       {busy && <button className="stop" title="Stop (Esc twice)" aria-label="Stop" onClick={() => slip.call('stop')}><i /></button>}
     </div>

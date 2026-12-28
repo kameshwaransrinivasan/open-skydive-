@@ -148,3 +148,14 @@ test('stats: measured checks, peeks and kept frames since sampling started', asy
   o.setMode('acting'); for (let i = 0; i < 8; i++) { now += 250; await o.tick(); }
   const s = o.stats(); expect(s).toMatchObject({ mode: 'acting', ticks: 8, peeks: 8, peekHz: 4, kept: 1, frames: 1 }); expect(s.bytes).toBeGreaterThan(0);
 });
+
+test('SCR-02: frames carry the window rectangle and the seq counter; a reset drops a frame still being kept and leaves the observer idle', async () => {
+  let now = 1000; const f = fake({ mask: true }), o = new VisualObserver(f.src, { manual: true, now: () => now });
+  expect(o.lastSeq()).toBe(0);
+  await o.beginAction('a1', 'Click'); expect(o.lastSeq()).toBe(1); expect(o.list()[0].rect).toEqual([0, 0, 1920, 1080]);
+  // The still is slow; Stop resets the ring while the after-frame is being taken: it must not appear afterwards.
+  let release: () => void = () => {}; const slow = f.src.still; f.src.still = (s) => new Promise((ok) => { release = () => ok(slow(s)); });
+  const ending = o.endAction('a1'); await new Promise((r) => setTimeout(r, 5)); o.setMode('idle'); o.reset(); release(); await ending;
+  expect(o.list()).toHaveLength(0); expect(o.around('a1')).toEqual({ before: null, after: null }); expect(o.state).toBe('idle');
+  f.src.still = slow; now += 100; await o.beginAction('a2'); expect(o.list()).toHaveLength(1); expect(o.lastSeq()).toBe(2);
+});

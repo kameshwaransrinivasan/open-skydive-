@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session as webSession, shell, Tray } from 'electron';
+import { electronScaler } from './agent/video-scale';
 import { join } from 'node:path';
 import type { Api, Events, Name } from '../shared/api';
 import { speedProfile } from './providers/speed';
@@ -124,7 +125,7 @@ async function start() {
     afterAction: async () => { voice?.activity(); await echoGuard().catch(() => {}); if (store.settings.keepFocus && panel.isVisible() && !panel.isFocused()) { await helper.act('focusWindow', helper.epoch, { hwnd: panelHwnd() }).catch(() => {}); } },
     remember: (text) => { if (!store.settings.memory.enabled) return 'Memory is turned off, so nothing was kept.'; try { memory.add(text, 'agent'); sendMemory(); return `Remembered: ${text}`; } catch (e) { return (e as Error).message; } },
   });
-  agent.observer = observer;
+  agent.observer = observer; agent.scaler = electronScaler();
 
   const showError = (e: unknown) => push({ error: (e as Error).message, run: agent.active ? state.run : 'idle', status: '' });
   /** Before a new task: permission to see and control the screen, and the keyboard given back to the app the person was in. */
@@ -145,9 +146,8 @@ async function start() {
   const checkAttachments = (a: unknown): Attachment[] => { if (a == null) return []; if (!Array.isArray(a) || a.length > 3) throw new Error('Attach up to 3 pictures.'); return a.map((x: any) => { if (!['image/jpeg', 'image/png'].includes(x?.mediaType) || typeof x.base64 !== 'string' || x.base64.length > 8_000_000 || !/^[A-Za-z0-9+/=]+$/.test(x.base64.slice(0, 200))) throw new Error('That picture could not be used. Use a JPEG or PNG under 6 MB.'); return { mediaType: x.mediaType, base64: x.base64, name: typeof x.name === 'string' ? x.name.slice(0, 80) : undefined }; }); };
   const stopAll = async (why: string) => { for (const f of [...pending.values()]) f(false); voice?.stopped(); await agent.stop(why); observer.setMode('idle'); observer.reset(); };
 
-  // ---- Microphone: the SPIDY wake word only (C:\SPIDY-WakeWord). There is no speech-to-text in SPIDY COMPUTER: Qwen3.5-2B
-  // takes no audio and a separate recogniser is not allowed, so spoken commands are not understood. "Spidy" opens the panel
-  // with the text box focused; the person types the instruction.
+  // ---- Microphone: Parakeet STT (C:\SPIDY-STT) for spoken instructions; the wake word is spotted in its transcripts.
+  // Qwen3.5-2B takes no audio itself; it receives the normalized transcript. Answers are text only (no speech output).
   let drafting = false;
   const panelHwnd = () => { const b = panel.getNativeWindowHandle(); return b.length >= 8 ? Number(b.readBigUInt64LE(0)) : b.readUInt32LE(0); };
   const wake = new SpidyWakeWord({ wakeRoot: store.settings.spidy.wakeRoot, sidecars: sidecarDir() });
@@ -222,7 +222,19 @@ async function start() {
   const cleanLocal = (l: LocalLimits): LocalLimits => ({ contextTokens: Math.min(32768, Math.max(2048, Math.round(Number(l.contextTokens) || LOCAL_DEFAULTS.contextTokens))), maxOutput: Math.min(4096, Math.max(128, Math.round(Number(l.maxOutput) || LOCAL_DEFAULTS.maxOutput))), keepAliveMin: Math.min(60, Math.max(0, Number(l.keepAliveMin ?? LOCAL_DEFAULTS.keepAliveMin))), speed: l.speed === 'fastest' ? 'fastest' : 'default' });
   /** Only Qwen3.5-2B on a local Ollama server passes; anything else is refused with the reason. */
   const cleanModel = (c: ModelConfig): ModelConfig => { const m: ModelConfig = { id: QWEN_MODEL.id, label: QWEN_LABEL, kind: 'ollama', model: String(c?.model || QWEN_MODEL.model).trim(), baseUrl: c?.baseUrl?.trim() || undefined, hasKey: false, coords: c?.coords === 'pixels' || c?.coords === 'norm1000' ? c.coords : 'auto', capabilities: c?.capabilities, ...(c?.local ? { local: cleanLocal(c.local) } : {}) }; assertQwen(m); return m; };
-  const registerShortcut = (accel: string) => { let ok = false; try { ok = globalShortcut.register(accel, togglePanel); } catch { /* not a valid combination */ } return ok; };
+  /**
+   * VOI-08: the main shortcut (default Ctrl+Shift+Space) starts or ends the spoken command session, following the UI state:
+   * listening for a command → end it (back to waiting for "Hey Spidy" when the wake word is on); otherwise show the panel and
+   * start listening. Muted, no permission or no engine: the panel opens and says why, so the shortcut is never silent.
+   */
+  const voiceShortcut = async () => {
+    const commandListening = stt.listening && voice.listenMode !== 'wake';
+    if (commandListening) { await listen(false); push({ status: 'Voice session ended. Press the shortcut again to speak.' }); return; }
+    showPanel();
+    if (store.settings.micMuted) { push({ status: 'The microphone is muted. Unmute it to speak, or type here.' }); return; }
+    await listen(true, 'push');
+  };
+  const registerShortcut = (accel: string) => { let ok = false; try { ok = globalShortcut.register(accel, () => void voiceShortcut().catch(showError)); } catch { /* not a valid combination */ } return ok; };
   const registerStop = (accel: string) => { let ok = false; try { ok = globalShortcut.register(accel, () => void stopAll('Stopped with the stop shortcut')); } catch { /* not valid */ } return ok; };
   const syncKeepFocus = () => void helper.call('input.keepFocus', { on: store.settings.keepFocus, pids: [process.pid, ...app.getAppMetrics().map((m) => m.pid)] }).catch(() => {});
   // The main SPIDY assistant reaches SPIDY COMPUTER through a local, token-protected named pipe; requests use the same

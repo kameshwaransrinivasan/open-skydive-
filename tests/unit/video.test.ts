@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { AdaptiveSampler, buildSegment, caption, changeFact, fitEdge, imageTokens, pickFrames, segmentMessages, verticalShift, type VideoSourceFrame } from '../../src/main/agent/video';
+import { actionChange, AdaptiveSampler, buildSegment, caption, changeFact, fitEdge, imageTokens, pickFrames, PRIOR_INTRO, segmentMessages, turnVideo, verticalShift, type LookMeta, type VideoSourceFrame } from '../../src/main/agent/video';
 
 // A 96×54 signature where the first `share` of the pixels have value v (the rest 0): two frames differ by |share1 - share2|.
 const sig = (share: number, v = 200) => Array.from({ length: 96 * 54 }, (_, i) => (i < share * 96 * 54 ? v : 0));
@@ -100,5 +100,71 @@ describe('change facts measured locally', () => {
     expect(s.frames[1].caption).toMatch(/measured: window "Notepad" moved by \(\+460, \+180\) px$/);
     const q = segmentMessages(s, 'What changed?').at(-1)!;
     expect(q.text).toBe('Changes measured on this computer between the frames, oldest first:\n- frame 1 -> 2 (t-1.0s): window "Notepad" moved by (+460, +180) px\n\nWhat changed?');
+  });
+});
+
+describe('turnVideo: the pictures of one planning turn (SCR-02 in the running agent)', () => {
+  const scale = async (_j: string, edge: number) => ({ jpeg: `S${edge}`, ...fitEdge(1024, 576, edge) });
+  const look = (seq: number, at: number, share: number, extra: Partial<LookMeta> = {}): LookMeta => ({ seq, at, signature: sig(share), title: 'W', hwnd: 1, ...extra });
+  const cur = (share: number, extra: Partial<VideoSourceFrame> = {}) => fr(100, NOW - 50, share, { jpeg: 'NOW', title: 'W', hwnd: 1, ...extra });
+  const imgs = (m: { images?: { base64: string }[] }[]) => m.flatMap((x) => (x.images ?? []).map((i) => i.base64));
+  test('first turn: nothing to compare with, the current frame alone', async () => {
+    expect(await turnVideo({ ring: [fr(1, NOW - 900, 0.5)], current: cur(0.5), previous: null, now: NOW }, scale)).toMatchObject({ changed: false, prior: [], lead: '', frames: 1 });
+  });
+  test('no change since the previous turn (screen, window and every kept frame alike): the current frame alone, no duplicates', async () => {
+    const ring = [fr(1, NOW - 3000, 0.3, { title: 'W', hwnd: 1 }), fr(2, NOW - 1000, 0.305, { title: 'W', hwnd: 1 })];
+    const v = (await turnVideo({ ring, current: cur(0.3), previous: look(1, NOW - 3000, 0.3), now: NOW }, scale))!;
+    expect(v).toMatchObject({ changed: false, prior: [], lead: '', frames: 1, segment: null });
+  });
+  test('a change → an ordered segment: the previous turn\'s frame, the changes since, the current frame last and unscaled', async () => {
+    const ring = [fr(1, NOW - 4000, 0, { title: 'W', hwnd: 1 }), fr(2, NOW - 3000, 0.1, { title: 'W', hwnd: 1 }), fr(3, NOW - 1500, 0.6, { title: 'Chrome', hwnd: 2 })];
+    const v = (await turnVideo({ ring, current: cur(0.9, { title: 'Chrome', hwnd: 2 }), previous: look(2, NOW - 3000, 0.1), now: NOW }, scale))!;
+    expect(v.changed).toBe(true); expect(v.frames).toBe(3);
+    expect(v.segment!.frames.map((f) => f.seq)).toEqual([2, 3, 100]); // frame 1 is from before the previous turn: left out
+    expect(v.prior).toHaveLength(2); expect(imgs(v.prior as never)).toEqual(['S768', 'S768']);
+    expect(v.segment!.frames.at(-1)!.image.base64).toBe('NOW'); // the frame planned on goes as captured, with its marks
+    expect((v.prior[0] as { text: string }).text.startsWith(PRIOR_INTRO)).toBe(true);
+    expect((v.prior[0] as { text: string }).text).toMatch(/\[t-3\.0s\] frame 1\/3/); expect((v.prior[1] as { text: string }).text).toMatch(/^\[t-1\.5s\] frame 2\/3/);
+    expect(v.lead).toMatch(/^The picture in this message is frame 3\/3: the screen now, after the 2 earlier frames above\. Act only on this one\./);
+    expect(v.lead).toMatch(/- frame 1 -> 2 \(t-1\.5s\): app in front changed from "W" to "Chrome"\n- frame 2 -> 3 \(t-0\.1s\): content in "Chrome" changed$/);
+    expect(v.overall).toBe('app in front changed from "W" to "Chrome"');
+  });
+  test('order is kept even when the ring is handed over out of order; frames newer than the current one are left out', async () => {
+    const ring = [fr(3, NOW - 1000, 0.6), fr(9, NOW + 500, 0.95), fr(2, NOW - 2000, 0.1), fr(1, NOW - 3000, 0)];
+    const v = (await turnVideo({ ring, current: cur(0.9, { title: 'W3', hwnd: undefined }), previous: look(1, NOW - 3000, 0, { title: 'W1', hwnd: undefined }), now: NOW }, scale))!;
+    expect(v.segment!.frames.map((f) => f.seq)).toEqual([1, 3, 100]); // newest and oldest stay; 9 came after the current frame
+    expect(v.segment!.frames.map((f) => f.at)).toEqual([...v.segment!.frames.map((f) => f.at)].sort((a, b) => a - b));
+  });
+  test('a transient change (a menu opened and closed again) still counts, so the turn sees it', async () => {
+    const ring = [fr(1, NOW - 3000, 0.3, { title: 'W', hwnd: 1 }), fr(2, NOW - 2000, 0.7, { title: 'W', hwnd: 1 }), fr(3, NOW - 1000, 0.3, { title: 'W', hwnd: 1 })];
+    const v = (await turnVideo({ ring, current: cur(0.3), previous: look(1, NOW - 3000, 0.3), now: NOW }, scale))!;
+    expect(v.changed).toBe(true); expect(v.segment!.frames.map((f) => f.seq)).toEqual([1, 2, 100]);
+  });
+  test('changed, but no earlier picture is left (none had one): the current frame alone, with the measured change as text', async () => {
+    const v = (await turnVideo({ ring: [fr(1, NOW - 3000, 0, { jpeg: null })], current: cur(0.8, { title: 'Chrome', hwnd: 2 }), previous: look(1, NOW - 2000, 0), now: NOW }))!;
+    expect(v).toMatchObject({ changed: true, prior: [], frames: 1 }); expect(v.lead).toBe('Since your previous look (t-2.0s): app in front changed from "W" to "Chrome".');
+  });
+  test('Fastest: at most 2 frames, earlier ones at 512 px', async () => {
+    const ring = [fr(1, NOW - 4000, 0), fr(2, NOW - 3000, 0.4), fr(3, NOW - 1500, 0.6)];
+    const v = (await turnVideo({ ring, current: cur(0.9), previous: look(1, NOW - 4000, 0), now: NOW, speed: 'fastest' }, scale))!;
+    expect(v.frames).toBe(2); expect(v.segment!.frames.map((f) => f.seq)).toEqual([1, 100]); expect(imgs(v.prior as never)).toEqual(['S512']);
+  });
+  test('abort: before building, and while a frame is being downsized → null, nothing to send', async () => {
+    const ring = [fr(1, NOW - 4000, 0), fr(2, NOW - 3000, 0.4)], c = new AbortController(); c.abort();
+    expect(await turnVideo({ ring, current: cur(0.9), previous: look(1, NOW - 4000, 0), now: NOW, signal: c.signal }, scale)).toBeNull();
+    const d = new AbortController(); let calls = 0;
+    const slow = async (j: string, e: number) => { calls++; d.abort(); return scale(j, e); };
+    expect(await turnVideo({ ring, current: cur(0.9), previous: look(1, NOW - 4000, 0), now: NOW, signal: d.signal }, slow)).toBeNull(); expect(calls).toBe(1);
+  });
+  test('no scaler: earlier frames go at their captured size, so the token budget sends fewer of them', async () => {
+    const ring = [fr(1, NOW - 3000, 0), fr(2, NOW - 2000, 0.4), fr(3, NOW - 1000, 0.7)];
+    const v = (await turnVideo({ ring, current: cur(0.95), previous: look(1, NOW - 3000, 0), now: NOW }))!;
+    expect(v.frames).toBe(2); expect(v.segment!.tokens).toBeLessThanOrEqual(1600); expect(v.segment!.frames.map((f) => f.seq)).toEqual([1, 100]);
+  });
+  test('actionChange: the measured change between an action\'s before and after frames', () => {
+    const b = fr(1, NOW - 1000, 0, { hwnd: 1, title: 'Notepad', rect: [60, 50, 420, 270] });
+    expect(actionChange(b, { ...b, seq: 2, rect: [520, 230, 420, 270] })).toBe('window "Notepad" moved by (+460, +180) px');
+    expect(actionChange(b, { ...b, seq: 2 })).toBe('nothing on the screen changed');
+    expect(actionChange(b, null)).toBeNull(); expect(actionChange(null, b)).toBeNull();
   });
 });
