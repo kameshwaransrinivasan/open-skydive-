@@ -69,7 +69,11 @@ test('dangerous addresses and shortcuts', () => {
 test('coordinate clicks are named by the smallest control there', () => {
   const e = [el('Pane', 'big', { rect: [0, 0, 500, 500] }), el('Button', 'Send', { rect: [100, 100, 50, 20] })];
   expect(elementAt(e, 110, 110)).toBe(1);
-  expect(elementAt(e, 10, 10)).toBe(0);
+  // Phase 2 fail-closed: a point that hits only a container (Pane, Window, Document) names nothing, so the click is
+  // judged as unnamed and waits for an OK (it used to borrow the Pane's name and pass).
+  expect(elementAt(e, 10, 10)).toBe(-1);
+  expect(gate({ op: 'click', at: { x: 10, y: 10 }, button: 'left', count: 1 }, ctx(e, { unnamed: elementAt(e, 10, 10) < 0 })).kind).toBe('confirm');
+  expect(elementAt([el('Group', 'card', { rect: [0, 0, 500, 500] })], 10, 10)).toBe(0);
   expect(elementAt(e, 900, 900)).toBe(-1);
 });
 

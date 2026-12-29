@@ -1,10 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { freemem, tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import { SpidyWakeWord } from '../../src/main/spidy/voice';
 import { requireIdle } from './idle';
 
 // SPIDY COMPUTER with Qwen3.5-2B (local Ollama, qwen3.5:2b-q4_K_M) as its only model in a throw-away test profile (your own
@@ -114,13 +113,5 @@ test('6 task verification: "Open Chrome and search for Python documentation." â€
   report.tests['6 chrome'].chromeTitlesBefore = titlesBefore; report.tests['6 chrome'].chromeTitlesAfter = titles; expect(titles.some((x) => /python documentation/i.test(x))).toBe(true);
 }, 400_000);
 
-test('E: the real app with Qwen3.5-2B running a task while the wake-word engine scores a saved recording (no speech-to-text exists)', async (c) => {
-  const rec = process.env.SPIDY_WAKE_RECORDING ?? ''; if (!rec || !existsSync(rec) || !existsSync('C:\\SPIDY-WakeWord')) return c.skip();
-  const ram: number[] = [], vram: number[] = []; let on = true; const loop = (async () => { while (on) { ram.push(Math.round(freemem() / 1048576)); const g = ps('nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits'); if (/^\d+$/.test(g)) vram.push(+g); await new Promise((r) => setTimeout(r, 500)); } })();
-  const wake = new SpidyWakeWord({ wakeRoot: 'C:\\SPIDY-WakeWord', sidecars: resolve('sidecars') }); wake.idle();
-  const t0 = Date.now(); let task, w;
-  try { [task, w] = await Promise.all([run('E task', 'What is visible on the screen right now? Answer in one sentence.'), wake.score(rec)]); }
-  finally { await wake.stop(); }
-  on = false; await loop; report.concurrencyE = { totalMs: Date.now() - t0, task: task.end, wakePeak: w.peak, ramAvailMinMB: Math.min(...ram), ramAvailStartMB: ram[0], vramPeakMB: vram.length ? Math.max(...vram) : null };
-  console.log('E', report.concurrencyE); expect(task.end).toBe('done'); expect(w.peak).toBeGreaterThanOrEqual(0);
-}, 400_000);
+// Test E (Qwen with the separate SPIDY-WakeWord engine scoring a recording) was removed with that engine (docs/FINAL_VOICE_STT_REPORT.md).
+

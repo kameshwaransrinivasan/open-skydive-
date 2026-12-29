@@ -2,7 +2,7 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import { DEFAULT_STT_ROOT, SpidyStt, sttPython, type SttEvent, type SttFinal } from '../../src/main/spidy/voice';
-import { afterWake, startsWithWake, SPIDY_NAMES } from '../../src/main/spidy/language';
+import { afterWake, startsWithWake, SPIDY_NAMES, wakeDecision } from '../../src/main/spidy/language';
 
 /**
  * Wake accuracy, offline, on the owner's real recordings (test use only, read in place, nothing copied or written).
@@ -80,15 +80,32 @@ const VARIANTS: Record<string, (t: string) => boolean> = {
 
 const plainWords = (s: string) => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean);
 
-interface Row { set: string; id: string; truth: Truth; utts: number; speechUtts: number; detected: boolean; detectedBy: string; firstUttDetected: boolean; variants: Record<string, boolean>; sessionOpened: boolean; falseStop: boolean; postWake: number | null; postWakeWords: number; postWakeBasis: string; firstFinal: string; wakeFinal: string }
+interface Row { set: string; id: string; truth: Truth; utts: number; speechUtts: number; detected: boolean; detectedBy: string; firstUttDetected: boolean; variants: Record<string, boolean>; sessionOpened: boolean; withdrawn: boolean; falseStop: boolean; postWake: number | null; postWakeWords: number; postWakeBasis: string; firstFinal: string; wakeFinal: string }
 const rows: Row[] = [];
 
 /** Which event of the utterance first satisfies the spotter (same text candidates as VoiceSession.admit). */
-function spot(of: SttEvent[], f: (t: string) => boolean): string | null {
+/** The app's own decision on one utterance (language.ts wakeDecision, as voice/session.ts applies it to each event). */
+function spotApp(of: SttEvent[]): { by: string; nameOnly: boolean } | null {
   let cr = '', cn = '';
   for (const e of of) {
-    if (e.type === 'partial' && (f(`${e.committed} ${e.tentative}`.trim()) || f(e.normalized))) return `partial@${e.at}`;
-    if (e.type === 'commit') { cr = `${cr} ${e.raw}`.trim(); cn = `${cn} ${e.normalized}`.trim(); if (f(cr) || f(cn)) return 'commit'; }
+    let ts: string[] = [];
+    if (e.type === 'partial') ts = [`${e.committed} ${e.tentative}`.trim(), e.normalized];
+    else if (e.type === 'commit') { cr = `${cr} ${e.raw}`.trim(); cn = `${cn} ${e.normalized}`.trim(); ts = [cn, cr]; }
+    else if (e.type === 'final') ts = [e.normalized, e.raw];
+    else continue;
+    const ds = ts.map((x) => wakeDecision(x, e.type === 'final'));
+    const o = ds.some((d) => d.decision === 'mention') ? undefined : ds.find((d) => d.decision === 'open');
+    if (o && o.decision === 'open') return { by: e.type === 'partial' ? `partial@${e.at}` : e.type === 'commit' ? 'commit' : `final@${e.audioMs}`, nameOnly: o.nameOnly };
+  }
+  return null;
+}
+/** `held`: a form that may open the session only from the final. Used for the variant spotters. */
+function spot(of: SttEvent[], f: (t: string) => boolean, held: (t: string) => boolean = () => false): string | null {
+  let cr = '', cn = '';
+  const early = (...ts: string[]) => ts.some((x) => f(x) && !held(x));
+  for (const e of of) {
+    if (e.type === 'partial' && early(`${e.committed} ${e.tentative}`.trim(), e.normalized)) return `partial@${e.at}`;
+    if (e.type === 'commit') { cr = `${cr} ${e.raw}`.trim(); cn = `${cn} ${e.normalized}`.trim(); if (early(cr, cn)) return 'commit'; }
     if (e.type === 'final' && (f(e.raw) || f(e.normalized))) return `final@${e.audioMs}`;
   }
   return null;
@@ -98,9 +115,11 @@ test.runIf(ready)(`wake accuracy on ${recs.length} owner recordings (real engine
   expect(recs.filter((r) => r.set === 'live' && r.truth === 'unlabelled')).toEqual([]); // every live recording has a class
   const { VoiceSession } = await import('../../src/main/voice/session');
   const { Ledger } = await import('../../src/main/agent/execution');
+  const dumped: unknown[] = []; // transcript events only (text and timing, no audio), for offline analysis of the wake rule
   const t0 = Date.now(); let audioMs = 0;
   for (const r of recs) {
     const ev = await stt.file(r.path, { realtime: false, mode: 'wake', timeoutMs: 600_000 });
+    if (process.env.SPIDY_WAKE_EVENTS) dumped.push({ set: r.set, id: r.id, truth: r.truth, ev: ev.filter((e) => ['partial', 'commit', 'final'].includes(e.type)) });
     const finals = ev.filter((e): e is SttFinal => e.type === 'final');
     const utts = [...new Set(finals.map((f) => f.utt))];
     audioMs += finals.reduce((s, f) => s + f.audioMs, 0);
@@ -108,17 +127,17 @@ test.runIf(ready)(`wake accuracy on ${recs.length} owner recordings (real engine
     let detectedBy = '', firstUttDetected = false, wakeFinal = ''; const variants: Record<string, boolean> = {};
     for (const u of utts) {
       const of = ev.filter((e) => (e as { utt?: number }).utt === u);
-      const by = spot(of, startsWithWake); if (by && !detectedBy) { detectedBy = `utt${utts.indexOf(u) + 1}:${by}`; wakeFinal = finals.find((f) => f.utt === u)?.raw.slice(0, 60) ?? ''; if (speech[0]?.utt === u) firstUttDetected = true; }
+      const by = spotApp(of)?.by ?? null; if (by && !detectedBy) { detectedBy = `utt${utts.indexOf(u) + 1}:${by}`; wakeFinal = finals.find((f) => f.utt === u)?.raw.slice(0, 60) ?? ''; if (speech[0]?.utt === u) firstUttDetected = true; }
       for (const [k, f] of Object.entries(VARIANTS)) if (spot(of, f)) variants[k] = true;
     }
     for (const k of Object.keys(VARIANTS)) variants[k] ??= false;
     // The real wake session with a stand-in orchestrator: what reaches the task, in order.
-    const calls: { utt: number; text: string }[] = []; let cur = 0, opened = false, stopped = false;
+    const calls: { utt: number; text: string }[] = []; let cur = 0, opened = false, stopped = false, withdrawn = false;
     const agent = { active: false, context: null, ledger: new Ledger(), ticket: () => 0,
       instruct: async (t: string) => { calls.push({ utt: cur, text: t }); agent.active = true; },
       update: async (s: { normalized: string }) => { calls.push({ utt: cur, text: s.normalized }); },
       early: async () => ({ ok: true, detail: '' }), stop: async () => { agent.active = false; } };
-    const v = new VoiceSession(agent as never, { heard: () => {}, status: () => {}, stopAll: async () => { stopped = true; }, options: () => ({ earlyStart: false, private: false }), session: (x) => { if (x.open) opened = true; } }, { mode: 'wake', quietMs: 15_000 });
+    const v = new VoiceSession(agent as never, { heard: () => {}, status: () => {}, stopAll: async () => { stopped = true; }, options: () => ({ earlyStart: false, private: false }), session: (x) => { if (x.open) opened = true; if (!x.open && x.reason === 'mention') withdrawn = true; } }, { mode: 'wake', quietMs: 15_000 });
     let openUtt: number | null = null;
     for (const e of ev) { const u = (e as { utt?: number }).utt; if (typeof u === 'number') cur = u; const was = v.sessionOpen; await v.handle(e as never); if (!was && v.sessionOpen && openUtt === null) openUtt = cur; }
     v.setMode('push');
@@ -139,7 +158,7 @@ test.runIf(ready)(`wake accuracy on ${recs.length} owner recordings (real engine
         postWake = want.length ? hit / want.length : null;
       }
     }
-    rows.push({ set: r.set, id: r.id, truth: r.truth, utts: utts.length, speechUtts: speech.length, detected: !!detectedBy, detectedBy, firstUttDetected, variants, sessionOpened: opened, falseStop: stopped, postWake, postWakeWords, postWakeBasis, firstFinal: (speech[0]?.raw ?? '').slice(0, 48), wakeFinal });
+    rows.push({ set: r.set, id: r.id, truth: r.truth, utts: utts.length, speechUtts: speech.length, detected: !!detectedBy, detectedBy, firstUttDetected, variants, sessionOpened: opened, withdrawn, falseStop: stopped, postWake, postWakeWords, postWakeBasis, firstFinal: (speech[0]?.raw ?? '').slice(0, 48), wakeFinal });
   }
   const wallMs = Date.now() - t0;
 
@@ -152,6 +171,8 @@ test.runIf(ready)(`wake accuracy on ${recs.length} owner recordings (real engine
       missConfirmed: rate(pos.filter((r) => !r.detected).length, pos.length),
       missWithInferred: rate([...pos, ...inf].filter((r) => !r.detected).length, pos.length + inf.length),
       falseWake: rate(neg.filter((r) => r.detected).length, neg.length),
+      falseWakeKept: rate(neg.filter((r) => r.detected && !r.withdrawn).length, neg.length), // opened and not withdrawn by the next utterance
+      positivesWithdrawn: rate([...pos, ...inf].filter((r) => r.withdrawn).length, pos.length + inf.length),
       falseWakeUtterances: rate(neg.filter((r) => r.detected).length, neg.reduce((n, r) => n + r.speechUtts, 0)),
       deyDetected: rate(of.filter((r) => r.truth === 'dey' && r.detected).length, of.filter((r) => r.truth === 'dey').length),
       sessionAgreesWithSpotter: of.every((r) => r.sessionOpened === r.detected),
@@ -165,6 +186,7 @@ test.runIf(ready)(`wake accuracy on ${recs.length} owner recordings (real engine
   summary.unlabelled = rows.filter((r) => r.truth === 'unlabelled').map((r) => ({ set: r.set, id: r.id, detected: r.detected, variants: r.variants, speechUtts: r.speechUtts }));
   console.table(rows.map((r) => ({ ...r, postWake: r.postWake === null ? null : +r.postWake.toFixed(2) })));
   console.log(JSON.stringify(summary, null, 2));
+  if (process.env.SPIDY_WAKE_EVENTS) writeFileSync(process.env.SPIDY_WAKE_EVENTS, JSON.stringify(dumped));
   if (process.env.SPIDY_WAKE_OUT) writeFileSync(process.env.SPIDY_WAKE_OUT, JSON.stringify({ summary, rows }, null, 2)); // scratch output for the report; no audio
 
   // Regression bounds (measured 28 Dec 2026, see docs/WAKEWORD_INTEGRATION_REPORT.md): wake mode must never open a session on

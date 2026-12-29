@@ -9,6 +9,8 @@ import type { ObserverSource } from './observer';
 import { BROWSER_PROCESS, checkWindow, chooseWindow, frontWindow, otherWindows, windowOfApp, WindowHandle, type WindowQuery } from '../windows/locate';
 import { isBlankSignature } from '../windows/frames';
 import { monitorOfRect } from '../windows/monitors';
+import { observePopup, type DialogInfo } from '../windows/dialogs';
+import { LifecycleMonitor } from '../windows/lifecycle';
 
 const OWN_TITLE = /^(?:SPIDY COMPUTER|Slipstream) (?:panel|overlay|capture)$/;
 const BROWSERS = BROWSER_PROCESS;
@@ -40,6 +42,8 @@ export class LiveDesktop implements Desktop {
   /** Per followed element id: its rectangle when last seen, when following began, and whether it has gone. */
   private anchors = new Map<string, { rect: Rect | null; since: number; gone: boolean }>();
   /** The last UI Automation read of a window, reused while that window and the screen have not changed (see observe). */
+  /** App lifecycle across looks (launch, close, crash, popups); fed with every window list observe() reads. */
+  readonly life = new LifecycleMonitor();
   private snapCache: { hwnd: number; title: string; rect: Rect; stream: string; signature: number[]; at: number; snap: Snap } | null = null;
   /** How long a cached read may be reused when nothing on screen changed. Every action clears it. */
   snapCacheMs = 3000;
@@ -202,7 +206,12 @@ export class LiveDesktop implements Desktop {
     this.lastTimings = { uiaMs: Math.round(uiaMs), grabMs: Math.round(performance.now() - t1), cached, elements: snap?.elements.length ?? 0, truncated: !!snap?.truncated, timedOut: !!snap?.timedOut };
     // A complete read is kept for reuse while the window and the screen stay as they are.
     if (active && snap && !cached && !snap.timedOut && snap.elements.length >= 3) this.snapCache = { hwnd: active.hwnd, title: active.title, rect: active.rect, stream: this.streamFor, signature: g.signature, at: Date.now(), snap };
-    return { frame, windows: otherWindows(windows, own), active, elements, truncated: snap?.truncated ?? false };
+    const others = otherWindows(windows, own), life = this.life.update(others), popup = await this.popupOf(others, active, snap?.elements ?? null);
+    return { frame, windows: others, active, elements, truncated: snap?.truncated ?? false, popup, life };
+  }
+  /** The popup the person faces, read from its own controls (windows/dialogs.ts observePopup). */
+  private popupOf(all: WindowInfo[], active: WindowInfo | null, activeElements: UiElement[] | null): Promise<DialogInfo | null> {
+    return observePopup(all, active, activeElements, async (hwnd) => (await this.helper.call<Snap>('elements', { hwnd }).catch(() => null))?.elements ?? null, (hwnd) => this.window(hwnd));
   }
   /**
    * The cached read of this window, if it may be reused: same window, title and place, read under 3 s ago from the same

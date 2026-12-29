@@ -1,7 +1,7 @@
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { detectChange, interpretChange, judge, lookState, similarity, type LookState, type MeasuredChange } from '../../src/main/agent/changes';
-import { decodeFrame, decodeJpeg, encodePng, padFrame, unpadBox, unpadImage } from '../../src/main/agent/frame-pad';
+import { detectChange, interpretChange, judge, judgeReading, lookState, namesReal, READ_TYPES, similarity, type LookState, type MeasuredChange } from '../../src/main/agent/changes';
+import { cropFrame, decodeFrame, decodeJpeg, encodePng, padFrame, unpadBox, unpadImage } from '../../src/main/agent/frame-pad';
 import type { Adapter, ChatRequest } from '../../src/main/providers/types';
 import type { UiElement, WindowInfo } from '../../src/shared/types';
 
@@ -149,5 +149,69 @@ describe('changes: interpretChange asks each frame separately and corrects at mo
     // frame(0) is not a JPEG: decoding fails, so both frames go unpadded (never one padded and one not).
     expect(r.padded).toBe(false); for (const q of a.reqs) expect((q.messages[0] as any).images[0].mediaType).toBe('image/jpeg');
     await expect(interpretChange(a, { ...m, type: 'move' }, frame(0), frame(1))).rejects.toThrow(/compare\.ts/);
+  });
+});
+
+describe('changes: reading role (Windows measures, Qwen reads the new screen, checked against UI Automation)', () => {
+  const chrome = (title: string, tabs: [string, boolean][], address: string, page: string[]) => state(win(6, `${title} - Google Chrome`, { className: 'Chrome_WidgetWin_1', process: 'chrome.exe' }), undefined,
+    [...tabs.map(([n, s], i) => el('TabItem', n, [100 + i * 100, 100, 100, 30], s ? { state: 'Selected' } : {})), el('Button', 'Close', [860, 100, 40, 30]), el('Button', 'Reload', [100, 140, 30, 30]), el('Edit', 'Address and search bar', [140, 140, 600, 30], { value: address }), ...page.map((p, i) => el('Text', p, [120, 200 + i * 40, 400, 30]))]);
+  it('tab switch needs the SELECTED tab to move; a page retitling its own tab is a title change', () => {
+    const a = chrome('Page A', [['Page A', true], ['Page C', false]], 'file:///a.html', ['Weather report']);
+    const moved = chrome('Page C', [['Page A', false], ['Page C', true]], 'file:///c.html', ['Grocery list']);
+    const retitled = chrome('Page A updated', [['Page A updated', true], ['Page C', false]], 'file:///a.html', ['Weather report']);
+    expect(detectChange(a, moved, { before: sig0, after: sig0 }, screen)?.type).toBe('tab_switch');
+    expect(detectChange(a, retitled, { before: sig0, after: sig0 }, screen)?.type).toBe('title_change');
+  });
+  it('the event carries where to read (the window), the real UIA names, and the told strings to exclude', () => {
+    const a = chrome('Page A', [['Page A', true], ['Page C', false]], 'file:///a.html', ['Weather report']);
+    const b = chrome('Page C', [['Page A', false], ['Page C', true]], 'file:///c.html', ['Grocery list', 'Basmati rice five kilograms']);
+    const e = detectChange(a, b, { before: sig0, after: sig0 }, screen)!;
+    expect(READ_TYPES.has(e.type)).toBe(true); expect(e.region).toEqual([100, 174, 800, 526]); // the page, below the address bar
+    expect(e.reals).toEqual(['Grocery list', 'Basmati rice five kilograms']); // page text only: no tab, toolbar or caption button
+    expect(e.exclude).toEqual(expect.arrayContaining(['Page C']));
+  });
+  it('Chrome\'s hover-card text is not part of a tab\'s name; addresses keep their end', () => {
+    const a = chrome('Page A', [['Page A - Memory usage - 18.3 MB', true], ['Page C', false]], 'file:///C:/Users/someone/AppData/Local/Temp/spidy-changes-xyz/page-a.html', ['Weather report']);
+    const b = chrome('Page C', [['Page A', false], ['Page C', true]], 'file:///C:/Users/someone/AppData/Local/Temp/spidy-changes-xyz/page-c.html', ['Grocery list']);
+    expect(a.tab).toBe('Page A'); expect(detectChange(a, b, { before: sig0, after: sig0 }, screen)?.detail).toBe('selected tab changed from "Page A" to "Page C"');
+    const nav = chrome('Page B', [['Page B', true], ['Page C', false]], 'file:///C:/Users/someone/AppData/Local/Temp/spidy-changes-xyz/page-b.html', ['Train timetable']);
+    const a2 = chrome('Page A', [['Page A', true], ['Page C', false]], 'file:///C:/Users/someone/AppData/Local/Temp/spidy-changes-xyz/page-a.html', ['Weather report']);
+    expect(detectChange(a2, nav, { before: sig0, after: sig0 }, screen)?.detail).toMatch(/from "…[^"]*page-a\.html" to "…[^"]*page-b\.html"/);
+  });
+  it('namesReal: a real name counts; a told string, a near miss or an invented text does not', () => {
+    const reals = ['Grocery list', 'Basmati rice five kilograms', 'Page C'], ex = ['Page C', 'Page C - Google Chrome'];
+    expect(namesReal('Grocery list', reals, ex)).toBe('Grocery list');
+    expect(namesReal('basmati rice five kilograms.', reals, ex)).toBe('Basmati rice five kilograms');
+    expect(namesReal('Page C', reals, ex)).toBeNull(); // only repeats what the question told it
+    expect(namesReal('Weather report', reals, ex)).toBeNull(); expect(namesReal('', reals, ex)).toBeNull(); expect(namesReal('rice', reals, ex)).toBeNull();
+  });
+  it('judgeReading: window, dialog and menu readings are checked against the real names', () => {
+    const base = { detail: 'x', target: 'T', before: {}, after: {}, elements: [], region: [0, 0, 10, 10] as [number, number, number, number], exclude: ['T'] };
+    const ok = (v: unknown) => ({ raw: JSON.stringify(v), value: v, ok: true });
+    expect(judgeReading({ ...base, type: 'scroll', reals: ['Item 12'] } as any, ok({ visible_text: 'Item 12', summary: 'a list' })).verdict).toBe('agrees');
+    expect(judgeReading({ ...base, type: 'scroll', reals: ['Item 12'] } as any, ok({ visible_text: 'Item 99', summary: 'a list' })).verdict).toBe('disagrees');
+    expect(judgeReading({ ...base, type: 'dialog', after: { open: true }, reals: ['This is a test message from SPIDY.', 'OK'] } as any, ok({ message: 'This is a test message from SPIDY.', buttons: ['OK'] })).verdict).toBe('agrees');
+    expect(judgeReading({ ...base, type: 'menu', after: { open: true }, reals: ['Undo', 'Cut', 'Copy', 'Paste'] } as any, ok({ items: ['Cut', 'Copy', 'Paste'] })).verdict).toBe('agrees');
+    expect(judgeReading({ ...base, type: 'menu', after: { open: true }, reals: ['Undo', 'Cut', 'Copy', 'Paste'] } as any, ok({ items: ['Cut', 'Open', 'Save', 'Print'] })).verdict).toBe('disagrees');
+    expect(judgeReading({ ...base, type: 'scroll', reals: ['Item 12'] } as any, { raw: 'nope', value: null, ok: false }).verdict).toBe('unreadable');
+  });
+  it('interpretChange reads the CURRENT frame cut to the region, tells the fact, hides the names, corrects once', async () => {
+    const reqs: ChatRequest[] = []; const replies = ['{"visible_text":"Page C","summary":"x"}', '{"visible_text":"Grocery list","summary":"a grocery list"}']; let i = 0;
+    const a = { kind: 'ollama', label: 'f', async *stream(r: ChatRequest) { reqs.push(r); yield { type: 'text', text: replies[i++] } as any; } } as any as Adapter;
+    const m = { type: 'tab_switch', detail: 'selected tab changed from "Page A" to "Page C"', target: 'Page C', before: {}, after: {}, elements: [], region: [0, 0, 32, 24], reals: ['Grocery list'], exclude: ['Page C'] } as any as MeasuredChange;
+    const r = await interpretChange(a, m, { mediaType: 'image/jpeg', base64: JPEG.slice(0, 40) + 'A' }, { mediaType: 'image/jpeg', base64: JPEG }, { screen: { width: 64, height: 40 } });
+    expect(r).toMatchObject({ mode: 'read', verdict: 'agrees', first: 'disagrees', corrected: true, requests: 2 });
+    expect(r.read).toMatchObject({ box: [0, 0, 0.5, 0.6] }); expect(r.read!.width).toBeGreaterThan(32); // cut out and enlarged
+    for (const q of reqs) { const t = (q.messages[0] as any).text; expect((q.messages[0] as any).images).toHaveLength(1); expect((q.messages[0] as any).images[0].mediaType).toBe('image/png'); expect(t).toMatch(/^Measured by Windows on this computer: selected tab changed/); expect(t).not.toMatch(/Grocery/); expect(q.temperature).toBe(0.2); }
+    expect((reqs[1].messages[0] as any).text).toMatch(/rejected/);
+  });
+});
+
+describe('frame-pad: cropFrame cuts a region and enlarges it', () => {
+  it('the white block top-left comes out white and bigger; a too-small box throws', () => {
+    const c = cropFrame({ mediaType: 'image/jpeg', base64: JPEG }, [0, 0, 0.5, 0.6], { margin: 0 });
+    expect(c.mediaType).toBe('image/png'); expect([c.width, c.height]).toEqual([96, 72]);
+    const px = decodeFrame(c); for (const v of px.data.subarray((20 * 96 + 20) * 3, (20 * 96 + 20) * 3 + 3)) expect(v).toBeGreaterThan(230);
+    expect(() => cropFrame({ mediaType: 'image/jpeg', base64: JPEG }, [0, 0, 0.05, 0.05], { margin: 0 })).toThrow();
   });
 });

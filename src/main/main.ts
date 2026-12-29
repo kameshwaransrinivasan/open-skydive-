@@ -17,7 +17,8 @@ import { testModel } from './providers/check';
 import { adoptOld, QWEN_MODEL, Store } from './store';
 import { SpidyBridge } from './spidy/bridge';
 import { MemoryStore } from './spidy/memory';
-import { SpidyStt, SpidyWakeWord, STT_ROOTS } from './spidy/voice';
+import { fullCheck, quickCheck } from './spidy/engine-check';
+import { SpidyStt, STT_ROOTS } from './spidy/voice';
 import { mayStartMedia, VoiceSession } from './voice/session';
 
 const env = (k: string) => process.env[`SPIDY_${k}`] ?? process.env[`SLIPSTREAM_${k}`];
@@ -152,36 +153,49 @@ async function start() {
   // Qwen3.5-2B takes no audio itself; it receives the normalized transcript. Answers are text only (no speech output).
   let drafting = false;
   const panelHwnd = () => { const b = panel.getNativeWindowHandle(); return b.length >= 8 ? Number(b.readBigUInt64LE(0)) : b.readUInt32LE(0); };
-  const wake = new SpidyWakeWord({ wakeRoot: store.settings.spidy.wakeRoot, sidecars: sidecarDir() });
   const sendMemory = () => send('memory', memory.list());
-  wake.on('state', (w: string) => push({ wake: w }));
-  wake.on('wake', () => { if (state.muted || !store.settings.consent.microphone) return; showPanel(); push({ status: 'Wake word heard. Type what you want me to do.' }); });
-  wake.on('error', (m: string) => push({ error: `Wake word: ${m}` }));
   /**
-   * Wake word. With the owner's speech engine present, "Spidy" / "Hey Spidy" is spotted in its own transcripts (wake mode:
-   * VAD-gated, one microphone owner, the words after the wake phrase are kept). The separate keyword spotter is used only
-   * when the speech engine is missing, and never at the same time (both would open the microphone).
+   * Wake word: "Spidy" / "Hey Spidy" is spotted in the Parakeet engine's own transcripts (wake mode: VAD-gated, one
+   * microphone owner, the words after the wake phrase are kept). There is no second wake-word engine. When the speech engine
+   * is unavailable, voice is reported unavailable with the reason (panel and Settings) and the rest of SPIDY keeps working.
    */
+  let voiceProblem = '';
+  const setVoiceProblem = (why: string) => { if (why === voiceProblem) return; voiceProblem = why; push({ voiceUnavailable: why }); };
+  /** The quick engine check (folders, Python, model files at their exact sizes); clears an earlier problem once it is fixed. */
+  const voiceReady = () => { const c = quickCheck(stt.root, sidecarDir()); setVoiceProblem(c.ok ? '' : `Voice is unavailable: ${c.reason}.`); wakeState(); return c.ok; };
+  /** The full check (SHA-256 of the model files) runs once per engine folder, alongside the first model load. */
+  let verifiedRoot = '';
+  const verifyEngine = () => {
+    if (verifiedRoot === stt.root) return; const root = verifiedRoot = stt.root;
+    void fullCheck(root, sidecarDir()).then(async (c) => {
+      if (c.ok || root !== stt.root) return;
+      setVoiceProblem(`Voice is unavailable: ${c.reason}.`); voice.setMode('push'); await stt.stop(); push({ listening: false, heard: null }); wakeState();
+    }).catch(() => { verifiedRoot = ''; });
+  };
+  /** The panel's wake indicator, from the one engine's real state. */
+  const wakeState = () => push({ wake: voiceProblem ? 'UNAVAILABLE' : state.muted ? 'PAUSED' : stt?.listening && voice?.listenMode === 'wake' ? (voice.sessionOpen ? 'WAKE_DETECTED' : 'LISTENING') : 'OFF' });
   const wakeWanted = () => { const s = store.settings; return s.wakeWord && s.consent.microphone && !s.micMuted; };
   const wakeSync = () => {
-    if (!wakeWanted()) { void wake.stop(); if (voice.listenMode === 'wake') { voice.setMode('push'); void stt.stop().then(() => push({ listening: false, heard: null })); } return; }
-    if (stt.engineFound) { void wake.stop(); if (!stt.listening) void listen(true, 'wake').catch(showError); return; }
-    wake.start();
+    if (!wakeWanted()) { if (voice.listenMode === 'wake') { voice.setMode('push'); void stt.stop().then(() => { push({ listening: false, heard: null }); wakeState(); }); } else wakeState(); return; }
+    if (!voiceReady()) return;
+    if (!stt.listening) void listen(true, 'wake').catch(showError); else wakeState();
   };
-  const setMute = (on: boolean) => { push({ muted: on }); store.update({ micMuted: on }); if (on) wake.pause(); else wakeSync(); stt.mute(on); send('settings', store.settings); };
+  const setMute = (on: boolean) => { push({ muted: on }); store.update({ micMuted: on }); stt.mute(on); if (!on) wakeSync(); wakeState(); send('settings', store.settings); };
   // ---- Voice input: the owner's Parakeet Tamil Kili INT8 STT (chunked rolling-window inference, not native streaming) in
   // its own sidecar process. STT events → stop check → stable clauses → rules → task context → orchestrator (voice/session.ts).
   // The microphone is open only while voice is on; audio stays in the sidecar's memory.
   const voice: VoiceSession = new VoiceSession(agent, {
     heard: (h) => push({ heard: h }), status: (t) => push({ status: t }), stopAll, prepare,
     options: () => ({ earlyStart: store.settings.voice.earlyStart, private: store.settings.capture === 'app' }),
-    session: (x) => { if (voice.listenMode === 'wake') void stt.setListenMode(x.open ? 'command' : 'wake').catch(() => {}); push({ status: x.open ? 'Listening… speak step by step.' : 'Say “Hey Spidy” to start.' }); },
+    session: (x) => { if (voice.listenMode === 'wake') void stt.setListenMode(x.open ? 'command' : 'wake').catch(() => {}); push({ status: x.open ? 'Listening… speak step by step.' : 'Say “Hey Spidy” to start.' }); wakeState(); },
   }, { mode: 'push', quietMs: 15_000 });
   const makeStt = () => {
     const x = new SpidyStt({ root: store.settings.voice.sttRoot, sidecars: sidecarDir(), endMs: store.settings.voice.endOfSpeechMs }); x.muted = state.muted;
     x.on('event', (e: { type: string }) => { if (!state.muted) void voice.handle(e as never).catch(showError); });
-    x.on('listening', () => push({ listening: true })); x.on('stopped', () => push({ listening: false, heard: null }));
-    x.on('error', (e: { message: string; fatal?: boolean }) => push({ error: `Speech: ${e.message}`, ...(e.fatal ? { listening: false } : {}) }));
+    x.on('listening', () => { push({ listening: true }); wakeState(); }); x.on('stopped', () => { push({ listening: false, heard: null }); wakeState(); });
+    // A fatal error (the model could not load, or the sidecar crashed past its restarts) makes voice unavailable with that
+    // reason; the next press of the microphone checks the engine again and retries (recovery after an STT failure).
+    x.on('error', (e: { message: string; fatal?: boolean }) => { push({ error: `Speech: ${e.message}`, ...(e.fatal ? { listening: false } : {}) }); if (e.fatal) { setVoiceProblem(`Voice is unavailable: ${e.message}`); wakeState(); } });
     return x;
   };
   let stt = makeStt();
@@ -202,13 +216,18 @@ async function start() {
   };
   const listen = async (on: boolean, mode: 'push' | 'wake' = 'push') => {
     // Mic off while the wake word is on goes back to waiting for "Hey Spidy" instead of closing the microphone.
-    if (!on) { if (wakeWanted() && stt.engineFound) { mode = 'wake'; } else { voice.setMode('push'); await stt.stop(); push({ listening: false, heard: null }); return; } }
+    if (!on) { if (wakeWanted() && quickCheck(stt.root, sidecarDir()).ok) { mode = 'wake'; } else { voice.setMode('push'); await stt.stop(); push({ listening: false, heard: null }); wakeState(); return; } }
     if (!store.settings.consent.microphone) { push({ error: 'SPIDY COMPUTER needs your permission to use the microphone.' }); openWorkspace('settings:privacy'); return; }
-    if (!stt.engineFound) { push({ error: `The speech engine was not found in ${stt.root}.` }); return; }
+    if (state.muted) { push({ status: 'The microphone is muted. Unmute it to speak.' }); return; }
+    if (!voiceReady()) { push({ error: voiceProblem }); return; }
     voice.setMode(mode);
     if (stt.listening) { await stt.setListenMode(mode === 'wake' ? 'wake' : 'command'); }
-    else { push({ status: 'Loading speech recognition…' }); await stt.start({ device: store.settings.voice.device, endMs: store.settings.voice.endOfSpeechMs, mode: mode === 'wake' ? 'wake' : 'command' }); }
-    push({ listening: true, status: mode === 'wake' ? 'Say “Hey Spidy” to start.' : 'Listening. Speak step by step; say “stop” to stop.' });
+    else {
+      push({ status: 'Loading speech recognition…' }); verifyEngine();
+      try { await stt.start({ device: store.settings.voice.device, endMs: store.settings.voice.endOfSpeechMs, mode: mode === 'wake' ? 'wake' : 'command' }); }
+      catch (e) { setVoiceProblem(`Voice is unavailable: ${(e as Error).message}`); push({ listening: false }); wakeState(); throw e; }
+    }
+    push({ listening: true, status: mode === 'wake' ? 'Say “Hey Spidy” to start.' : 'Listening. Speak step by step; say “stop” to stop.' }); wakeState();
   };
   ipcMain.on('capture:lost', (e, what: string) => { if (roles.get(e.sender.id) !== 'capture') return; if (what === 'screen') live.captureLost(); });
 
@@ -251,7 +270,7 @@ async function start() {
       if (p.shortcut && p.shortcut !== store.settings.shortcut) { const old = store.settings.shortcut; if (!registerShortcut(p.shortcut)) throw new Error('Another app already uses that shortcut, or it is not valid.'); globalShortcut.unregister(old); }
       if (p.stopShortcut && p.stopShortcut !== store.settings.stopShortcut) { const old = store.settings.stopShortcut; if (!registerStop(p.stopShortcut)) throw new Error('Another app already uses that shortcut, or it is not valid.'); globalShortcut.unregister(old); }
       if (p.cursorSpeed !== undefined) p.cursorSpeed = Math.min(4, Math.max(0.25, Number(p.cursorSpeed) || 1)); if (p.resumeAfterMs !== undefined) p.resumeAfterMs = Math.min(10_000, Math.max(500, Number(p.resumeAfterMs) || 1500));
-      if (p.memory) p.memory = { enabled: p.memory.enabled === true }; if (p.spidy) p.spidy = { ...store.settings.spidy, bridge: p.spidy.bridge === true }; // the wake-word folder is fixed: a setting must never choose which program runs
+      if (p.memory) p.memory = { enabled: p.memory.enabled === true }; if (p.spidy) p.spidy = { ...store.settings.spidy, bridge: p.spidy.bridge === true }; // only the bridge switch is settable: a setting must never choose which program runs
       // The STT folder decides which python.exe runs, so only the two known locations of the owner's engine are accepted.
       if (p.voice) { const v = p.voice as Partial<Settings['voice']>, cur = store.settings.voice, roots: readonly string[] = STT_ROOTS;
         p.voice = { sttRoot: roots.includes(String(v.sttRoot)) ? String(v.sttRoot) : cur.sttRoot, device: typeof v.device === 'string' ? v.device.slice(0, 80) : cur.device,
@@ -261,7 +280,7 @@ async function start() {
       const s = store.update(p); if (p.theme) nativeTheme.themeSource = p.theme; if (p.panelPosition && panel.isVisible()) panel.setPosition(panelHome().x, panelHome().y);
       if (p.voice) void sttRootChanged(); if (p.wakeWord !== undefined) wakeSync(); if (p.keepFocus !== undefined) syncKeepFocus(); if (p.spidy?.bridge !== undefined) void (p.spidy.bridge ? bridge.start() : bridge.stop()); return saved(s);
     },
-    setConsent: async (kind, on) => { const s = store.update({ consent: { ...store.settings.consent, [kind]: on === true } }); if (!on) { if (kind === 'microphone') { await wake.stop(); await stt.stop(); push({ listening: false, heard: null }); } else await stopAll('Permission was turned off'); if (kind === 'screen') await live.endCapture(); } else if (kind === 'microphone') wakeSync(); return saved(s); },
+    setConsent: async (kind, on) => { const s = store.update({ consent: { ...store.settings.consent, [kind]: on === true } }); if (!on) { if (kind === 'microphone') { voice.setMode('push'); await stt.stop(); push({ listening: false, heard: null }); wakeState(); } else await stopAll('Permission was turned off'); if (kind === 'screen') await live.endCapture(); } else if (kind === 'microphone') wakeSync(); return saved(s); },
     saveModel: async (config) => { const m = cleanModel(config); return saved(store.update({ models: [m], plannerId: m.id })); },
     testModel: async (c) => { try { return await testModel(createAdapter(cleanModel(c))); } catch (e) { return { ok: false, message: (e as Error).message }; } },
     displays: () => live.displays(),
@@ -273,7 +292,7 @@ async function start() {
     minimizePanel: () => { panel.hide(); push({ status: '' }); },
     clearOverlay: (what) => { if (!['drawings', 'pointers', 'notes', 'all'].includes(what)) return; agent.forgetMarks(what); paint({ drawings: clearMarks(drawings, what), ...(what === 'pointers' || what === 'all' ? { cursor: { x: 0, y: 0, ms: 0, visible: false } } : {}) }); },
     memoryList: () => memory.list(), memoryAdd: (t) => { const l = memory.add(t, 'person'); sendMemory(); return l; }, memoryEdit: (id, t) => { const l = memory.edit(id, t); sendMemory(); return l; }, memoryDelete: (id) => { const l = memory.remove(id); sendMemory(); return l; }, memoryReset: () => { const l = memory.reset(); sendMemory(); return l; },
-    voiceStatus: async () => ({ wake: { state: wake.state, phrases: wake.phrases, wakes: wake.wakes, lastScore: wake.lastScore, engineFound: wake.engineFound, root: wake.root }, stt: { engineFound: stt.engineFound, root: stt.root, listening: stt.listening, loaded: stt.alive, loadMs: stt.info.loadMs ?? null, rssMb: stt.info.rssMb ?? null, device: stt.info.device ?? null } }),
+    voiceStatus: async () => ({ wake: { state: state.wake, phrases: ['Spidy', 'Hey Spidy'], spottedIn: 'parakeet-transcripts' as const }, available: !voiceProblem && quickCheck(stt.root, sidecarDir()).ok, problem: voiceProblem || (quickCheck(stt.root, sidecarDir()).ok ? '' : `Voice is unavailable: ${quickCheck(stt.root, sidecarDir()).reason}.`), stt: { engineFound: stt.engineFound, root: stt.root, listening: stt.listening, loaded: stt.alive, loadMs: stt.info.loadMs ?? null, rssMb: stt.info.rssMb ?? null, device: stt.info.device ?? null } }),
     bridgeInfo: () => bridge.info(), newSession: () => { agent.newSession(); push({ answer: '', error: '', sessionId: null, run: 'idle', status: '' }); }, answerConfirmation: (id, ok) => pending.get(id)?.(ok === true),
     // While the person is writing to SPIDY COMPUTER it waits, exactly as when they use another app.
     // While the person is writing to SPIDY it waits, exactly as when they use another app, unless Keep Focus is on:
@@ -306,6 +325,6 @@ async function start() {
   syncKeepFocus(); wakeSync(); if (store.settings.spidy.bridge && (!TEST || env('TEST_BRIDGE') === '1')) void bridge.start().catch((e) => push({ error: `SPIDY link: ${(e as Error).message}` }));
   const route = (argv: string[]) => (argv.includes('--settings') ? openWorkspace('settings') : showPanel()); app.on('second-instance', (_e, argv) => route(argv));
   if (!store.settings.consent.screen || !store.settings.models.length) openWorkspace('settings:privacy'); else route(process.argv);
-  app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(`${NAME} closed`); void wake.stop(); void stt.close(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
-  if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, wake, stt, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, api, setMute };
+  app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(`${NAME} closed`); void stt.close(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
+  if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, stt, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, api, setMute };
 }

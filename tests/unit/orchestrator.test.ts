@@ -38,7 +38,7 @@ let locates: ((r: ChatRequest) => string)[] = [], located: ChatRequest[] = [];
 const isLocate = (r: ChatRequest) => r.system.startsWith('You find windows in screenshots');
 /** Screen-change questions (agent/changes.ts, one per frame): answered from `probes`, recorded in `probed`. */
 let probes: ((r: ChatRequest) => string)[] = [], probed: ChatRequest[] = [];
-const isProbe = (r: ChatRequest) => r.system.startsWith('You look at one screenshot');
+const isProbe = (r: ChatRequest) => r.system.startsWith('You look at one screenshot') || r.system.startsWith('You read part of a Windows screen');
 /** Grounded-choice requests (agent/choose.ts): answered from `picks` (default {"option":0}: free planning), recorded in `chose`. */
 let picks: string[] = [], chose: ChatRequest[] = [];
 const isChoice = (r: ChatRequest) => r.system.startsWith('You choose the next step');
@@ -425,26 +425,32 @@ test('SCR-02 compare: Stop during the comparison aborts its requests; nothing is
 // ---------- SCR-02: every other change type (agent/changes.ts, wired in video() → interpret()) ----------
 /** The earlier frame is the click's before-frame (R1): the ring is emptied when a task starts. */
 function watched() { return vmake(); }
-test('SCR-02 changes: a title change → Qwen reads the title in the earlier and the current frame (one picture each), and the plan gets its interpretation', async () => {
+test('SCR-02 changes: a title change → Windows measured it; Qwen is TOLD it and reads the new screen (one picture), checked against UI Automation names', async () => {
   turns = ['click #0\n', 'say "x"\n', 'done "ok"'];
-  probes = [() => '{"title":"App"}', () => '{"title":"Next page"}'];
+  probes = [() => '{"visible_text":"Send","summary":"a page with Apply and Send buttons"}'];
   const { o } = watched(); await o.instruct('apply it');
-  expect(probed).toHaveLength(2); expect(probed.map((r) => (r.messages[0] as any).images.length)).toEqual([1, 1]);
-  expect((probed[0].messages[0] as any).images[0].base64).toBe('R1'); // the frame the previous turn saw, first
-  expect(probed.every((r) => r.temperature === 0.2 && !!r.schema && !/Next page|App"|measured|changed/.test((r.messages[0] as any).text))).toBe(true); // no measured value in the question
+  expect(probed).toHaveLength(1); expect((probed[0].messages[0] as any).images).toHaveLength(1);
+  expect((probed[0].messages[0] as any).images[0].base64).not.toBe('R1'); // the current frame, never the earlier one (cropping falls back to the whole frame when it cannot be decoded)
+  const q = (probed[0].messages[0] as any).text as string;
+  expect(probed[0].temperature).toBe(0.2); expect(probed[0].schema).toBeTruthy();
+  expect(q).toMatch(/^Measured by Windows on this computer: the title changed from "App" to "Next page"/); // the fact is told, as a fact
+  expect(q).not.toMatch(/Apply|Send/); // the names the reading is checked against are never in the question
   const e = o.changeLog()[0];
-  expect(e).toMatchObject({ turn: 2, type: 'title_change', measured: 'the title changed from "App" to "Next page"', verdict: 'agrees', first: 'agrees', corrected: false, requests: 2 });
-  expect(e.earlier.at).toBeLessThanOrEqual(e.current.at); expect(e.answers?.[1].value).toEqual({ title: 'Next page' }); expect(e).toHaveProperty('action');
-  expect(last(seen[1]).text).toMatch(/Your comparison of the earlier frame \(t-[\d.]+s\) with the screen now: the title of the window in front changed from "App" to "Next page"; this agrees with the change measured on this computer\./);
+  expect(e).toMatchObject({ turn: 2, type: 'title_change', mode: 'read', measured: 'the title changed from "App" to "Next page"', verdict: 'agrees', first: 'agrees', corrected: false, requests: 1 });
+  expect(e.earlier.at).toBeLessThanOrEqual(e.current.at); expect(e.answers?.[0].value).toMatchObject({ visible_text: 'Send' }); expect(e).toHaveProperty('action');
+  const lead = last(seen[1]).text;
+  expect(lead).toMatch(/Screen change measured on this computer by Windows \(title change\): the title changed from "App" to "Next page"; window "Next page" \(process 1\); earlier frame (?:#\d+ )?at t-[\d.]+s, current frame (?:#\d+ )?at t-[\d.]+s\./);
+  expect(lead).toMatch(/Your reading of the screen now: the screen now shows "a page with Apply and Send buttons"; readable there: "Send"; UI Automation reports that text there\./);
 });
 test('SCR-02 changes: answers that contradict the measurement get ONE corrective round, then the plan is told they are unreliable (the measurement is never passed off as Qwen\'s)', async () => {
   turns = ['click #0\n', 'say "x"\n', 'done "ok"'];
-  probes = Array.from({ length: 4 }, () => () => '{"title":"Next page"}'); // reads the new title in both frames
+  // First it only repeats the title the question gave, then names text that is not on the screen.
+  probes = [() => '{"visible_text":"Next page","summary":"x"}', () => '{"visible_text":"Purchase now","summary":"x"}'];
   const { o } = watched(); await o.instruct('apply it');
-  expect(probed).toHaveLength(4); expect((probed[2].messages[0] as any).text).toMatch(/rejected/);
-  expect(o.changeEvents[0]).toMatchObject({ type: 'title_change', verdict: 'disagrees', corrected: true });
-  expect(last(seen[1]).text).toMatch(/did not give a reliable answer about this change \(title change\); rely on the measured change above/);
-  expect(last(seen[1]).text).not.toMatch(/Your comparison[^\n]*changed from/);
+  expect(probed).toHaveLength(2); expect((probed[1].messages[0] as any).text).toMatch(/rejected/); expect((probed[1].messages[0] as any).text).not.toMatch(/Apply|Send/);
+  expect(o.changeEvents[0]).toMatchObject({ type: 'title_change', verdict: 'disagrees', first: 'disagrees', corrected: true });
+  expect(last(seen[1]).text).toMatch(/Your reading of the screen now did not give a reliable answer about this change; rely on the measured facts above/);
+  expect(last(seen[1]).text).not.toMatch(/readable there/);
 });
 test('SCR-02 changes: text typed inside the same window (too few pixels for a frame segment) is still measured from the accessibility state and asked about', async () => {
   turns = ['click #0\n', 'say "x"\n', 'done "ok"'];
@@ -455,7 +461,7 @@ test('SCR-02 changes: text typed inside the same window (too few pixels for a fr
   await r.o.instruct('apply it');
   expect(probed).toHaveLength(2); expect(probed.every((q) => !/milk|bread|changed|measured/.test((q.messages[0] as any).text))).toBe(true);
   expect(r.o.changeLog()[0]).toMatchObject({ turn: 2, type: 'content_update', verdict: 'agrees' });
-  expect(last(seen[1]).text).toMatch(/Changes measured on this computer since the previous turn: content in "App" changed\.\nYour comparison of the earlier frame/);
+  expect(last(seen[1]).text).toMatch(/Screen change measured on this computer by Windows \(content update\): content in "App" changed; window "App"[^\n]*\nYour comparison of the earlier frame/);
   expect(JSON.stringify(r.o.changeLog())).not.toMatch(/milk, bread/); // the typed text itself is not kept in the event (only Qwen's own summary)
 });
 test('SCR-02 changes: none for a remote model or Fastest; Stop during the questions ends the turn with nothing done after', async () => {

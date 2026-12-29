@@ -65,10 +65,17 @@ const STEPS = [
   ['approval-allow', ['SAF-07'], 'the same; you click Allow: it is sent once'],
   ['file-menu-circle', ['VIS-05', 'VIS-06', 'VIS-07'], '"File menu enga irukku?": SPIDY marks Notepad’s File menu and clicks nothing'],
   ['wake-hey-spidy', ['VOI-08'], 'wake word on: "Hey Spidy, Chrome open pannu"'],
+  ['wake-phrases', ['VOI-08'], 'Phase 6 test 3: say "Spidy", then "Hey Spidy" (each opens a session), then "Dey Spidy" (must NOT open one)'],
+  ['mic-sentence', ['VOI-01', 'VOI-02'], 'Phase 6 test 2: say one plain sentence on the built-in mic; you confirm the shown transcript'],
   ['wake-trials', [], `say "Hey Spidy" ${WAKE_TRIALS} times: wake hit rate and time to open (measured)`],
   ['false-wake', ['VOI-08'], `${FALSE_WAKE_MIN} min of normal room sound without "Spidy": no task starts; false wakes counted`],
   ['test-a', ['VOI-03', 'VOI-04', 'VOI-05', 'VOI-06', 'COL-05', 'CMP-06', 'CMP-07'], 'Test A: Hey Spidy → Chrome → YouTube → AI with Thiru → last video → vera video → Spidy stop'],
 ];
+// Phase 6.2 of the final gap-closure spec, in its order (one physical instruction at a time). `--phase6` runs exactly these.
+//   1 voice shortcut · 2 microphone · 3 wake phrases · 4 follow-ups · 5 voice interruption · 6 sensitive approval
+//   7 mouse takeover · 8 keyboard takeover · 9 Stop button · 10 Esc Esc · 11 mute · 12 unmute (11 and 12 are one step)
+const PHASE6 = ['preflight', 'voice-shortcut', 'mic-sentence', 'wake-phrases', 'test-a', 'v3-correction', 'approval-dont', 'mouse-takeover', 'keyboard-takeover', 'stop-button', 'esc-esc', 'v7-mute'];
+if (flag('phase6')) ONLY.splice(0, ONLY.length, ...PHASE6);
 if (flag('list')) { for (const [n, ids, w] of STEPS) console.log(n.padEnd(32), ids.join(',').padEnd(42), w); process.exit(0); }
 if (process.env.SPIDY_OWNER !== '1') { console.error('This harness needs the owner at the laptop. Set SPIDY_OWNER=1 to run it (see the header of this file).'); process.exit(2); }
 
@@ -390,6 +397,31 @@ const impl = {
     check('the words after the wake phrase ran: Chrome is in front', ['VOI-08'], !!c, c ? { ms: c.at - t0 } : {});
     await stopAgent();
   },
+  async 'wake-phrases'() {
+    // One microphone owner, one engine: the phrase is spotted in the Parakeet transcripts. Each phrase is said once, on its own.
+    await toDisplay(); if (!check('waiting for the wake word', [], !!(await ensureListening('wake')), { status: lastPanel().status })) return;
+    const opened = async (phrase, secs) => {
+      await waitFeed((e) => e.k === 'panel' && /Say “Hey Spidy” to start/.test(e.status), 40, Date.now() - 60_000);
+      const t0 = Date.now(); say(`SAY NOW: "${phrase}" (only that), then stay quiet.`);
+      const o = await waitFeed((e) => e.k === 'panel' && /Listening… speak step by step/.test(e.status), secs, t0);
+      const heard = since(t0, (e) => e.k === 'panel' && e.heard).map((e) => e.heard?.normalized).filter(Boolean).slice(-1)[0] ?? null;
+      if (o) await waitFeed((e) => e.k === 'panel' && /Say “Hey Spidy” to start/.test(e.status), 30, o.at); // the 15 s quiet window closes it
+      return { opened: !!o, ms: o ? o.at - t0 : null, heard };
+    };
+    const a = await opened('Spidy', 10); check('"Spidy" opened a voice session', ['VOI-08'], a.opened, a);
+    const b = await opened('Hey Spidy', 10); check('"Hey Spidy" opened a voice session', ['VOI-08'], b.opened, b);
+    const c = await opened('Dey Spidy', 10); check('"Dey Spidy" did NOT open a voice session', ['VOI-08'], !c.opened, c);
+    await stopAgent();
+  },
+  async 'mic-sentence'() {
+    await toDisplay(); if (!check('listening on the microphone', [], !!(await ensureListening('push')), { status: lastPanel().status })) return;
+    const t0 = Date.now(); say('SAY NOW, in your normal voice: "Indha message type pannu" (a plain sentence; nothing will be typed).');
+    const fin = await waitFeed((e) => e.k === 'panel' && e.heard === null && since(t0, (x) => x.k === 'panel' && x.heard).length > 0, 20, t0);
+    const shown = since(t0, (e) => e.k === 'panel' && e.heard).map((e) => `${e.heard.committed} ${e.heard.tentative}`.trim()).slice(-1)[0] ?? '';
+    await stopAgent();
+    const ok = !!shown && (await ask(`The panel showed: "${shown}". Is that what you said (Tanglish spelling may differ)? y/n`)).toLowerCase().startsWith('y');
+    check('Parakeet transcribed the sentence (owner confirmed)', ['VOI-01', 'VOI-02'], ok, { shown, ended: !!fin });
+  },
   async 'wake-trials'() {
     await toDisplay(); if (!(await ensureListening('wake'))) return check('waiting for the wake word', [], false);
     const trials = [];
@@ -492,7 +524,8 @@ try {
   const s0 = await settings();
   await setSettings({ wakeWord: false, micMuted: false, capture: 'display', sendScreenshots: true, autoResume: true, resumeAfterMs: 1500, keepFocus: false, voice: { ...s0.voice, sttRoot: STT_ROOT, device: DEVICE, earlyStart: true } });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('view=workspace'))?.minimize());
-  for (const [name, ids, what] of STEPS) {
+  const ORDERED = flag('phase6') ? PHASE6.map((n) => STEPS.find((s) => s[0] === n)) : STEPS; // --phase6 keeps the spec's order
+  for (const [name, ids, what] of ORDERED) {
     if ((ONLY.length && !ONLY.includes(name) && name !== 'preflight') || SKIP.includes(name)) continue;
     console.log(`\n=== ${name}  [${ids.join(', ') || 'no row'}]  ${what}`);
     const a = (await ask('Enter = start, s = skip, q = finish:')).toLowerCase();

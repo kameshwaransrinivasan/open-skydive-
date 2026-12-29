@@ -54,7 +54,7 @@ const ramFreeMB = () => Math.round(freemem() / 1048576);
 const vramMB = () => { const r = spawnSync('nvidia-smi', ['--query-gpu=memory.used', '--format=csv,noheader,nounits'], { encoding: 'utf8' }); return Number(r.stdout.trim()) || null; };
 const median = (xs: number[]) => { const s = [...xs].sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : 0; };
 /** Any quoted text that is not about our fixture window is replaced: captions name the window in front, which could be the owner's. */
-const redact = (s: string) => s.replace(/"([^"]*)"/g, (m, q: string) => (q.includes(TITLE) || /^(?:Name|Notes|Apply|hello[\w ]*)$/i.test(q) ? m : '"[other]"')).slice(0, 600);
+const redact = (s: string, max = 600) => s.replace(/"([^"]*)"/g, (m, q: string) => (q.includes(TITLE) || /^(?:Name|Notes|Apply|hello[\w ]*)$/i.test(q) ? m : '"[other]"')).slice(0, max);
 
 // ---------- network: every destination this process connects to ----------
 const destinations: string[] = [];
@@ -177,7 +177,7 @@ function counting(inner: Adapter, on: { before?: (req: ChatRequest, s: Sent) => 
     async *stream(req) {
       const kind = req.system.startsWith('You compare two screenshots') || req.system.startsWith('You find windows in screenshots') || req.system.startsWith('You look at one screenshot') ? 'compare' : req.system.startsWith('You check whether a computer task is finished') ? 'check' : req.system.startsWith('Direct.') ? 'direct' : 'plan';
       const lastText = (req.messages.at(-1) as { text?: string })?.text ?? '';
-      const s: Sent = { n: sent.length + 1, at: Date.now(), kind, forwarded: false, images: req.messages.reduce((t, m) => t + (m.role === 'user' ? m.images?.length ?? 0 : 0), 0), messages: req.messages.length, priorCaptions: req.messages.slice(0, -1).map((m) => redact((m as { text: string }).text.split('\n').at(-1) ?? '')), lead: redact(lastText.split('\n\n')[0]), reply: '', endedAt: 0, aborted: false };
+      const s: Sent = { n: sent.length + 1, at: Date.now(), kind, forwarded: false, images: req.messages.reduce((t, m) => t + (m.role === 'user' ? m.images?.length ?? 0 : 0), 0), messages: req.messages.length, priorCaptions: req.messages.slice(0, -1).map((m) => redact((m as { text: string }).text.split('\n').at(-1) ?? '')), lead: redact(lastText.split('\n\n')[0], 6000), reply: '', endedAt: 0, aborted: false };
       sent.push(s);
       try {
         await on.before?.(req, s); if (req.signal?.aborted) { s.aborted = true; return; }

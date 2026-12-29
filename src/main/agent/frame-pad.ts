@@ -146,6 +146,30 @@ export function unpadBox(b: [number, number, number, number], p: Pick<Padded, 'p
   return [m(b[0], p.outWidth, p.width), m(b[1], p.outHeight, p.height), m(b[2], p.outWidth, p.width), m(b[3], p.outHeight, p.height)];
 }
 
+/**
+ * Screen-change reading (agent/changes.ts): the part of a frame where the change is (the window now in front, a dialog, an
+ * open menu), cut out and enlarged so that its text spans more of the model's image patches. In a 1024-px frame of a
+ * 1920-px screen, 9-pt text is about 6 px tall; enlarged 2-3x (bilinear) it becomes legible to a 2B vision model. Nothing is
+ * added that the frame does not hold (masked password fields stay black). `box` is [x, y, w, h] as fractions of the frame.
+ */
+export function cropFrame(img: ImagePart, box: [number, number, number, number], o: { maxEdge?: number; maxScale?: number; margin?: number } = {}): ImagePart {
+  const src = decodeFrame(img), maxEdge = o.maxEdge ?? 1024, maxScale = o.maxScale ?? 3, m = o.margin ?? 0.01;
+  const x0 = Math.max(0, Math.floor((box[0] - m) * src.width)), y0 = Math.max(0, Math.floor((box[1] - m) * src.height));
+  const x1 = Math.min(src.width, Math.ceil((box[0] + box[2] + m) * src.width)), y1 = Math.min(src.height, Math.ceil((box[1] + box[3] + m) * src.height));
+  const cw = x1 - x0, ch = y1 - y0;
+  if (cw < 8 || ch < 8) throw new Error('the region to read is too small or off the frame');
+  const k = Math.max(1, Math.min(maxScale, maxEdge / Math.max(cw, ch))), W = Math.round(cw * k), H = Math.round(ch * k), data = new Uint8Array(W * H * 3);
+  for (let y = 0; y < H; y++) {
+    const sy = Math.min(ch - 1, Math.max(0, (y + 0.5) / k - 0.5)), ya = Math.floor(sy), yb = Math.min(ch - 1, ya + 1), fy = sy - ya;
+    for (let x = 0; x < W; x++) {
+      const sx = Math.min(cw - 1, Math.max(0, (x + 0.5) / k - 0.5)), xa = Math.floor(sx), xb = Math.min(cw - 1, xa + 1), fx = sx - xa;
+      const p = (xx: number, yy: number, c: number) => src.data[((y0 + yy) * src.width + x0 + xx) * 3 + c];
+      for (let c = 0; c < 3; c++) data[(y * W + x) * 3 + c] = Math.round((p(xa, ya, c) * (1 - fx) + p(xb, ya, c) * fx) * (1 - fy) + (p(xa, yb, c) * (1 - fx) + p(xb, yb, c) * fx) * fy);
+    }
+  }
+  return { mediaType: 'image/png', base64: encodePng({ width: W, height: H, data }).toString('base64'), width: W, height: H };
+}
+
 /** Decodes a frame: baseline JPEG, or an 8-bit RGB PNG as encodePng writes it (filter 0 rows). Anything else throws. */
 export function decodeFrame(img: ImagePart): Rgb {
   const buf = Buffer.from(img.base64, 'base64');

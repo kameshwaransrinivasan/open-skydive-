@@ -1,5 +1,7 @@
 import type { UiElement, WindowInfo } from '../../shared/types';
 import type { Frame } from './desktop';
+import { popupLines, type DialogInfo } from '../windows/dialogs';
+import { lifeLine, type LifeEvent } from '../windows/lifecycle';
 
 /**
  * System prompts written for Qwen3.5-2B. Measured on this computer (docs/MODEL_COMPATIBILITY_REPORT.md): a command menu with
@@ -57,7 +59,8 @@ ${rules}
 - Write only the next commands you are sure of (at most 6). ${o.oneApp ? 'You can only work inside the window that is in front.' : 'The window you need is usually already in front: do not open or focus it again. To open an app use open, never the Start menu.'}
 - To change the text in a field use set with the field's number, like the example; type only adds text at the cursor.${o.oneApp ? '' : '\n- New words from the person continue the same task in the same app and tab. To visit a website in the browser that is already open, use go, e.g. go "youtube.com"; do not open the browser again.'}
 - Do not write done in the same reply as an action: you will see the screen again first. Write done only when the screen shows the result.
-- Never send, delete, buy or post anything the person did not ask for.${o.remember ? '\n- remember only when the person asks you to remember something.' : ''}
+- Never send, delete, buy or post anything the person did not ask for.
+- When a popup is on screen, never press its buttons unless the person said which one; explain it with ask. When the person names a button, click it. After the popup they answered is gone, write done unless they asked for more. Never enter product keys, never bypass activation, never choose Don't Save by yourself.${o.remember ? '\n- remember only when the person asks you to remember something.' : ''}
 Example (for a different screen):
 set #9 "Chennai"
 click #12
@@ -89,7 +92,7 @@ export function elementLines(elements: UiElement[], max: number): string[] {
 
 export interface TurnContext { startedAt?: number; task: string; updates: string[];
   /** TaskContext.promptBlock(): segments, corrections, actions, app. When given it replaces the plain list of updates. */ context?: string;
-  /** resolve.ts `hintBlock`: checked candidate commands for the newest instruction on this screen ('' when none). */ hints?: string; turn: number; frame: Frame; windows: WindowInfo[]; active: WindowInfo | null; elements: UiElement[]; truncated: boolean; results: string[]; notes: string[]; history: string[]; compact: boolean }
+  /** resolve.ts `hintBlock`: checked candidate commands for the newest instruction on this screen ('' when none). */ hints?: string; /** The dialog the person faces (windows/dialogs.ts) and app lifecycle events since the last look. */ popup?: DialogInfo | null; life?: LifeEvent[]; turn: number; frame: Frame; windows: WindowInfo[]; active: WindowInfo | null; elements: UiElement[]; truncated: boolean; results: string[]; notes: string[]; history: string[]; compact: boolean }
 export function turnPrompt(x: TurnContext): string {
   const out = [`Task: ${x.task}`];
   if (x.context) out.push(x.context);
@@ -101,8 +104,42 @@ export function turnPrompt(x: TurnContext): string {
   out.push(`Step ${x.turn}. Screen seen at ${hhmmss}${x.startedAt ? `, ${Math.max(0, Math.round((x.frame.at - x.startedAt) / 1000))} s into the task` : ''}. Active window: ${x.active ? `"${x.active.title}" (${x.active.process})` : 'none'}`);
   const others = x.windows.filter((w) => w.hwnd !== x.active?.hwnd).slice(0, x.compact ? 6 : 14); if (others.length) out.push(`Other open windows: ${others.map((w) => `"${w.title.slice(0, 60)}" (${w.process}${w.minimized ? ', minimised' : ''})`).join(', ')}`);
   const els = elementLines(x.elements, x.compact ? LIST_CAP : 130); out.push(els.length ? `Controls in the active window:\n${els.join('\n')}${x.truncated || els.length < x.elements.length ? '\n(more controls exist; scroll or use the screenshot)' : ''}` : 'The active window lists no controls. Use the screenshot.');
+  if (x.life?.length) out.push(`Since the last look:\n${x.life.slice(-8).map((e) => `- ${lifeLine(e)}`).join('\n')}`);
+  if (x.popup) {
+    // Button numbers are the active window's control numbers only when the popup IS the active window.
+    const same = x.popup.hwnd === x.active?.hwnd;
+    out.push(popupLines(x.popup, same));
+    // The person named one of the popup's buttons in their newest words: that is their decision, so it is the next command.
+    const newest = (x.updates.at(-1) ?? x.task).toLowerCase(), chosen = x.popup.buttons.find((b) => b.name.length > 1 && newest.includes(b.name.toLowerCase()));
+    if (chosen) out.push(`The person chose "${chosen.name}" on this popup. ${same ? `Write: click #${chosen.index}` : `Bring the popup to the front and click "${chosen.name}".`}`);
+    else if (/\b(?:close|moodu)\b/.test(newest) && /\b(?:popup|pop-up|dialog|wizard)\b/.test(newest)) { const c = x.popup.buttons.find((b) => /^(?:close|cancel)$/i.test(b.name)); if (c) out.push(`The person asked to close this popup. ${same ? `Write: click #${c.index}` : `Click its "${c.name}" button.`}`); }
+  }
   out.push(x.results.length ? `What happened:\n${x.results.slice(-10).map((r) => `- ${r}`).join('\n')}` : 'Nothing has been done yet.');
   if (x.hints) out.push(x.hints);
   out.push('Next commands:');
   return out.join('\n\n');
+}
+
+/** Explaining a popup to the person (orchestrator.explainPopup): grounded only in the dialog's own text. */
+export const DIALOG_SYSTEM = `You explain a popup window on the person's Windows computer to them. Use ONLY the facts given: the app, the popup's title, its text and its buttons. Do not add facts that are not there.
+Rules:
+- Say which app showed the popup and what the popup says, in simple words.
+- Say what the important buttons do.
+- Give the suggested next step, as given.
+- End with one short question asking what the person wants you to do.
+- Never say the software is fake, pirated, cracked or counterfeit. Never suggest product keys, activators or bypassing activation. Never tell them to discard unsaved work.
+- Write plain sentences (at most 6), no commands, no lists, no headings.
+Tanglish means TAMIL words written in English letters, mixed with English words. It is not Hindi: never use Hindi words like hai, ka, mein, nahi, aur, kya.
+Tamil words to use in Tanglish: oru, indha, irukku, vandhirukku, solludhu, pannina, aagum, pannanum, enna, sollunga.`;
+export function dialogExplainText(d: DialogInfo, task: string, tanglish: boolean): string {
+  return `${tanglish ? 'Reply in Tanglish (Tamil written in English letters, mixed with English words), like the person does.' : 'Reply in English.'}
+The person asked: "${task.slice(0, 200)}"
+App: ${d.app}${d.owner ? ` (window "${d.owner.title.slice(0, 80)}")` : ''}
+Popup title: "${d.title || '(untitled)'}"
+Kind: ${d.categoryLabel}
+Popup text: ${d.message ? `"${d.message.slice(0, 900)}"` : '(could not be read)'}
+Buttons: ${d.buttons.length ? d.buttons.map((b) => `"${b.name}" = ${b.meaning}`).join('; ') : '(none read)'}
+Suggested next step: ${d.recommended}
+${d.category === 'activation' ? 'Say only what the popup itself says about activation; do not guess why, and do not judge the copy.\n' : ''}End with a question${tanglish ? ' such as "Enna pannanum?"' : ' such as "What would you like me to do?"'}.
+Your explanation:`;
 }

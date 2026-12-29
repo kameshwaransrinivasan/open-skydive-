@@ -1,50 +1,62 @@
 # Security and privacy
 
-_Updated for 0.3.0 (27 December 2026): the only model is Qwen3.5-2B in Ollama on this computer; there is no cloud model and no speech-to-text._
+_Updated 29 December 2026 (branch `spidy-final-gap-closure`). The only model is Qwen3.5-2B in Ollama on this computer. Speech is recognised by the owner's existing Parakeet Tamil Kili engine, also on this computer. There is no cloud model, no text-to-speech, no separate wake-word engine, and no REA or Craft Anything._
 
 ## What leaves the computer
 
 | Data | Goes to | When |
 |---|---|---|
-| A picture of the display or one window, control names and values, window titles, your instruction, custom instructions, remembered preferences | **Qwen3.5-2B in Ollama on this computer.** The address must be 127.0.0.1, localhost or [::1]; any other address, any other provider and any cloud tag are refused in code (`providers/index.ts` `assertQwen`). | Once per planning turn during a task, and once for the final check |
-| Your voice | **Nobody.** There is no speech-to-text. The wake-word engine listens for "Spidy" / "Hey Spidy" on this computer and produces no text. | — |
-| Pictures you attach in the panel | Qwen3.5-2B on this computer, with that instruction. JPEG at most 1600 px; photo metadata removed. | When you send them |
-| What REA found | Qwen3.5-2B on this computer, if it is set up | During an investigation |
-| Rebuild request and Craft's study | Craft Anything's builder, which SPIDY sets to Qwen3.5-2B through Ollama on this computer (`http://127.0.0.1:11434/v1`); cloud builders are turned off in SPIDY's private Craft settings | During a rebuild, after you agree |
-| A website you ask REA to investigate | That website, loaded in a private headless browser | After you agree |
-| Engine downloads | nodejs.org and github.com, pinned versions, SHA-256 checked | When you install REA or Craft Anything |
+| A picture of the display or one window (password fields blacked out), control names and values, window titles, popup text, your instruction, custom instructions, remembered preferences | **Qwen3.5-2B in Ollama on this computer.** The address must be 127.0.0.1, localhost or [::1]. Any other address, provider or cloud tag is refused in code (`providers/index.ts` `assertQwen`). The earlier/current frame comparison and the screen-change readings are refused for a non-local address (unit-tested). | Each planning turn, each comparison or reading after a screen change, each popup explanation, and the final check |
+| Your voice | **Nobody.** Parakeet runs as a local sidecar (`C:\SPIDY-STT`) and returns text to SPIDY over a local pipe. | While the microphone is on |
+| Pictures you attach in the panel | Qwen3.5-2B on this computer, with that instruction. JPEG at most 1600 px, with photo metadata removed. | When you send them |
+| Web pages | Only the sites you ask SPIDY to open, in your own browser | When a task opens them |
 
-There is no telemetry. Nothing is sent to SPIDY's makers. Nobody trains a model on your data: Qwen3.5-2B runs on this computer and SPIDY COMPUTER trains nothing. A unit test (`U-privacy`) fails if any network host other than this computer or the pinned downloads appears in the source.
+**No telemetry.** Nothing is sent to SPIDY's makers, and SPIDY trains nothing. A unit test (`U-privacy`) fails if any `http(s)://` host appears in the source other than this computer and an allowlist: `nodejs.org` and `github.com` (left from the removed engine downloads; nothing in `src/` contacts them now) and `example.com` (a sample address in the model's instructions). Site names such as youtube.com, used when you ask to open a site, are opened in your browser only on request.
+
+`tests/integration/privacy-audit.test.ts` recorded every connection during a session with screen capture, the observer and a local Qwen request. All went to 127.0.0.1, and the data folder held no pictures or audio (see `docs/FINAL_PERFORMANCE_REPORT.md`).
 
 ## Stored on this computer
 
 | What | Where | Notes |
 |---|---|---|
 | Settings | `%APPDATA%\SPIDY COMPUTER\settings.json` | No keys. One model: Qwen3.5-2B. |
-| Session history | `sessions/` | Text: instructions, their source (typed or SPIDY link), steps. Unencrypted; delete under Sessions. With history off, sessions are kept in memory only. |
-| Memory | `memory.json` | Text preferences only, added when you ask it to remember. Passwords, one-time codes, PINs, card and account numbers and keys are refused (also in Tamil: கடவுச்சொல்). Edit, delete or reset in Settings › Memory. |
-| Screen frames | **Not stored** | In memory only |
-| Pictures you attach | **Not stored** | In memory for that task; history records only how many |
-| Microphone audio | **Not stored** | Only the wake-word engine hears it, in memory |
-| API keys | **None stored by 0.3.0** | Keys saved by earlier versions for removed models stay in Windows Credential Manager untouched; the start-up notice says so |
+| Session history | `sessions/` | Text only: instructions, their source, steps. Unencrypted; delete under Sessions. With history off, sessions stay in memory only. |
+| Memory | `memory.json` | Text preferences, added only when you ask. Passwords, one-time codes, PINs, card and account numbers and keys are refused (also in Tamil: கடவுச்சொல்). |
+| Screen frames | **Not stored** | Kept in memory in a ring capped at 8 MB, and emptied on Stop |
+| Pictures you attach | **Not stored** | Kept in memory for that task only |
+| Microphone audio | **Not stored** | Parakeet reads it in memory |
+| Wake-word event logs (testing only) | `test-results/` | Only with `SPIDY_WAKE_EVENTS` set in a test run: transcript text and timing, no audio |
 | SPIDY link token | `spidy-link.token` | Random; required for every pipe request |
 
 ## Controls
 
-- **Consent.** Screen, control and microphone are off until you turn them on. They are enforced in the main process and the browser layer, not just the interface. Without microphone consent the wake word does not start, and muting pauses it.
-- **You have priority.** Mouse or keyboard input that is not SPIDY's own cancels the current action and releases held keys. Esc twice, Stop, the stop shortcut (Ctrl+Alt+Backspace), the tray, and typing "stop / niruthu / நிறுத்து" all stop. If Windows removes the input hooks, the task stops.
-- **Keep Focus** exempts only SPIDY's own windows (by process id) from takeover. Esc twice still works there.
-- **Confirmation** before sending, posting, deleting, paying, signing in, account changes, terminal commands and rebuilds; before Enter in a web form field (not the address, search or find box), common send shortcuts (Ctrl+Enter, Alt+S, Ctrl+Shift+Enter) and delete shortcuts in messaging apps and browsers; before typing a card, Aadhaar or IBAN-like number you did not give; before opening a web address you did not name, starting an email, investigating a website, a click where no named control is, and a drag that ends at a bare screen position. Risk is recognised from English, Tamil and Tanglish words on the control and in the window. No answer within 60 s counts as no.
-- **Passwords.** Never read, typed into or clicked, and blacked out in pictures (when the app marks the field for accessibility).
-- **Untrusted content.** Text on screen, in documents or on websites is data. The prompt says so, and the gate judges each command itself, so on-screen text can raise the risk but never lower it or override your instruction.
-- **Model output.** Thinking text is removed before parsing, and a looping, endless or over-long answer is stopped before it can act again (`providers/guard.ts`).
-- **Wake word is not authentication.** "Hey Spidy" only opens the panel. Requests over the SPIDY link are not owner authentication either.
-- **Pages** are sandboxed, with no Node access, a strict content policy, and a list of calls each window may make.
-- **Engines** are downloaded over https at pinned versions, with SHA-256 checks for Craft and Node.
+- **Consent.** Screen, control and microphone are off until you turn them on, and this is enforced in the main process.
+- **You have priority.** Mouse or keyboard input that is not SPIDY's own cancels the current action and releases held keys. All of these stop the task:
+  - pressing Esc twice;
+  - Stop;
+  - the stop shortcut (Ctrl+Alt+Backspace);
+  - the tray;
+  - saying or typing "stop", "niruthu" or "நிறுத்து".
+
+  If Windows removes the input hooks, the task stops. Measured worst-case Stop latency under load is 4.4 ms (`docs/FINAL_PERFORMANCE_REPORT.md`).
+- **Fail closed** (`agent/decide.ts`). Each of these needs your OK:
+  - an unnamed control;
+  - a click on a bare window, pane or page area;
+  - a control of an app Windows cannot identify;
+  - any dialog button other than Cancel, Close, Help, Back, Minimize/Maximize/Restore or Details.
+
+  Send, delete, pay, submit, publish and sharing always ask. So do signing in, account changes, terminal commands, Enter in a web form, and send or delete shortcuts. Risk is recognised from English, Tamil and Tanglish words. No answer within 60 s counts as no.
+- **Approval binding** (`agent/approval.ts`). An OK covers one exact action: the task, the window (handle, process, class, position), the control and the screen state. It expires after 60 s. SPIDY reads the screen again right after the OK; if anything changed, nothing runs and it asks again. A step that needs an OK also waits until the spoken sentence is final, never acting on a partial transcript.
+- **Popups** (`windows/dialogs.ts`). SPIDY reads a popup's text and buttons and explains them using only that text. It presses only the button you name. It never enters product keys, never works around licensing activation, never purchases, and never discards unsaved work without your OK.
+- **Passwords.** Never read, typed into or clicked. Blacked out in every picture: before each change frame is captured, a quick password-only search runs, and the full read runs if that search fails.
+- **Untrusted content.** Text on screen, in documents or on websites is treated as data. It can raise the risk of a step but never lower it or override your instruction.
+- **Model output.** Thinking text is removed before parsing. A looping, endless or over-long answer is stopped (`providers/guard.ts`). A step whose result could not be confirmed is recorded as unverified, never as done.
+- **The wake word is not authentication.** "Spidy" or "Hey Spidy" only opens a voice session. "Dey Spidy" and talking about SPIDY ("Spidy should …") do not.
+- **Pages** are sandboxed: no Node access, a strict content policy, and a fixed list of calls each window may make.
 
 ## Known limits
 
-- The risk check is word-based (English plus Tamil and Tanglish stems). An icon-only button, or a name in another language, may not be recognised. Watch tasks that matter.
-- SPIDY cannot see or control apps running as administrator, the sign-in screen or UAC prompts (Windows' own protection).
-- Craft Anything lets its builder run commands in its project folder.
-- Owner voice verification and PIN protection belong to SPIDY Brain, which is not on this computer. SPIDY COMPUTER does not claim to protect owner-only data on its own.
+- The risk check is word-based (English, Tamil and Tanglish stems). Unnamed controls now ask, but a control with a misleading name in another language may not be recognised.
+- SPIDY cannot see or control apps running as administrator, the sign-in screen or UAC prompts. This is Windows' own protection.
+- A popup from an app in the background is noticed only once that app is in front.
+- Owner voice verification and PIN protection belong to SPIDY Brain, which is deferred and not on this computer.
