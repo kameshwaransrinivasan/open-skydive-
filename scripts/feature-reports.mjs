@@ -97,9 +97,9 @@ const S = {
 for (const r of rows) if (!S[r.id]) throw new Error(`no Skydive evidence entry for ${r.id}`);
 
 const live = (r) => r.status === 'VERIFIED' ? 'Done: real execution on this computer (see Test Evidence)' : `Needed: ${r.gap.replace(/\*\*/g, '') || 'see matrix'}`;
-const connected = (r) => r.id === 'SCR-02' ? 'Partly: continuous capture feeds the agent one picture per turn; the Live API path is evaluation-only' : 'Yes';
+const connected = (r) => r.id === 'SCR-02' ? 'Yes, as timestamped screenshots through the local Ollama (the earlier and current frames reach the planning turn); not native video input' : 'Yes';
 const esc = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
-const today = '23 December 2026';
+const today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 const counts = rows.reduce((a, r) => ((a[r.status] = (a[r.status] ?? 0) + 1), a), {});
 const totals = ['VERIFIED', 'TESTED', 'IMPLEMENTED', 'IN PROGRESS', 'NOT STARTED', 'BLOCKED'].map((k) => `${k} ${counts[k] ?? 0}`).join(' · ');
 
@@ -143,8 +143,8 @@ ${rows.map((r) => `| ${r.id} | ${r.feature} | ${esc(S[r.id][1])} | ${esc(r.sourc
 ## The critical gaps
 
 ${rows.filter((r) => r.status === 'BLOCKED').map((r) => `- **${r.id} ${r.feature}: BLOCKED.** ${esc(r.gap)}`).join('\n')}
-- **No feature is missing an implementation.** Every row has real source code connected to the agent. SCR-02 is connected only in part, as described above.
-- **What most TESTED rows need to become VERIFIED** is a live run that only the owner can provide: speaking into the microphone, physically pressing keys or moving the mouse, or a Gemini key. See \`VOICE_AND_WAKEWORD_TEST_PLAN.md\` and TEST_REPORT "Tests for you".
+- **Rows without a finished implementation:** ${rows.filter((r) => ['NOT STARTED', 'IN PROGRESS'].includes(r.status)).map((r) => r.id).join(', ') || 'none (by matrix status)'}. This line is computed from the matrix, not asserted.
+- **What most TESTED rows need to become VERIFIED** is a live run that only the owner can provide: speaking into the microphone, physically pressing keys or moving the mouse, or a second display. See \`VOICE_AND_WAKEWORD_TEST_PLAN.md\` and TEST_REPORT "Tests for you".
 `);
 
 writeFileSync('docs/TEST_PLAN_ALL_82.md', `# Test plan: all 82 features
@@ -158,7 +158,7 @@ ${rows.map((r, n) => `## TC-${String(n + 1).padStart(3, '0')} · ${r.id} ${r.fea
 | Test ID | TC-${String(n + 1).padStart(3, '0')} |
 | Feature ID | ${r.id} |
 | Objective | ${esc(S[r.id][0])} |
-| Preconditions | SPIDY COMPUTER built (\`npm run build\`); ${/VOI|CTRL-08|TXT-03|TXT-04|COL-05/.test(r.id) ? 'SPIDY-STT and SPIDY-WakeWord venvs present; microphone consent' : /CMP|CTRL-0[2-5]|SAF-0[2348]|SCR/.test(r.id) ? 'screen and control consent; the computer idle (the tests move the real mouse)' : 'a fresh test profile (SLIPSTREAM_DATA)'}${/model|Live with a model|0\.1\.0 E2E/i.test(r.gap + r.test) ? '; a model (Ollama qwen3-vl:2b or Gemini)' : ''} |
+| Preconditions | SPIDY COMPUTER built (\`npm run build\`); ${/VOI|CTRL-08|TXT-03|TXT-04|COL-05/.test(r.id) ? 'the Parakeet STT environment (C:\\SPIDY-STT) present; microphone consent' : /CMP|CTRL-0[2-5]|SAF-0[2348]|SCR/.test(r.id) ? 'screen and control consent; the computer idle (the tests move the real mouse)' : 'a fresh test profile (SLIPSTREAM_DATA)'}${/model|Live with a model|0\.1\.0 E2E/i.test(r.gap + r.test) ? '; Qwen3.5-2B (qwen3.5:2b-q4_K_M) running in the local Ollama' : ''} |
 | Procedure | Run the automated test named under Evidence${r.status !== 'VERIFIED' ? `, then the live step: ${esc(r.gap.replace(/\*\*/g, '') || 'see matrix')}` : ''} |
 | Expected result | ${esc(r.source.split(' — ')[1] ?? r.source)} |
 | Actual result | ${r.status === 'VERIFIED' ? 'As expected, on real Windows input, screen and engines' : r.status === 'TESTED' ? 'As expected in the automated tests; the live step is not yet done' : 'Not achievable yet; see Defect'} |

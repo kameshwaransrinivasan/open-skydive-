@@ -31,7 +31,14 @@ const SHELL_DANGER = /\b(?:rm\s+-\w*[rf]|rmdir|rd\s+\/s|del\s|erase\s|remove-ite
 export interface GateContext { guide: boolean; elements: UiElement[]; processName: string; windowTitle: string; task: string; private: boolean; ownWindow?: boolean;
   /** The person's own words in this task (task and follow-ups), to judge whether a web address came from them or from the screen. */
   words?: string; /** A coordinate click that hits no known control: nothing tells what it would press. */ unnamed?: boolean;
-  /** The page address in front, when known: a channel or video address may repeat it. */ url?: string }
+  /** The page address in front, when known: a channel or video address may repeat it. */ url?: string;
+  /** Windows could not say which application is in front (no window, or one without a process): its controls are unknown. */ unidentified?: boolean;
+  /** Window class of the window in front: "#32770" is a Windows dialog box. */ windowClass?: string }
+/** Roles a person presses. With no accessible name, nothing says what pressing one would do. */
+const PRESSABLE = new Set(['Button', 'SplitButton', 'Hyperlink', 'MenuItem', 'ListItem', 'TreeItem', 'TabItem', 'CheckBox', 'RadioButton', 'Custom', 'Image', 'Group', 'Pane', 'DataItem', 'MenuBar', 'ToolBar']);
+/** Dialog buttons that only close, go back or show more. Every other dialog button answers the dialog. */
+const DIALOG_HARMLESS = /^(?:cancel|close|help|back|<\s*back|minimi[sz]e|maximi[sz]e|restore|more (?:info|information|details)|(?:show|hide) details|details)$/i;
+const isDialog = (x: GateContext) => x.windowClass === '#32770';
 const BROWSER = /^(?:chrome|msedge|firefox|brave|opera|vivaldi|arc|iexplore)$/i;
 /** Card numbers, Aadhaar-style 12-digit ids, IBAN-like strings: typed private data deserves a look first. */
 const PRIVATE_NUMBER = /\b(?:\d[ -]?){13,19}\b|\b\d{4}\s?\d{4}\s?\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/;
@@ -55,6 +62,8 @@ export function gate(c: Command, x: GateContext): Verdict {
   switch (c.op) {
     case 'click': case 'move': case 'drag': {
       if (c.op === 'move') return allow;
+      // An application Windows cannot name: none of its controls can be judged, so nothing in it is pressed unasked.
+      if (x.unidentified && !x.ownWindow) return confirm(`${c.op === 'drag' ? 'Drag' : 'Click'} in a window Windows could not identify.`, 'is in an application whose controls cannot be checked, so it could be a Send, Delete or Buy button');
       const ends = c.op === 'drag' ? [c.from, c.to] : [c.at];
       for (const t of ends) {
         // A click by coordinates is judged by the smallest control under it.
@@ -63,6 +72,10 @@ export function gate(c: Command, x: GateContext): Verdict {
         if (!e) continue;
         const r = riskOf(e.name) ?? (e.role === 'Button' && /^(?:ok|yes|confirm|continue|replace|overwrite)$/i.test(e.name.trim()) ? dialogRisk() : null);
         if (c.op === 'click' && r && ['Button', 'Hyperlink', 'MenuItem', 'ListItem', 'SplitButton', 'CheckBox', 'Custom', 'Group', 'Image'].includes(e.role)) return confirm(`Click “${e.name}” in ${x.windowTitle || 'this window'}.`, r);
+        // Fail closed: a control with no accessible name could be Send, Delete or Pay. Finding the element is not knowing it.
+        if (c.op === 'click' && !e.name.trim() && PRESSABLE.has(e.role)) return confirm(`Click an unnamed ${e.role} in ${x.windowTitle || 'this window'}.`, 'has no name to check first, so it could be a Send, Delete or Buy button');
+        // A dialog box: only buttons that close it or show more are pressed unasked; any other button answers it.
+        if (c.op === 'click' && isDialog(x) && ['Button', 'SplitButton', 'Hyperlink', 'CheckBox', 'RadioButton'].includes(e.role) && !DIALOG_HARMLESS.test(e.name.trim())) return confirm(`Click “${e.name.trim()}” in the dialog “${x.windowTitle || 'dialog'}”.`, 'answers a dialog box, and what it agrees to cannot be checked by name');
       }
       if (c.op === 'drag' && ends.some((t) => 'el' in t && /recycle bin|trash/i.test(el(t.el)?.name ?? ''))) return confirm('Drag into the Recycle Bin.', 'may remove something');
       if (c.op === 'drag' && ends.some((t) => !('el' in t))) return confirm('Drag between screen positions that are not named controls.', 'can move or drop something where it cannot be seen what it is');
@@ -73,6 +86,7 @@ export function gate(c: Command, x: GateContext): Verdict {
     case 'type': case 'set': {
       const n = c.op === 'set' ? c.el : c.el, e = el(n); if (n !== undefined && !e) return missing(n);
       if (e?.password || (n === undefined && x.elements.some((q) => q.focused && q.password))) return { kind: 'refuse', why: 'That is a password field. The person has to fill it in.' };
+      if (x.unidentified && !x.ownWindow) return confirm(`Type “${c.text.slice(0, 60)}” into a window Windows could not identify.`, 'goes to an application that cannot be checked first');
       if (n !== undefined && e && NOT_A_FIELD.has(e.role)) {
         const same = x.elements.findIndex((q) => q.role === 'Edit' && !q.password && q.name.trim().replace(/[:*]+$/, '').toLowerCase() === e.name.trim().replace(/[:*]+$/, '').toLowerCase());
         return { kind: 'refuse', why: `#${n} is a ${e.role}, not a field, so it cannot hold text.${same >= 0 ? ` The field with that name is #${same}.` : ''}` };
@@ -92,6 +106,14 @@ export function gate(c: Command, x: GateContext): Verdict {
       if ((has('ctrl', 'd') || has('ctrl', 'del') || has('ctrl', 'shift', 'del')) && (MESSAGING.test(`${x.processName} ${x.windowTitle}`) || BROWSER.test(x.processName))) return confirm(`Press ${c.keys} in ${x.windowTitle || 'this window'}.`, 'may delete or discard something');
       if (x.private && (k.includes('win') || has('alt', 'tab') || has('alt', 'shift', 'tab') || has('alt', 'esc') || has('ctrl', 'esc') || has('ctrl', 'shift', 'esc'))) return { kind: 'refuse', why: ONE_APP };
       if (has('win', 'r') || has('win', 'x') || has('win', 'l') || has('ctrl', 'alt', 'del')) return { kind: 'refuse', why: 'That shortcut is not allowed. Use open "Name" for apps and settings.' };
+      const activates = k.includes('enter') || has('space');
+      if (activates && x.unidentified && !x.ownWindow) return confirm(`Press ${c.keys} in a window Windows could not identify.`, 'presses whatever has the focus in an application that cannot be checked');
+      if (activates) {
+        // Enter or Space presses the focused control: judged like a click on it.
+        const f = x.elements.find((e) => e.focused);
+        if (f && !f.name.trim() && ['Button', 'SplitButton', 'Hyperlink', 'MenuItem', 'ListItem', 'Custom', 'Image'].includes(f.role)) return confirm(`Press ${c.keys} on an unnamed ${f.role}.`, 'presses a control with no name to check first, so it could be a Send, Delete or Buy button');
+        if (isDialog(x) && (!f || (['Button', 'SplitButton', 'Hyperlink'].includes(f.role) && !DIALOG_HARMLESS.test(f.name.trim())))) return confirm(`Press ${c.keys} in the dialog “${x.windowTitle || 'dialog'}”${f ? ` on “${f.name.trim()}”` : ''}.`, 'answers a dialog box, and what it agrees to cannot be checked by name');
+      }
       if (k.includes('enter')) {
         if (TERMINAL.test(x.processName)) return confirm('Press Enter in the terminal.', 'runs the typed command');
         const f = x.elements.find((e) => e.focused), r = f ? riskOf(f.name) : null;
@@ -137,9 +159,11 @@ export function evidencedUrl(url: string, elements: UiElement[], currentUrl?: st
   return !!handle && elements.some((e) => e.name.toLowerCase().split(/[\s•·]+/).includes(handle));
 }
 
+const CONTAINER = new Set(['Document', 'Window', 'Pane', 'TitleBar']);
 /** The smallest known control that contains a point: names a coordinate click so the gate can judge it. */
 export function elementAt(elements: UiElement[], x: number, y: number): number {
   let best = -1, area = Infinity;
-  elements.forEach((e, i) => { const [a, b, w, h] = e.rect; if (e.role !== 'Document' && x >= a && y >= b && x < a + w && y < b + h && w * h < area && (e.role !== 'Text' || best < 0)) { best = i; area = w * h; } });
+  // A window, pane or page is a container, not the thing pressed: a point that hits only a container stays unnamed (fail closed).
+  elements.forEach((e, i) => { const [a, b, w, h] = e.rect; if (!CONTAINER.has(e.role) && x >= a && y >= b && x < a + w && y < b + h && w * h < area && (e.role !== 'Text' || best < 0)) { best = i; area = w * h; } });
   return best;
 }

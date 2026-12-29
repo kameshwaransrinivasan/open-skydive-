@@ -314,3 +314,74 @@ test('Scenario 3: "Google open pannu" then "YouTube open pannu" updates the task
   const w = makeW({ mode: 'push' }); await say(w.v, 1, 'Google open pannu.'); await say(w.v, 2, 'Google vendam, YouTube open pannu.');
   expect(w.v.task.current()).toMatch(/YouTube open pannu/); expect(w.v.task.personWords()).not.toMatch(/google/i);
 });
+
+test('Phase 4: tentative words in a partial never execute; only committed or final text does, and a revised final wins', async () => {
+  const { agent, v } = make();
+  await v.handle(partial(1, 'Chrome open pannu'));
+  expect(agent.calls).toEqual([]);
+  // The engine revised the utterance before committing it: only the final words are acted on, once.
+  await v.handle(final(1, 'Notepad open pannu'));
+  expect(agent.calls).toEqual(['early Notepad', 'instruct Notepad open pannu']);
+  await v.handle(final(1, 'Notepad open pannu')); expect(agent.calls).toHaveLength(2);
+});
+test('Phase 4: a sensitive clause in a committed stable prefix still waits for the final, while a safe clause before it may start', async () => {
+  const { agent, v } = make();
+  await v.handle(commit(1, 'Gmail open pannu, mail anuppu'));
+  expect(agent.calls.some((c) => /anuppu/.test(c))).toBe(false);
+  await v.handle(final(1, 'Gmail open pannu, mail anuppu'));
+  expect(agent.calls.filter((c) => /anuppu/.test(c))).toHaveLength(1);
+});
+
+test('Phase 4: "Dey Spidy" heard as "ஏய் Spidy" in an early partial does not wake; the final decides (owner recording 20261210_201719)', async () => {
+  const { agent, v, ignored, sessions } = makeW();
+  // The real event order of the recording: partial "ஏய், spidey இன்னைக்கு." → commit "ஏய்," → final "டேய், ஸ்பைடி, …".
+  await v.handle(partial(1, 'ஏய், SPIDY இன்னைக்கு.')); expect(v.sessionOpen).toBe(false);
+  await v.handle(commit(1, 'ஏய்,')); expect(v.sessionOpen).toBe(false);
+  await v.handle(partial(1, 'ஏய், ஸ்ப ைடி, இன்னைக்கு நான் college project.')); expect(v.sessionOpen).toBe(false);
+  await v.handle(final(1, 'டேய், ஸ்பைடி, இன்னைக்கு நான் college project-ல ஒரு புதிய.'));
+  expect(v.sessionOpen).toBe(false); expect(sessions).toEqual([]); expect(agent.calls).toEqual([]); expect(ignored).toHaveLength(1);
+});
+test('Phase 4: a real "ஏய் Spidy" waits for its final, then wakes once and keeps the words after it', async () => {
+  const { agent, v } = makeW();
+  await v.handle(partial(1, 'ஏய் ஸ்பைடி, Notepad open')); await v.handle(commit(1, 'ஏய் ஸ்பைடி, Notepad open pannu'));
+  expect(v.sessionOpen).toBe(false); expect(agent.calls).toEqual([]);
+  await v.handle(final(1, 'ஏய் ஸ்பைடி, Notepad open pannu.'));
+  expect(v.sessionOpen).toBe(true); expect(agent.calls.filter((c) => /^instruct/.test(c))).toEqual(['instruct Notepad open pannu']); // once, from the buffered commit
+  // "Hey Spidy" and "Spidy" are not ambiguous: they still open from the partial.
+  const b = makeW(); await b.v.handle(partial(1, 'Hey Spidy')); expect(b.v.sessionOpen).toBe(true);
+  // The bare name alone waits for the next event (what follows decides); with an instruction after it, it opens from the partial.
+  const c = makeW(); await c.v.handle(partial(1, 'Spidy')); expect(c.v.sessionOpen).toBe(false); await c.v.handle(partial(1, 'Spidy, Chrome open')); expect(c.v.sessionOpen).toBe(true);
+});
+
+test('Phase 4 false wakes: the name said ABOUT SPIDY ("Spidey should understand …") does not wake; the event order of the owner recordings', async () => {
+  // 20261211_183327 utt 218 and 20261211_182604 utt 188, as the engine sent them.
+  const a = makeW();
+  await a.v.handle(partial(1, 'Spidey should ask.')); await a.v.handle(partial(1, 'Spidey should understand tamil.')); await a.v.handle(commit(1, 'Spidey'));
+  await a.v.handle(final(1, 'Spidey should understand Tamil English and Tongglish.'));
+  expect(a.sessions).toEqual([]); expect(a.agent.calls).toEqual([]);
+  const b = makeW();
+  await b.v.handle(partial(1, 'Spidey shooter.')); await b.v.handle(partial(1, 'Spidey shoot understand my')); await b.v.handle(commit(1, 'Spidey'));
+  await b.v.handle(final(1, 'Spidey should understand my command correctly and responds.'));
+  expect(b.sessions).toEqual([]); expect(b.agent.calls).toEqual([]);
+  const c = makeW(); // 20261211_183327 utt 216: "I am developing | Spidey using Python."
+  await c.v.handle(partial(1, 'Spidey.')); await c.v.handle(partial(1, 'Spidey using Python.')); await c.v.handle(final(1, 'Spidey using Python.'));
+  expect(c.sessions).toEqual([]); expect(c.agent.calls).toEqual([]);
+});
+test('Phase 4 false wakes: "Spidey." alone then "should understand …" (a sentence split by a pause) is withdrawn and nothing runs', async () => {
+  const { agent, v, sessions, ignored } = makeW(); // 20261211_182446 utts 172-173
+  await v.handle(partial(1, 'Spidey.')); expect(v.sessionOpen).toBe(false);
+  await v.handle(final(1, 'Spidey.')); expect(v.sessionOpen).toBe(true);
+  await v.handle(partial(2, 'I understand by the')); await v.handle(commit(2, 'to')); expect(agent.calls).toEqual([]);
+  await v.handle(final(2, 'should understand my command correctly and response quickly.'));
+  expect(v.sessionOpen).toBe(false); expect(sessions).toEqual(['open wake', 'closed mention']); expect(agent.calls).toEqual([]); expect(ignored.at(-1)).toMatch(/^should understand/);
+});
+test('Phase 4: "Spidy." then a pause then an instruction is still a call; "Spidy can you …" is a request', async () => {
+  const a = makeW();
+  await a.v.handle(final(1, 'Spidey')); await a.v.handle(partial(2, 'Chrome open')); expect(a.agent.calls).toEqual([]);
+  await a.v.handle(commit(2, 'Chrome open pannu')); await a.v.handle(final(2, 'Chrome open pannu.'));
+  expect(a.v.sessionOpen).toBe(true); expect(a.agent.calls.filter((x) => /^instruct/.test(x))).toHaveLength(1);
+  // later utterances in the session are not held any more
+  await a.v.handle(commit(3, 'YouTube open pannu')); expect(a.agent.calls.some((x) => /YouTube/.test(x))).toBe(true);
+  const b = makeW(); await say(b.v, 1, 'Spidy can you open Notepad'); expect(b.agent.calls.some((x) => /instruct/.test(x))).toBe(true);
+  const c = makeW(); await say(c.v, 1, 'Spidy, should I open Chrome'); expect(c.v.sessionOpen).toBe(true); // a comma: a call, then a question
+});

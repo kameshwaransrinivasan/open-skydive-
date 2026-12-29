@@ -14,7 +14,7 @@ export const defaults = (documents: string): Settings => ({
   capture: 'display', captureApp: '', displayId: null, sendScreenshots: true, keepHistory: true, customInstructions: '', memory: { enabled: true },
   models: [QWEN_MODEL], plannerId: QWEN_MODEL.id,
   consent: { screen: false, microphone: false, control: false },
-  spidy: { wakeRoot: 'C:\\SPIDY-WakeWord', bridge: true },
+  spidy: { bridge: true },
   voice: { sttRoot: 'C:\\SPIDY-STT', device: 'Realtek', endOfSpeechMs: 550, earlyStart: true, pauseForMedia: true },
 });
 export interface Removed { id: string; label: string; kind: string; model: string; hasKey: boolean }
@@ -29,7 +29,8 @@ export function migrate(s: any): { settings: Partial<Settings>; removed: Removed
   if (s.models && !s.models.length) s.models = [QWEN_MODEL];
   if (s.models && !s.models.some((m: any) => m.id === s.plannerId)) s.plannerId = s.models[0].id;
   for (const k of ['deciderId', 'fallbackId', 'modelSpeed', 'listenOnOpen', 'microphoneId', 'noiseCancel', 'speech', 'speechLanguage', 'speechConfigId', 'speechModel']) delete s[k];
-  if (s.spidy) delete s.spidy.sttRoot;
+  // The separate wake-word engine (C:\\SPIDY-WakeWord) is gone: the wake phrase is spotted in the Parakeet transcripts.
+  if (s.spidy) { delete s.spidy.sttRoot; delete s.spidy.wakeRoot; }
   return { settings: s, removed };
 }
 /** First start of SPIDY COMPUTER: copy (never move) Slipstream's settings and history, so nothing is lost. */

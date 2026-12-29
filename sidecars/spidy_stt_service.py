@@ -116,6 +116,7 @@ RIGHT_S = _env_f("SPIDY_STT_RIGHT_S", 2.0)
 FINAL_CAP_S = _env_f("SPIDY_STT_FINAL_CAP_S", 20.0)
 MAX_S = _env_f("SPIDY_STT_MAX_S", 30.0)
 WAKE_STEP_S = _env_f("SPIDY_STT_WAKE_STEP_S", 3.0)
+MIC_SILENT_S = _env_f("SPIDY_STT_MIC_SILENT_S", 3.0)  # no audio block for this long while listening = device lost
 MIN_UTT_S = 0.35
 GREEDY_SLICE = 25  # frames (2 s) per greedy slice in cancellable decodes
 
@@ -519,13 +520,23 @@ class Service:
             self.cur_uid = None
 
     def mic_feed(self):
+        # A WASAPI capture stream delivers a block every 50 ms, muted or not. When blocks stop arriving while listening, the
+        # device was unplugged, disabled or taken away: report it and close the stream instead of waiting forever.
+        last = time.monotonic()
         while self.running:
             try:
                 item = self.blocks.get(timeout=0.3)
             except queue.Empty:
+                if self.running and time.monotonic() - last > MIC_SILENT_S:
+                    name = self.device[1] if self.device else "the microphone"
+                    emit("error", message=f"The microphone stopped sending audio ({name}); it may have been unplugged or turned off.",
+                         stage="microphone", fatal=False)
+                    threading.Thread(target=self.stop, daemon=True).start()
+                    return
                 continue
             if item is None:
                 return
+            last = time.monotonic()
             yield item
 
     def file_feed(self, path: str, realtime: bool):

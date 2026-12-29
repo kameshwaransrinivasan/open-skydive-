@@ -1,4 +1,6 @@
 import type { Drawing, OverlayUpdate, Rect, UiElement, WindowInfo } from '../../shared/types';
+import type { DialogInfo } from '../windows/dialogs';
+import type { LifeEvent } from '../windows/lifecycle';
 
 /**
  * One observed picture. `region` is where it sits on the desktop, in physical pixels.
@@ -6,7 +8,8 @@ import type { Drawing, OverlayUpdate, Rect, UiElement, WindowInfo } from '../../
  * (set-of-marks); [] when no picture was taken or nothing was marked.
  */
 export interface Frame { at: number; jpeg: string | null; width: number; height: number; region: Rect; signature: number[]; marked: number[] }
-export interface Observation { frame: Frame; windows: WindowInfo[]; active: WindowInfo | null; elements: UiElement[]; truncated: boolean }
+/** `popup`: the dialog the person is facing, read from its own controls (windows/dialogs.ts). `life`: app lifecycle events since the previous look (windows/lifecycle.ts). */
+export interface Observation { frame: Frame; windows: WindowInfo[]; active: WindowInfo | null; elements: UiElement[]; truncated: boolean; popup?: DialogInfo | null; life?: LifeEvent[] }
 
 /** What the orchestrator needs from the computer. The real one is desktop-live.ts; unit tests use a fake. */
 export interface Desktop {

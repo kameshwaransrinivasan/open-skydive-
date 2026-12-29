@@ -20,7 +20,7 @@ export interface Api {
   /** Voice input on or off (Parakeet STT sidecar; the microphone is open only while on). */
   listen(on: boolean): void; endSession(): void; minimizePanel(): void; clearOverlay(what: 'drawings' | 'pointers' | 'notes' | 'all'): void;
   memoryList(): MemoryItem[]; memoryAdd(text: string): MemoryItem[]; memoryEdit(id: string, text: string): MemoryItem[]; memoryDelete(id: string): MemoryItem[]; memoryReset(): MemoryItem[];
-  voiceStatus(): { wake: { state: string; phrases: string[]; wakes: number; lastScore: number; engineFound: boolean; root: string }; stt: { engineFound: boolean; root: string; listening: boolean; loaded: boolean; loadMs: number | null; rssMb: number | null; device: string | null } };
+  voiceStatus(): { wake: { state: string; phrases: string[]; spottedIn: 'parakeet-transcripts' }; available: boolean; problem: string; stt: { engineFound: boolean; root: string; listening: boolean; loaded: boolean; loadMs: number | null; rssMb: number | null; device: string | null } };
   bridgeInfo(): { running: boolean; pipe: string; tokenFile: string; requests: number; refused: number };
   removeDrawing(id: string): void; overlayHit(over: boolean): void;
 }

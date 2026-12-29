@@ -17,7 +17,7 @@ test('earlier settings migrate: every model but Qwen3.5-2B is dropped and report
   expect(m.removed.map((r) => r.id)).toEqual(['g', 'v', 'l', 'r']); expect(m.removed[0]).toEqual({ id: 'g', label: 'Gemini', kind: 'gemini', model: 'gemini-2.5-flash', hasKey: true });
   expect(m.settings.models!.map((x) => x.id)).toEqual(['k']); expect(m.settings.plannerId).toBe('k');
   for (const k of ['deciderId', 'fallbackId', 'modelSpeed', 'listenOnOpen', 'microphoneId', 'noiseCancel', 'speech']) expect(m.settings, k).not.toHaveProperty(k);
-  expect(m.settings.spidy).toEqual({ wakeRoot: 'C:\\W', bridge: true });
+  expect(m.settings.spidy).toEqual({ bridge: true }); // the separate wake-word engine folder is dropped
 });
 test('migration with no Qwen3.5-2B left puts the default Qwen3.5-2B in; a fresh start has it too', () => {
   const m = migrate({ models: [{ id: 'g', label: 'Gemini', kind: 'gemini', model: 'gemini-x', hasKey: true }], plannerId: 'g' });

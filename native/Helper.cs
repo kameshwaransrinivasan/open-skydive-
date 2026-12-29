@@ -87,6 +87,7 @@ namespace Slipstream
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
@@ -566,7 +567,10 @@ namespace Slipstream
                 {"minimized", iconic}, {"foreground", h == Native.GetForegroundWindow()},
                 {"rect", new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top }},
                 {"exe", ExePath(pid)}, {"maximized", Native.IsZoomed(h)}, {"fullscreen", full}, {"visible", Native.IsWindowVisible(h)},
-                {"monitor", hasMon ? mi.szDevice : ""}, {"menu", IsPopupMenu(h)} };
+                {"monitor", hasMon ? mi.szDevice : ""}, {"menu", IsPopupMenu(h)},
+                // Owner window (GW_OWNER, 0 = none): a dialog or popup is owned by the window it belongs to. Hung: Windows'
+                // own "not responding" test (no message processed for 5 s).
+                {"owner", Native.GetWindow(h, 4).ToInt64()}, {"hung", Native.IsHungAppWindow(h)} };
         }
         public static List<object> List(HashSet<int> skip)
         {

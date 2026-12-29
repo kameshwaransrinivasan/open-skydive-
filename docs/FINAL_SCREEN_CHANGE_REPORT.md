@@ -1,104 +1,162 @@
-# Screen-change interpretation (SCR-02 extension): final report
+# Screen-change detection (SCR-02, Phase 3): final report
 
-Owner: AGENT 3, 28 Dec 2026. Model: Qwen3.5-2B on the local Ollama (127.0.0.1:11434). The input is timestamped screenshots from the observer ring, not video.
-Status: **partly working.** 5 of 8 change types pass live through the agent. 2 fail on Qwen's own answers, which are reported to the planner as unreliable. 1 is blocked on the helper. Nothing here is VERIFIED.
+Date: 29 Dec 2026. Branch: `spidy-final-gap-closure`. Model: Qwen3.5-2B (`qwen3.5:2b-q4_K_M`) on the local Ollama, the only model.
 
-## Pipeline (production)
+This is timestamped screenshots sent to a local model. It is not native video.
 
-1. **Look.** `orchestrator.video()` stores a `LookState` for every look (`changes.ts lookState`). It holds:
-   - the window list, with minimized flags;
-   - the window in front (hwnd, pid, title, class, rect);
-   - dialogs (#32770 windows, Window elements);
-   - an open menu (Menu elements, or a listed #32768 popup window);
-   - the browser address and selected tab;
-   - text anchors (Text, Hyperlink, ListItem, DataItem; never password fields);
-   - a **digest** (FNV-1a) of the editable text. The text itself is not kept.
+Status: **8/8 in three consecutive complete runs** on unchanged code, through the running agent, on the real screen, with the real Qwen. Not marked VERIFIED: the owner verifies.
 
-   The look also keeps that turn's own picture for the next turn. It is dropped when the task ends (`clearFrames`).
-2. **Measure.** `detectChange(previous, current)` returns one typed event, in this priority order: minimize/restore → dialog → menu → app_switch or foreground (by hwnd and pid) → tab_switch → navigation → title_change → resize → move → scroll (an anchor seen in both looks, or a vertical shift of the signature) → content_update (the digest or the signature changed).
-3. **Trigger.** A question is asked only on a change. There are two ways in:
-   - The screen changed by at least 2% (the frame segment exists). Moves go to `compare()` (compare.ts), every other type to `interpret()`.
-   - **New:** the pixels barely changed, but the accessibility state shows a scroll, menu, dialog, content update, tab switch, navigation or title change in the same window. Then `interpret()` runs too, and the planner gets "Changes measured on this computer since the previous turn: …".
+## The role split (what changed and why)
 
-   No frames are sent continuously or redundantly.
-4. **Ask.** Qwen gets one question per frame (`PROBE_FOR`): locate for resize and minimize/restore, the anchor text for scroll, the front window for app switch and foreground, the title, the tab, the address, dialog, menu, or "describe" for a content update.
-   - Each request carries one picture, at temperature 0.2, with a JSON schema.
-   - Locate questions take the median of 3 samples, on frames with the 4% grey margin.
-   - The question never contains the measured value.
-5. **Check, never substitute.** `judge()` derives the interpretation from Qwen's answers and accepts it only when it agrees with the measured event.
-   - One corrective round, which does not state the answer. After that the verdict is `disagrees` or `unreadable`.
-   - The planner then gets "did not give a reliable answer about this change (type); rely on the measured change above".
-6. **Record.** `agent.changeLog()` keeps one `ChangeEvent` per change: turn, type, measured detail, window identity (hwnd, title, pid), earlier and current frame (seq, at, hwnd, title, marked), relevant elements, Qwen's answers, the interpretation, the verdict, first/corrected, the request count, ms, the line told to the planner, and the resulting action (from the ledger).
-   - Earlier is always before current.
-   - Current is taken after the last action (the stale-frame rule).
-   - Only the local Ollama is used, and only at Default speed. Stop aborts the questions.
+Earlier runs asked Qwen to work out facts that Windows already knows:
+- it had to find a 9-px list line in two frames to tell a scroll;
+- it had to read which overlapping window was on top to tell an app switch.
 
-## Live evidence (through the agent, real screen, real Qwen, under the desktop and qwen locks)
+Qwen failed both (5/8 in the last run of the previous round). The owner's Phase 3 design moves each job to whoever can do it reliably.
 
-The test is `tests/integration/scr02-changes.test.ts` (gate `SPIDY_CHANGES=1`):
-- Each case starts an agent task, changes the screen as a person would while the first plan is being asked for, then steers once.
-- The test reads `agent.changeLog()` and the planning request that was really sent.
-- The agent's own input actions are refused in this test (read-only), because after a minimize or an app switch the window in front could be the owner's.
+| Who | What it establishes | How |
+|---|---|---|
+| **Windows / UI Automation** (measured, deterministic) | App in front: hwnd, pid, exe, class | foreground window, `windows` list |
+| | Move, resize | window bounds |
+| | Scroll and its direction | anchor element positions; the frame difference |
+| | Tab switch | the selected `TabItem` and its index (a page retitling its own tab is a title change, not a tab switch) |
+| | Navigation | address bar value |
+| | Title change | window title |
+| | Dialog | `#32770` or an owned window |
+| | Menu | a `#32768` popup or a XAML popup window (helper `menus`), and its `MenuItem` names |
+| **Qwen** (interpretation) | What the new screen shows | It is **told** the measured fact. It **reads** the region where the change happened, cut from the current frame and enlarged. It answers with one text it can read and a short summary (a dialog: its message and buttons; a menu: its items). |
+| | A window move | It locates the window in the earlier and the current frame (compare.ts, unchanged; it passes reliably). |
 
-Final run: `test-results/scr02-changes-run4.json` (copied from `scr02-changes.json`), 28 Dec 15:27 UTC.
+### How Qwen's reading is checked
 
-| Change | How it was made | Detected | Qwen's answers (earlier → current) | Verdict | In the plan | Pass |
+Qwen's reading is checked against something real:
+- **What counts as real.** The text it names must be a name UI Automation reports in that region now.
+- **What does not count.** Window furniture (caption buttons, scroll-bar parts, the system menu) and, in a browser, the tab strip and toolbar. The reading must also not repeat a title, tab name or address the question gave it.
+- **For a menu,** at least half of the items it reads must be real menu items. The question tells it only that "a menu opened in window X", never the item names.
+- **One retry.** A reading that fails gets ONE corrective request. That request does not reveal the real names.
+- **When it fails again,** the planner is told: "Your reading of the screen now did not give a reliable answer about this change; rely on the measured facts above." The measurement is never presented as Qwen's answer.
+
+### What the planner receives
+
+The facts and Qwen's part are kept apart:
+
+```
+Screen change measured on this computer by Windows (tab switch): selected tab changed from "SPIDY page A" to "SPIDY page C"; window "SPIDY page C - Google Chrome" (process 27684); earlier frame #1 at t-4.3s, current frame #2 at t-2.3s.
+Your reading of the screen now: the screen now shows "A grocery list showing Basmati rice."; readable there: "Basmati rice five kilograms."; UI Automation reports that text there.
+```
+
+- When no new ring frame was kept between the two pictures, the frame numbers are left out and only the ages are given.
+- A move keeps the compare line ("Your comparison of the earlier frame … agrees with the move measured on this computer."), now preceded by the same measured line.
+- Minimize/restore and content updates keep the earlier two-frame questions. They are not among the eight categories.
+
+## Live acceptance: three consecutive complete runs
+
+**Test:** `tests/integration/scr02-changes.test.ts`, gate `SPIDY_CHANGES=1`.
+
+**Runner:** `scratchpad/agentX/run3.sh`. It holds the desktop and qwen locks for each run and redoes a run interrupted by physical input; there were none.
+
+**How each case runs:**
+- It starts an agent task and changes the screen the way a person would, while the first plan is being asked for.
+- Then it steers once, and reads `agent.changeLog()` / `agent.comparisons` and the planning request really forwarded to Ollama.
+- The agent's own input is refused (read-only test).
+
+**Setup:**
+- The browser is Chrome in a throw-away profile, with local `file://` pages; nothing is loaded from the network.
+- Network: in every run the only destination was `127.0.0.1:11434`.
+
+**Each scenario passes only when all of these hold:**
+- **(a) fact:** the measured event type and detail match what the test did. Example: app in front changed from "SPIDY test window" to "Character Map", hwnd equal. Others: moved by (300, 140) ±12 px; resized by more than 200×120 px; tab "SPIDY page A" → "SPIDY page C"; address …page-a.html → …page-b.html; title "SPIDY page A - Google Chrome" → "SPIDY page A updated - Google Chrome"; dialog "SPIDY test dialog" appeared; a menu opened.
+- **(b) told:** the forwarded planning request contains the measured line, with the window identity and both frames' ages, and every line of the event's told text. Also: earlier frame before current, and current no later than the request.
+- **(c) Qwen:**
+  - For the reading types, the test re-reads UI Automation of that window independently (and the helper's `menus` for a menu). The text Qwen named must be there, and must not be a told title.
+  - For the move, Qwen's own located boxes must agree with the measured direction.
+
+Category 8 needs both the dialog and the menu scenario to pass.
+
+| # | Category | How the change was made | Run 1 | Run 2 | Run 3 | What Qwen read / answered (runs 1, 2, 3) |
 |---|---|---|---|---|---|---|
-| resize | SetWindowPos 560×470 → 820×640 | resize | box [71,76,485,522] → [66,74,537,671] | agrees, first try | yes | ✅ |
-| minimize | ShowWindow(SW_MINIMIZE) | minimize_restore | found → not found | agrees, first try | yes | ✅ |
-| restore | ShowWindow(SW_RESTORE) | minimize_restore | not found → found | agrees, first try | yes | ✅ |
-| dialog | a real MessageBox "SPIDY test dialog" | dialog | open "SPDY test window" → open "SPDY test dialog" | agrees (title rule), first try | yes | ✅ |
-| content update | typed into the Notes box | content_update (digest) | two different summaries | agrees after 1 correction | yes | ✅ (weak check, see below) |
-| scroll | one wheel notch over the Items list | scroll ("Item 7" moved) | not found → found | disagrees after correction → unreliable | the unreliable line | ❌ Qwen |
-| app switch | Character Map brought in front of the fixture | app_switch | "SPDY test window" both times | disagrees → unreliable | the unreliable line | ❌ Qwen |
-| context menu | right-click in Notes | **not detected as a menu** (only content_update) | – | – | – | ❌ blocked |
+| 1 | App switch | Character Map brought in front of the fixture | PASS | PASS | PASS | "Characters to copy", "Characters to copy :", "Characters to copy" |
+| 2 | Scroll | one wheel notch down over the Items list | PASS | PASS | PASS | "Item 4" ×3 |
+| 3 | Move | SetWindowPos by (+300, +140) | PASS | PASS | PASS | located boxes moved right and down, e.g. [70,61,348,802] → [227,209,506,646] |
+| 4 | Resize | SetWindowPos 560×470 → 820×640 | PASS | PASS | PASS | "Item 4" ×3 |
+| 5 | Browser tab switch | Ctrl+2 to the second tab (page C) | PASS | PASS | PASS | "Basmati rice five kilograms." ×3 |
+| 6 | Page navigation | Ctrl+L, page-B address, Enter | PASS | PASS | PASS | "Train timetable" ×3 |
+| 7 | Title change | a key press makes the page set `document.title` | PASS | PASS | PASS | "Show forecast", "Show forecast", "Weather report for Chennai" |
+| 8 | Dialog + menu | a real MessageBox; a right-click context menu in Notes | PASS + PASS | PASS + PASS | PASS + PASS | "This is a test message from SPIDY."; menu "Undo, Cut, Copy, Paste" |
+| | **Total** | | **8/8** | **8/8** | **8/8** | |
 
-### Earlier live runs (all kept)
+**Timing:**
+- Every reading agreed on the first request; no correction was needed.
+- Reading time per change: 0.76–1.9 s, one request.
+- A move's comparison took about 4.5 s (6 requests).
 
-| Run | File | Passed | What it showed | Fix |
-|---|---|---|---|---|
-| 1 | `test-results/scr02-changes-run1.json` | 0/8 | The resize was right, but the test cut the plan line at 600 characters | The test now keeps the whole lead |
-| | | | Scroll, menu and content were never asked: the 2% pixel gate hid them | The state-triggered path |
-| | | | Minimize, restore and app switch were confused by a second, identical fixture window on screen | The test parks the second window off-screen; the app switch now uses Character Map |
-| | | | The dialog was called "open" in both frames | The dialog-title rule |
-| 2 | `test-results/scr02-changes-run2.json` | 2/8 | Minimize and dialog passed | |
-| | | | A restore with the minimized window still active read as a resize | The restore rule |
-| | | | The in-window cases still had no earlier picture | The previous look's own picture is now used |
-| 3 | `test-results/scr02-changes-run3.json` | 4/8 | | |
-| | | | Diagnostic (no model): the Notes box is a Document, and setValue is refused | The test types the text |
-| | | | A 4-notch scroll moved every visible item out of view | One notch |
-| 4 | `test-results/scr02-changes-run4.json` | 5/8 | As in the table above | |
+**Results files:**
+- `test-results/scr02-changes-run1.json`, `-run2.json` and `-run3.json` (28 Dec 19:35, 19:37 and 19:39 UTC).
+- Runner log: `scratchpad/agentX/run3.status`.
+- The SHA-1 of the pipeline files (changes.ts, frame-pad.ts, compare.ts, video.ts, orchestrator.ts, the test) was recorded during the sequence and checked equal after it.
 
-### Why the three remaining cases fail (root causes)
+## SCR-02 live (`scr02-live.test.ts`), one run after the sequence
 
-- **Scroll.** The measurement is right: the anchor "Item 7" moved up 51 px. Qwen could not find a 17-px list line, about 9 px in the 1024-wide frame, in the earlier frame, even after correction. This is the model's resolution limit for small text. The planner gets the unreliable line, never the measurement as Qwen's answer.
-- **App switch.** The measurement is right (pid changed, Character Map in front). In both frames Qwen read the title of the fixture window, which sits behind Character Map in the current frame. Qwen does not reliably tell which overlapping window is on top. Reported as unreliable.
-- **Menu.** A Win32 context menu is a top-level `#32768` window without a title. `Helper.cs Windows.Listed()` drops untitled windows, and the menu is not in the fixture's UIA tree. `lookState` already treats a listed `#32768` window as an open menu, and the unit tests cover it. A request to AGENT 2 to list it is in `requests.md`. Until then the menu is BLOCKED; the change is only seen as a content update.
+The Lead does the frozen three-run SCR-02 check. This was one run.
 
-### Weak points stated plainly
+- **First attempt:** point 5 failed (0/10 counted) although every comparison was correct.
+  - The cause: the test cut each recorded planning lead at 600 characters.
+  - The new measured line (window identity, frame ages) pushed the move's "Your comparison…" line past the cut, so the test caught a later turn.
+  - The fix: the recorded lead is no longer cut. The assertions are unchanged.
+- **Second attempt:** timed out in points 1–4 (600 s). The later points then failed because the fixture window had closed.
+  - Free RAM was 449 MB, and Ollama had no model loaded afterwards. Not explained further. No physical takeover was reported.
+- **Third attempt:** passed. 4 passed, 1 skipped (the parameter benchmark). Point 5: 10/10 moves correct, all on the first try, median 4.3 s.
+  - Result file: `test-results/scr02-live-agentX.json`, 28 Dec 20:00 UTC.
 
-- The **content_update** check only requires Qwen's two summaries to differ. The passing case's earlier summary described the whole IDE and the current one the fixture, so the answer "agrees" without showing understanding.
-- The **dialog-title rule** accepts "open in both frames" when the measured dialog's title is read only in the current frame. That is what happened live: Qwen calls the fixture itself a dialog.
-- Tab switch, navigation, title change and foreground are covered by unit tests only. There is no live browser case in this test; the title-change wiring is unit-tested in `orchestrator.test.ts`.
+## Root causes found and fixed this round (trial runs, kept in scratchpad/agentX/try1–3)
+
+| Trial | Result | Root cause | Fix |
+|---|---|---|---|
+| diagnostic (no model) | all 8 types detected | Chrome adds its hover-card text to a tab's UIA name ("SPIDY page A - Memory usage - 18.3 MB") | `lookState` strips it (`tabName`) |
+| | | The navigation detail cut addresses from the right, so both read "C:/Users/…/spidy-changes-4…" | Addresses keep their end (`tail`): "…/page-b.html" |
+| | | The "real names" included window furniture and browser chrome ("Close", "Reload", "New Tab"). Reading those would have passed without reading the page. | Furniture filter; in a browser only the page (the Document, or below the address bar) counts, and is the region read |
+| try1 | 1/8 | The test counted the new reading requests as *planning* requests. It then stopped the task when that request ended, which aborted the slower readings before their events were recorded. | The test classifies "You read part of a Windows screen" requests as model questions |
+| | | The (b) check compared a redacted lead with an unredacted told line | It compares redacted with redacted |
+| | | Resize was asked as a two-frame locate; Qwen mislocated the earlier frame | Resize is now a reading type: Windows gives the bounds, and Qwen reads the resized window |
+| try2 | 5/8 | The fixture window is `TopMost` (`native/Fixture.cs`). It covered Chrome and half of Character Map, so Qwen correctly read "Item 4" from the fixture. | The test parks the fixture during the browser cases and places Character Map clear of it |
+| | | App switch: Qwen read the title bar ("Character Map"), which the question had told it, so it was rightly rejected | Window readings are cropped to the box around the window's named controls (`namesBox`), so the title bar is no longer in the picture |
+| try3 | 8/8 | | The code was frozen, then the three-run sequence was started |
+
+## Honest limits
+
+- **What the check proves.** Qwen reads real text in the right place on the *current* screen. For scroll and resize, the text it chose ("Item 4") was also visible before the change. So these runs show it reads the window now, not that it noticed what moved. That the content scrolled, and which way, is Windows' measurement; Qwen does not establish it.
+- **Text-less windows.** The reading check needs UI Automation names in the region. A window with no accessible text (a canvas, a game, a remote desktop) gets no reading question. It falls back to the earlier two-frame questions (`mode: 'compare'`).
+- **Same setup every run.** The live scenarios are the same fixture, Character Map, Chrome and local pages each time. Other apps were covered by the supported-applications suite, not by this one.
+- **Facts Windows does not give.** Qwen is told facts measured by Windows. If Windows' measurement is wrong, the planner gets a wrong fact, labelled as measured. Qwen's reading would usually still be checked against the real names.
+- **Privacy.** The results files redact quoted strings other than the test fixture's.
+- **Crops on disk.** The crops saved with `SPIDY_CHANGES_SAVE_READS` are pictures of the test windows only, kept in the scratchpad. They are not committed.
 
 ## Unit tests
 
-`tests/unit/changes.test.ts` has 29 tests:
-- detection of every type;
-- the restore of a window that stays active;
-- the content digest (no text kept, password fields ignored);
-- the judge, including the dialog-title rule;
-- `interpretChange`: one picture per request, no measured value in the prompt, one corrective round;
-- frame-pad decode, pad and unpad.
-
-`tests/unit/orchestrator.test.ts` covers:
-- title change wired with the plan line;
-- the disagreement → corrective round → unreliable line;
-- no question for a remote model or Fastest, and Stop during the questions;
-- **new:** text typed in the same window (few pixels) is still measured from the state and asked about, and the typed text is not kept in the event.
-
-All units pass (410/410), and tsc is clean.
+- `tests/unit/changes.test.ts` (36 tests):
+  - tab-index logic (a retitled tab is a title change);
+  - the region, real names and told strings of an event;
+  - Chrome hover-card names; address tails;
+  - `namesReal`: real name, told string, invented text;
+  - `judgeReading` for window, dialog and menu;
+  - `interpretChange` in reading mode: the current frame is cropped and enlarged to PNG, the fact is told, the names are not revealed, and there is one correction;
+  - `cropFrame`.
+- `tests/unit/orchestrator.test.ts`: the SCR-02 change cases now check the measured line (identity, frame ages), the reading line, and the unreliable line on a double miss.
+- Whole unit suite: 30 files, 473 passed, 1 skipped. `tsc --noEmit` is clean.
 
 ## Files
 
-`src/main/agent/changes.ts` (new), `src/main/agent/frame-pad.ts` (new), `src/main/agent/video.ts` (`LookMeta.state`, `LookMeta.jpeg`), `src/main/agent/orchestrator.ts` (ChangeEvent, changeLog, interpret, the state-triggered path, the `STATE_TRIGGERED` set), `tests/unit/changes.test.ts`, `tests/unit/orchestrator.test.ts`, `tests/integration/scr02-changes.test.ts`.
+- `src/main/agent/changes.ts`:
+  - `LookState`: `names`, `namesBox`, `page`, `tabIndex`, `menuRect`, `menuAll`;
+  - `withReading` (region, reals, exclude);
+  - `READ_TYPES`, `READ_PROBE`, `namesReal`, `judgeReading`;
+  - the reading branch of `interpretChange` (`readChange`);
+  - the tab-switch rule; the tab-name and address fixes.
+- `src/main/agent/frame-pad.ts`: `cropFrame` (crop, bilinear enlargement to PNG).
+- `src/main/agent/orchestrator.ts` (shared):
+  - `ChangeEvent.answers` is now `FrameAnswer[]`, plus `mode`, `asked` and `read`;
+  - the measured line (window identity, frame numbers and ages) for `interpret()` and `compare()`;
+  - the reading line.
+- `tests/integration/scr02-changes.test.ts`: the eight categories, the (a)/(b)/(c) checks, the Chrome setup, the diagnostic mode (`SPIDY_CHANGES_DIAG=1`), and the read crops (`SPIDY_CHANGES_SAVE_READS`).
+- `tests/unit/changes.test.ts`, `tests/unit/orchestrator.test.ts`.
+- `tests/integration/scr02-live.test.ts`: the recorded planning lead is no longer cut at 600 characters (2 lines).

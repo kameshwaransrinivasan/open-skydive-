@@ -137,16 +137,18 @@ class ScreenDesk implements Desktop {
 }
 
 // ---------- the model: the production adapter, wrapped to count what really reaches Ollama ----------
+let currentCase = 'setup';
 interface Sent { n: number; at: number; kind: 'plan' | 'check' | 'direct' | 'compare'; forwarded: boolean; images: number; messages: number; priorCaptions: string[]; lead: string; reply: string; endedAt: number; aborted: boolean }
 const sent: Sent[] = [];
 function counting(inner: Adapter, on: { before?: (req: ChatRequest, s: Sent) => Promise<void>; forwarded?: (req: ChatRequest, s: Sent) => void } = {}): Adapter {
   return {
     config: inner.config, listModels: () => inner.listModels(), capabilities: () => inner.capabilities(),
     async *stream(req) {
-      const kind = req.system.startsWith('You compare two screenshots') || req.system.startsWith('You find windows in screenshots') || req.system.startsWith('You look at one screenshot') ? 'compare' : req.system.startsWith('You check whether a computer task is finished') ? 'check' : req.system.startsWith('Direct.') ? 'direct' : 'plan';
+      const kind = req.system.startsWith('You compare two screenshots') || req.system.startsWith('You find windows in screenshots') || req.system.startsWith('You look at one screenshot') || req.system.startsWith('You read part of a Windows screen') ? 'compare' : req.system.startsWith('You check whether a computer task is finished') ? 'check' : req.system.startsWith('Direct.') ? 'direct' : 'plan';
       const lastText = (req.messages.at(-1) as { text?: string })?.text ?? '';
       const s: Sent = { n: sent.length + 1, at: Date.now(), kind, forwarded: false, images: req.messages.reduce((t, m) => t + (m.role === 'user' ? m.images?.length ?? 0 : 0), 0), messages: req.messages.length, priorCaptions: req.messages.slice(0, -1).map((m) => redact((m as { text: string }).text.split('\n').at(-1) ?? '')), lead: redact(lastText.split('\n\n')[0], 6000), reply: '', endedAt: 0, aborted: false };
       sent.push(s);
+      if (process.env.SPIDY_CHANGES_SAVE_READS && req.system.startsWith('You read part of a Windows screen')) { const im = (req.messages.at(-1) as { images?: { base64: string; mediaType: string }[] }).images?.[0]; if (im) { mkdirSync(process.env.SPIDY_CHANGES_SAVE_READS, { recursive: true }); writeFileSync(join(process.env.SPIDY_CHANGES_SAVE_READS, `${currentCase}-${s.n}.${im.mediaType === 'image/png' ? 'png' : 'jpg'}`), Buffer.from(im.base64, 'base64')); } }
       try {
         await on.before?.(req, s); if (req.signal?.aborted) { s.aborted = true; return; }
         s.forwarded = true; on.forwarded?.(req, s);
@@ -179,20 +181,38 @@ class ReadOnlyDesk extends ScreenDesk {
 }
 const ps = (cmd: string) => spawnSync('powershell', ['-NoProfile', '-Command', `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; [void][W]::SetProcessDPIAware(); ${cmd}`], { encoding: 'utf8', timeout: 20_000 });
 const resizeWindow = (hwnd: number, x: number, y: number, w: number, hh: number) => ps(`[W]::SetWindowPos([IntPtr]${hwnd}, [IntPtr]::Zero, ${x}, ${y}, ${w}, ${hh}, 0x0014)`);
-const showWindow = (hwnd: number, cmd: number) => ps(`[W]::ShowWindow([IntPtr]${hwnd}, ${cmd})`);
 const closeWindow = (hwnd: number) => ps(`[W]::PostMessage([IntPtr]${hwnd}, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)`);
 const winOf = async (pred: (w: WindowInfo) => boolean) => (await h.call<WindowInfo[]>('windows')).find(pred) ?? null;
 
-interface Scenario { name: string; expect: string; setup?: () => Promise<void>; change: () => Promise<void>; cleanup?: () => Promise<void> }
-let fx2: ChildProcess | null = null, dlgProc: ChildProcess | null = null, win2: WindowInfo | null = null;
+/**
+ * The owner's Phase 3 categories (FINAL_SCREEN_CHANGE_REPORT.md), each through the RUNNING agent:
+ *   1 app switch · 2 scroll · 3 window move · 4 window resize · 5 browser tab switch · 6 page navigation · 7 title change ·
+ *   8 dialog and menu appearance (two scenarios; the category passes only when both pass).
+ * Every scenario checks three things:
+ *   (a) the FACT, measured by Windows/UI Automation (event type and its measured detail), against what the test itself did;
+ *   (b) the planning request really forwarded to Ollama carries the event: its measured line with the window identity and the
+ *       earlier/current frame numbers and ages, earlier frame before current, current no later than that request;
+ *   (c) Qwen's own part, checked against something real: for a move/resize its comparison of the two frames agrees with the
+ *       measured change (compare.ts / locate); for the reading types the text it says it reads on the new screen is
+ *       re-read here, independently, from UI Automation of that window (it must be there, and not be a title, address or
+ *       tab name the question told it).
+ */
+interface Scenario { name: string; category: number; expect: string; fact: (measured: string, ev: any) => boolean; setup?: () => Promise<void>; change: () => Promise<void>; cleanup?: () => Promise<void>; readsIn?: () => number | null }
+let fx2: ChildProcess | null = null, dlgProc: ChildProcess | null = null, win2: WindowInfo | null = null, chrome: ChildProcess | null = null, cw: WindowInfo | null = null;
 const results: any[] = [];
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const page = (name: string, title: string, body: string, script = '') => { const f = join(dir, `${name}.html`); writeFileSync(f, `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:26px Segoe UI, sans-serif;padding:36px;background:#fff;color:#111">${body}<script>${script}</script></body>`); return `file:///${f.replace(/\\/g, '/')}`; };
+let PAGE_A = '', PAGE_B = '', PAGE_C = '';
+const N = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 afterAll(async () => {
-  try { fx?.kill(); fx2?.kill(); dlgProc?.kill(); } catch { /* gone */ } try { h.stop(); } catch { /* gone */ } try { capProc?.kill(); } catch { /* gone */ }
+  try { fx?.kill(); fx2?.kill(); dlgProc?.kill(); chrome?.kill(); } catch { /* gone */ } try { h.stop(); } catch { /* gone */ } try { capProc?.kill(); } catch { /* gone */ }
+  if (chrome?.pid) spawnSync('taskkill', ['/PID', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' });
   globalThis.fetch = origFetch; net.Socket.prototype.connect = origConnect;
   await sleep(600); rmSync(dir, { recursive: true, force: true });
   mkdirSync('test-results', { recursive: true });
-  writeFileSync('test-results/scr02-changes.json', JSON.stringify({ at: new Date().toISOString(), model: MODEL, results, destinations: [...new Set(destinations)], ramFreeMBEnd: ramFreeMB(), vramMB: vramMB() }, null, 2));
+  const cats = [1, 2, 3, 4, 5, 6, 7, 8].map((c) => { const rs = results.filter((r) => r.category === c); return { category: c, pass: rs.length > 0 && rs.every((r) => r.pass), scenarios: rs.map((r) => `${r.scenario}:${r.pass ? 'PASS' : 'FAIL'}`) }; });
+  writeFileSync(process.env.SPIDY_CHANGES_OUT ?? 'test-results/scr02-changes.json', JSON.stringify({ at: new Date().toISOString(), model: MODEL, categories: cats, passed: cats.filter((c) => c.pass).length, results, destinations: [...new Set(destinations)], ramFreeMBEnd: ramFreeMB(), vramMB: vramMB() }, null, 2));
 });
 
 describe.runIf(reachable)('SCR-02 screen changes in the running agent (real Qwen3.5-2B, real screen)', () => {
@@ -203,12 +223,21 @@ describe.runIf(reachable)('SCR-02 screen changes in the running agent (real Qwen
     fx = spawn(bin('spidy-fixture.exe'), [stateFile, TITLE]);
     const found = await waitForWindow(() => h.call<WindowInfo[]>('windows'), { pid: fx.pid!, exe: 'spidy-fixture.exe', title: TITLE, titleRequired: true }, { timeoutMs: 10_000, stableMs: 300 });
     if (!found.ok) throw new Error(`fixture window: ${found.error}`); win = found.window;
-    // A second, different app (Character Map, a classic Win32 tool holding no user data) for the app switch. Parked
-    // off-screen; it comes on screen only for the app switch, partly over the fixture.
+    // A second, different app (Character Map: a classic Win32 tool holding no user data) for the app switch, parked off-screen.
     fx2 = spawn('C:\\Windows\\System32\\charmap.exe', [], { stdio: 'ignore' });
     const f2 = await waitForWindow(() => h.call<WindowInfo[]>('windows'), { pid: fx2.pid!, exe: 'charmap.exe', title: 'Character Map', titleRequired: true }, { timeoutMs: 10_000, stableMs: 300 });
     if (!f2.ok) throw new Error(`Character Map: ${f2.error}`); win2 = f2.window;
     ps(`[W]::SetWindowPos([IntPtr]${win2.hwnd}, [IntPtr]::Zero, -4000, 260, 0, 0, 0x0015)`);
+    // Chrome in a throwaway profile (the owner's browser data is never touched) with two local pages in two tabs; nothing
+    // is loaded from the network. Parked off-screen until the browser scenarios.
+    PAGE_A = page('page-a', 'SPIDY page A', '<h1>Weather report for Chennai</h1><p>Sunny with light winds this afternoon.</p><p>Humidity seventy percent.</p><button>Show forecast</button>', "document.addEventListener('keydown',e=>{ if(e.key==='t') document.title='SPIDY page A updated'; });");
+    PAGE_B = page('page-b', 'SPIDY page B', '<h1>Train timetable</h1><p>Express to Madurai leaves at 06:15.</p><p>Platform number four.</p>');
+    PAGE_C = page('page-c', 'SPIDY page C', '<h1>Grocery list</h1><p>Basmati rice five kilograms.</p><p>Fresh coriander leaves.</p>');
+    const profile = mkdtempSync(join(tmpdir(), 'spidy-changes-chrome-'));
+    const known = new Set((await h.call<WindowInfo[]>('windows')).map((w) => w.hwnd));
+    chrome = spawn(CHROME, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', '--lang=en-US', '--new-window', '--window-position=140,60', '--window-size=1100,760', PAGE_A, PAGE_C], { stdio: 'ignore' });
+    const fc = await waitForWindow(() => h.call<WindowInfo[]>('windows'), { exe: 'chrome.exe', className: 'Chrome_WidgetWin_1', newSince: known, title: /SPIDY page/ }, { timeoutMs: 30_000, stableMs: 500, titleWaitMs: 15_000 });
+    if (!fc.ok) throw new Error(`Chrome: ${fc.error}`); cw = fc.window;
     resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus();
     startCapture();
     await vi.waitFor(() => { if (!existsSync(join(cap, 'bounds.txt')) || !newest()) throw new Error('not yet'); }, { timeout: 15_000, interval: 200 });
@@ -217,36 +246,74 @@ describe.runIf(reachable)('SCR-02 screen changes in the running agent (real Qwen
     for await (const _ of createAdapter(MODEL_CFG).stream({ system: 'Say OK.', messages: [{ role: 'user', text: 'OK?' }], maxTokens: 4 })) { /* warm */ }
   }, 900_000);
 
+  const els = async (hwnd: number) => (await h.call<{ elements: UiElement[] }>('elements', { hwnd })).elements;
   // The Items list itself is not a reported element (ListBox → only its ListItems are); its visible items are.
-  const listPoint = async () => { const els = (await h.call<{ elements: UiElement[] }>('elements', { hwnd: win.hwnd })).elements, l = els.find((e) => e.role === 'ListItem' && /^Item \d+$/.test(e.name)); return l ? { x: l.rect[0] + (l.rect[2] >> 1), y: l.rect[1] + (l.rect[3] >> 1) } : null; };
-  const notesPoint = async () => { const els = (await h.call<{ elements: UiElement[] }>('elements', { hwnd: win.hwnd })).elements, n = els.find((e) => (e.role === 'Edit' || e.role === 'Document') && e.name === 'Notes'); /* a multiline TextBox is reported as a Document */ return n ? { x: n.rect[0] + 40, y: n.rect[1] + 30, id: n.id } : null; };
+  const listPoint = async () => { const l = (await els(win.hwnd)).find((e) => e.role === 'ListItem' && /^Item \d+$/.test(e.name)); return l ? { x: l.rect[0] + (l.rect[2] >> 1), y: l.rect[1] + (l.rect[3] >> 1) } : null; };
+  const notesPoint = async () => { const n = (await els(win.hwnd)).find((e) => (e.role === 'Edit' || e.role === 'Document') && e.name === 'Notes'); return n ? { x: n.rect[0] + 40, y: n.rect[1] + 30 } : null; };
+  const chromeFront = async () => { ps(`[W]::SetWindowPos([IntPtr]${cw!.hwnd}, [IntPtr]::Zero, 140, 60, 1100, 760, 0x0014)`); await h.cancel('scr02'); await h.act('focusWindow', h.epoch, { hwnd: cw!.hwnd }); await sleep(500); };
+  const chromeTitle = async (re: RegExp, ms = 8000) => vi.waitFor(async () => { const w = await winOf((x) => x.hwnd === cw!.hwnd); if (!w || !re.test(w.title)) throw new Error(`title ${w?.title}`); return w; }, { timeout: ms, interval: 150 });
+  const key = (keys: string, hwnd: number) => h.act('press', h.epoch, { keys, bound: hwnd });
+  /** Chrome on tab 1, page A, its original title, page content exposed (the browser scenarios start from here). */
+  const chromeAtA = async () => {
+    ps(`[W]::SetWindowPos([IntPtr]${win.hwnd}, [IntPtr]::Zero, -4000, 90, 0, 0, 0x0015)`); // the TopMost fixture would cover Chrome
+    await chromeFront(); await key('ctrl+1', cw!.hwnd); await sleep(400);
+    const now = await winOf((x) => x.hwnd === cw!.hwnd);
+    if (!/^SPIDY page A - /.test(now?.title ?? '')) { await key('ctrl+l', cw!.hwnd); await h.act('type', h.epoch, { text: PAGE_A, delayMs: 2, bound: cw!.hwnd }); await key('enter', cw!.hwnd); await chromeTitle(/^SPIDY page A - /); }
+    await vi.waitFor(async () => { if (!(await els(cw!.hwnd)).some((e) => /Weather report for Chennai/.test(e.name))) throw new Error('page not in the tree yet'); }, { timeout: 30_000, interval: 300 });
+    // Keyboard focus into the page (not the address bar), by clicking an empty part of it.
+    await h.act('click', h.epoch, { x: 140 + 700, y: 60 + 600, speed: 3, bound: cw!.hwnd }); await sleep(300);
+  };
+  const parkChrome = async () => { ps(`[W]::SetWindowPos([IntPtr]${cw!.hwnd}, [IntPtr]::Zero, -4000, 60, 0, 0, 0x0015)`); resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus(); };
+  const parsed = (m: string) => m.match(/-?\d+/g)?.map(Number) ?? [];
+
   const scenarios: Scenario[] = [
-    { name: 'resize', expect: 'resize', setup: async () => { resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus(); }, change: async () => { resizeWindow(win.hwnd, 120, 90, 820, 640); } },
-    { name: 'scroll', expect: 'scroll', setup: async () => { resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus(); const p = await listPoint(); if (p) await h.act('scroll', h.epoch, { x: p.x, y: p.y, dx: 0, dy: -2400, speed: 3 }); await sleep(300); }, change: async () => { const p = await listPoint(); if (!p) throw new Error('list not found'); await h.act('scroll', h.epoch, { x: p.x, y: p.y, dx: 0, dy: 120, speed: 3 }); } }, /* one wheel notch (3 lines): items stay partly in view */
-    { name: 'app switch', expect: 'app_switch', setup: async () => { ps(`[W]::SetWindowPos([IntPtr]${win2!.hwnd}, [IntPtr]::Zero, 330, 250, 0, 0, 0x0015)`); await refocus(); }, change: async () => { await h.act('focusWindow', h.epoch, { hwnd: win2!.hwnd }); }, cleanup: async () => { ps(`[W]::SetWindowPos([IntPtr]${win2!.hwnd}, [IntPtr]::Zero, -4000, 260, 0, 0, 0x0015)`); await refocus(); } },
-    { name: 'minimize', expect: 'minimize_restore', setup: async () => { await refocus(); }, change: async () => { showWindow(win.hwnd, 6); }, cleanup: async () => { showWindow(win.hwnd, 9); await refocus(); } },
-    { name: 'restore', expect: 'minimize_restore', setup: async () => { showWindow(win.hwnd, 6); await sleep(500); }, change: async () => { showWindow(win.hwnd, 9); await refocus(); } },
-    { name: 'dialog', expect: 'dialog', setup: async () => { await refocus(); }, change: async () => {
+    { name: 'app switch', category: 1, expect: 'app_switch', fact: (m, ev) => /app in front changed from "SPIDY test window" to "Character Map"/.test(m) && ev.window?.hwnd === win2!.hwnd,
+      // (the fixture is a TopMost window: Character Map is placed where the fixture does not cover it)
+      setup: async () => { ps(`[W]::SetWindowPos([IntPtr]${win2!.hwnd}, [IntPtr]::Zero, 760, 250, 0, 0, 0x0015)`); await refocus(); }, change: async () => { await h.act('focusWindow', h.epoch, { hwnd: win2!.hwnd }); },
+      cleanup: async () => { ps(`[W]::SetWindowPos([IntPtr]${win2!.hwnd}, [IntPtr]::Zero, -4000, 260, 0, 0, 0x0015)`); await refocus(); }, readsIn: () => win2!.hwnd },
+    // One wheel notch down after scrolling to the top: the content moves up (scrolled down); items stay partly in view.
+    { name: 'scroll', category: 2, expect: 'scroll', fact: (m) => /scrolled down/.test(m),
+      setup: async () => { resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus(); const p = await listPoint(); if (p) await h.act('scroll', h.epoch, { x: p.x, y: p.y, dx: 0, dy: -2400, speed: 3 }); await sleep(300); },
+      change: async () => { const p = await listPoint(); if (!p) throw new Error('list not found'); await h.act('scroll', h.epoch, { x: p.x, y: p.y, dx: 0, dy: 120, speed: 3 }); }, readsIn: () => win.hwnd },
+    { name: 'move', category: 3, expect: 'move', fact: (m) => { const v = parsed(m.split('moved by')[1] ?? ''); return v.length >= 2 && Math.abs(v[0] - 300) <= 12 && Math.abs(v[1] - 140) <= 12; },
+      setup: async () => { resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus(); }, change: async () => { ps(`[W]::SetWindowPos([IntPtr]${win.hwnd}, [IntPtr]::Zero, 420, 230, 0, 0, 0x0015)`); },
+      cleanup: async () => { resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus(); } },
+    { name: 'resize', category: 4, expect: 'resize', fact: (m) => /resized from \d+x\d+ to \d+x\d+ px/.test(m) && (() => { const [w0, h0, w1, h1] = parsed(m.split('resized from')[1]); return w1 - w0 > 200 && h1 - h0 > 120; })(),
+      setup: async () => { resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus(); }, change: async () => { resizeWindow(win.hwnd, 120, 90, 820, 640); }, cleanup: async () => { resizeWindow(win.hwnd, 120, 90, 560, 470); await refocus(); } },
+    { name: 'tab switch', category: 5, expect: 'tab_switch', fact: (m) => /selected tab changed from "SPIDY page A" to "SPIDY page C"/.test(m),
+      setup: chromeAtA, change: async () => { await key('ctrl+2', cw!.hwnd); }, cleanup: async () => { await key('ctrl+1', cw!.hwnd).catch(() => {}); await parkChrome(); }, readsIn: () => cw!.hwnd },
+    { name: 'navigation', category: 6, expect: 'navigation', fact: (m) => /page address changed from "[^"]*page-a\.html" to "[^"]*page-b\.html"/.test(m),
+      setup: chromeAtA, change: async () => { await key('ctrl+l', cw!.hwnd); await h.act('type', h.epoch, { text: PAGE_B, delayMs: 2, bound: cw!.hwnd }); await key('enter', cw!.hwnd); },
+      cleanup: async () => { await key('alt+left', cw!.hwnd).catch(() => {}); await chromeTitle(/^SPIDY page A - /).catch(() => {}); await parkChrome(); }, readsIn: () => cw!.hwnd },
+    { name: 'title change', category: 7, expect: 'title_change', fact: (m) => /title changed from "SPIDY page A - Google Chrome" to "SPIDY page A updated - Google Chrome"/.test(m),
+      setup: chromeAtA, change: async () => { await key('t', cw!.hwnd); }, cleanup: async () => { await key('f5', cw!.hwnd).catch(() => {}); await chromeTitle(/^SPIDY page A - /).catch(() => {}); await parkChrome(); }, readsIn: () => cw!.hwnd },
+    { name: 'dialog', category: 8, expect: 'dialog', fact: (m) => /dialog "SPIDY test dialog" appeared/.test(m), setup: async () => { await refocus(); }, change: async () => {
       dlgProc = spawn('powershell', ['-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('This is a test message from SPIDY.', 'SPIDY test dialog')"], { stdio: 'ignore' });
       const d = await vi.waitFor(async () => { const w = await winOf((x) => x.title === 'SPIDY test dialog'); if (!w) throw new Error('not yet'); return w; }, { timeout: 15_000, interval: 200 });
-      await h.act('focusWindow', h.epoch, { hwnd: d.hwnd }).catch(() => {}); }, cleanup: async () => { const d = await winOf((x) => x.title === 'SPIDY test dialog'); if (d) closeWindow(d.hwnd); try { dlgProc?.kill(); } catch { /* gone */ } dlgProc = null; await sleep(500); await refocus(); } },
-    { name: 'context menu', expect: 'menu', setup: async () => { await refocus(); }, change: async () => { const n = await notesPoint(); if (!n) throw new Error('notes not found'); await h.act('click', h.epoch, { x: n.x, y: n.y, button: 'right', speed: 3 }); }, cleanup: async () => { await h.act('press', h.epoch, { keys: 'escape' }).catch(() => {}); await sleep(300); } },
-    { name: 'content update', expect: 'content_update', setup: async () => { await refocus(); const n = await notesPoint(); if (!n) throw new Error('notes not found'); await h.act('click', h.epoch, { x: n.x, y: n.y, speed: 3, bound: win.hwnd }); await h.act('press', h.epoch, { keys: 'ctrl+a', bound: win.hwnd }); await h.act('press', h.epoch, { keys: 'delete', bound: win.hwnd }); }, change: async () => { await h.act('type', h.epoch, { text: 'Shopping list: milk, bread, eggs, rice, tomatoes, onions', delayMs: 4, bound: win.hwnd }); } },
+      await h.act('focusWindow', h.epoch, { hwnd: d.hwnd }).catch(() => {}); },
+      cleanup: async () => { const d = await winOf((x) => x.title === 'SPIDY test dialog'); if (d) closeWindow(d.hwnd); try { dlgProc?.kill(); } catch { /* gone */ } dlgProc = null; await sleep(500); await refocus(); },
+      readsIn: () => null /* the dialog's own window, looked up when checking */ },
+    { name: 'menu', category: 8, expect: 'menu', fact: (m) => /^a menu opened/.test(m), setup: async () => { await refocus(); }, change: async () => { const n = await notesPoint(); if (!n) throw new Error('notes not found'); await h.act('click', h.epoch, { x: n.x, y: n.y, button: 'right', speed: 3 }); },
+      cleanup: async () => { await h.act('press', h.epoch, { keys: 'escape' }).catch(() => {}); await sleep(300); await refocus(); }, readsIn: () => win.hwnd },
   ];
+  const only = process.env.SPIDY_CHANGES_ONLY?.split(',').map((s) => s.trim());
 
-  // Diagnostic (SPIDY_CHANGES_DIAG=1): the measured look state before/after each in-window change, no model involved.
+  // Diagnostic (SPIDY_CHANGES_DIAG=1): the measured look states before/after each change, no model involved.
   test.runIf(process.env.SPIDY_CHANGES_DIAG === '1')('diagnostic: look states', async () => {
     const { lookState, detectChange } = await import('../../src/main/agent/changes');
     const look = async () => { const o = await desk.observe({ image: true }); return { o, s: lookState({ windows: o.windows ?? [], active: o.active ?? null, elements: o.elements ?? [] }) }; };
-    for (const sc of scenarios.filter((x) => ['scroll', 'context menu', 'content update'].includes(x.name))) {
-      await sc.setup?.(); await sleep(800); const a = await look(); await sc.change(); await sleep(1200); const b = await look();
+    const diagLines: string[] = [];
+    for (const sc of scenarios.filter((x) => !only || only.includes(x.name))) {
+      await sc.setup?.(); await sleep(800); const a = await look(); await sc.change(); await sleep(1500); const b = await look();
       const ev = detectChange(a.s, b.s, { before: a.o.frame.signature, after: b.o.frame.signature }, { width: screenW, height: screenH });
-      console.log('DIAG', sc.name, JSON.stringify({ hwnd: [a.s.hwnd, b.s.hwnd], title: [a.s.title, b.s.title], content: [a.s.content, b.s.content], menu: [a.s.menuOpen, b.s.menuOpen], anchors: [a.s.anchors.slice(0, 4), b.s.anchors.slice(0, 4)], nEls: [a.o.elements?.length, b.o.elements?.length], roles: [...new Set((b.o.elements ?? []).map((e) => e.role))], edits: (b.o.elements ?? []).filter((e) => e.role === 'Edit').map((e) => ({ n: e.name, v: (e.value ?? '').length, pw: !!e.password })), sigDiff: difference(a.o.frame.signature, b.o.frame.signature), image: [!!a.o.frame.jpeg, !!b.o.frame.jpeg], ev: ev && { type: ev.type, detail: ev.detail } }));
+      diagLines.push(sc.name + ' ' + JSON.stringify({ title: [a.s.title, b.s.title], tab: [a.s.tab, b.s.tab, a.s.tabIndex, b.s.tabIndex], address: [a.s.address, b.s.address], menu: [a.s.menuOpen, b.s.menuOpen, b.s.menuAll, b.s.menuRect], dialogs: [a.s.dialogs, b.s.dialogs], names: b.s.names?.slice(0, 25), ev: ev && { type: ev.type, detail: ev.detail, region: ev.region, reals: ev.reals?.slice(0, 12), exclude: ev.exclude } }));
+      writeFileSync(process.env.SPIDY_CHANGES_DIAG_OUT ?? 'test-results/scr02-changes-diag.txt', diagLines.join('\n'));
       await sc.cleanup?.();
     }
-  }, 300_000);
+  }, 600_000);
 
-  for (const sc of scenarios) test(`change: ${sc.name}`, async () => {
+  for (const sc of scenarios) test.runIf(process.env.SPIDY_CHANGES_DIAG !== '1' && (!only || only.includes(sc.name)))(`change ${sc.category}: ${sc.name}`, async () => {
+    currentCase = sc.name.replace(/\W+/g, '-');
     await sc.setup?.(); await sleep(600);
     const observer = new VisualObserver(desk.source()); let changedAt = 0, caught: { lead: string; at: number; reply: string } | null = null, steered = false;
     let agent!: Orchestrator;
@@ -257,7 +324,7 @@ describe.runIf(reachable)('SCR-02 screen changes in the running agent (real Qwen
         await vi.waitFor(() => { if (!observer.list().some((f) => f.jpeg)) throw new Error('not yet'); }, { timeout: 10_000, interval: 100 }).catch(() => {});
         const seqBefore = observer.lastSeq(); changedAt = Date.now(); await sc.change();
         await vi.waitFor(() => { if (!observer.list().some((f) => f.seq > seqBefore && f.jpeg)) throw new Error('not yet'); }, { timeout: 8000, interval: 100 }).catch(() => {});
-        await sleep(400);
+        await sleep(600);
         void agent.instruct('Continue. Look at the screen now and tell me what changed.', { via: 'text' }); await sleep(50);
       },
       // The first planning request after the change: recorded with the plan Qwen gives, then the task is stopped.
@@ -266,17 +333,38 @@ describe.runIf(reachable)('SCR-02 screen changes in the running agent (real Qwen
     ({ agent } = agentWith(desk, observer, planner));
     const watch = setInterval(() => { const s = sent.filter((x) => x.kind === 'plan' && x.forwarded && x.at > changedAt && x.endedAt).at(0); if (caught && s) { caught.reply = s.reply; void agent.stop('case done'); } }, 100);
     await agent.instruct('Watch the screen. Do nothing yet; wait for my next message.', { via: 'text' });
-    await vi.waitFor(() => { if (agent.active) throw new Error('running'); }, { timeout: 90_000, interval: 100 }).catch(() => {});
+    await vi.waitFor(() => { if (agent.active) throw new Error('running'); }, { timeout: 120_000, interval: 100 }).catch(() => {});
     clearInterval(watch); if (agent.active) await agent.stop('timeout');
-    const log = agent.changeLog().filter((e) => e.at >= changedAt), ev = log.find((e) => e.type === sc.expect) ?? null, c = caught as { lead: string; at: number; reply: string } | null;
-    const inPlan = !!ev && !!c && c.lead.includes('Your comparison of the earlier frame') && (ev.verdict === 'agrees' ? /agrees with the (change|move) measured/.test(c.lead) : /did not give a reliable answer/.test(c.lead));
+    // A move goes through compare.ts (Qwen locates the window in both frames) and is recorded in agent.comparisons.
+    const cmp = sc.expect === 'move' ? agent.comparisons.find((x) => x.at >= changedAt) ?? null : null;
+    const asMove = (x: NonNullable<typeof cmp>): any => ({ type: 'move', mode: 'compare', at: x.at, measured: `moved by (${x.measured.dx}, ${x.measured.dy}) px`, window: { hwnd: win.hwnd, pid: null, title: x.target }, elements: [], verdict: x.verdict === 'correct' ? 'agrees' : 'disagrees', first: x.first, corrected: x.corrected, interpretation: x.answer ? JSON.stringify(x.answer) : '', answers: x.answer ? [{ value: x.answer }] : null, boxes: x.boxes, earlier: x.earlier, current: x.current, requests: x.requests, ms: x.ms, told: x.told });
+    const log: any[] = [...agent.changeLog().filter((e) => e.at >= changedAt), ...(cmp ? [asMove(cmp)] : [])], ev: any = log.find((e) => e.type === sc.expect) ?? null, c = caught as { lead: string; at: number; reply: string } | null;
+    // (a) the fact
+    const factOk = !!ev && sc.fact(ev.measured, ev);
+    // (b) the planner got the event: measured line with identity and frame numbers/ages, in order
+    const typeWord = sc.expect.replace('_', ' ');
+    const told = !!ev && !!c && new RegExp(`Screen change measured on this computer by Windows \\(${typeWord}\\): [^\\n]*earlier frame (?:#\\d+ )?at t-[\\d.]+s, current frame (?:#\\d+ )?at t-[\\d.]+s\\.`).test(c.lead) && ev.told.split('\n').every((l: string) => c.lead.includes(redact(l, 6000)));
     const ordered = !!ev && ev.earlier.at < ev.current.at && (!c || ev.current.at <= c.at);
-    const pass = !!ev && ev.verdict === 'agrees' && ordered && inPlan;
-    results.push({ scenario: sc.name, expected: sc.expect, pass, detectedTypes: log.map((e) => e.type), event: ev && { type: ev.type, measured: redact(`"${ev.measured}"`), verdict: ev.verdict, first: ev.first, corrected: ev.corrected, interpretation: ev.interpretation, answers: ev.answers?.map((a) => a.value), elements: ev.elements, earlierAt: ev.earlier.at, currentAt: ev.current.at, requests: ev.requests, ms: ev.ms, told: ev.told },
-      planRequestAt: c?.at ?? null, planLead: c ? c.lead.split('\n').filter((l) => /Your comparison|measured|changed|scrolled|dialog|menu/.test(l)).slice(0, 4) : [], plannedAction: c ? (c.reply.split('\n').find((l) => l.trim()) ?? '').slice(0, 120) : null, agentInputRefused: desk.refused.length });
+    // (c) Qwen's part, re-checked here
+    let qwenOk = !!ev && ev.verdict === 'agrees', recheck: string | null = null;
+    if (qwenOk && ev!.mode === 'read') {
+      const v = ev!.answers?.[0]?.value ?? {}, said: string[] = sc.expect === 'menu' ? (v.items ?? []) : sc.expect === 'dialog' ? [v.message ?? ''] : [v.visible_text ?? ''];
+      const hwnd = sc.expect === 'dialog' ? (await winOf((x) => x.title === 'SPIDY test dialog'))?.hwnd ?? ev!.window.hwnd : sc.readsIn?.() ?? ev!.window.hwnd;
+      // Re-read independently, now, from UI Automation (the window and, for a menu, the open popup menus of that app).
+      const names = hwnd ? (await els(hwnd).catch(() => [] as UiElement[])).map((e) => e.name) : [];
+      const menuNames = sc.expect === 'menu' ? (await h.call<{ items?: { name: string }[] }[]>('menus').catch(() => [])).flatMap((m: any) => (m.items ?? []).map((i: any) => i.name ?? String(i))) : [];
+      const pool = [...names, ...menuNames, ...(ev!.elements ?? [])].map(N).filter(Boolean), told2 = [ev!.measured, ev!.window.title].map(N);
+      const real = said.filter((s) => { const a = N(String(s)); return a.length >= 2 && !told2.some((t) => t === a) && pool.some((p) => p === a || (a.length >= 4 && p.includes(a) && a.length >= 0.6 * p.length) || (p.length >= 4 && a.includes(p) && p.length >= 0.6 * a.length)); });
+      qwenOk = real.length >= 1 && (sc.expect !== 'menu' || real.length * 2 >= said.length);
+      recheck = `said ${JSON.stringify(said)}; found again in UI Automation: ${JSON.stringify(real)}`;
+    }
+    const pass = factOk && told && ordered && qwenOk;
+    results.push({ scenario: sc.name, category: sc.category, expected: sc.expect, pass, checks: { fact: factOk, toldToPlanner: told, ordered, qwen: qwenOk }, detectedTypes: log.map((e) => e.type),
+      event: ev && { type: ev.type, mode: ev.mode, measured: redact(`"${ev.measured}"`), window: { hwnd: ev.window.hwnd, pid: ev.window.pid, title: redact(`"${ev.window.title}"`) }, verdict: ev.verdict, first: ev.first, corrected: ev.corrected, interpretation: redact(ev.interpretation), answers: ev.answers?.map((a: any) => a.value), asked: ev.asked ? redact(ev.asked) : undefined, read: ev.read, earlier: ev.earlier, current: ev.current, requests: ev.requests, ms: ev.ms, told: redact(ev.told) },
+      recheck, planRequestAt: c?.at ?? null, planLead: c ? c.lead.split('\n').filter((l) => /Screen change measured|Your (comparison|reading)/.test(l)).slice(0, 4) : [], plannedAction: c ? (c.reply.split('\n').find((l) => l.trim()) ?? '').slice(0, 120) : null, agentInputRefused: desk.refused.length });
     desk.refused = [];
     await sc.cleanup?.();
     expect(ev, `${sc.name}: no ${sc.expect} event; detected ${JSON.stringify(log.map((e) => e.type))}`).not.toBeNull();
-    expect(pass, JSON.stringify(results.at(-1)).slice(0, 1500)).toBe(true);
+    expect(pass, JSON.stringify(results.at(-1)).slice(0, 2000)).toBe(true);
   }, 300_000);
 });

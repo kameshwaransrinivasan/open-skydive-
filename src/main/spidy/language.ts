@@ -81,3 +81,46 @@ const WAKE_OPEN = new RegExp(`^[\\s,.!?…"'“”-]*${LEAD_FILLER}(?:(?:hey|hay
 export const startsWithWake = (t: string) => WAKE_OPEN.test(t.normalize('NFC'));
 /** The words after the wake phrase ("Hey Spidy, Chrome open pannu" → "Chrome open pannu"); null when there is no wake phrase. */
 export const afterWake = (t: string): string | null => { const n = t.normalize('NFC'), m = WAKE_OPEN.exec(n); return m ? n.slice(m[0].length).trim() : null; };
+// "ஏய் Spidy" is an approved spelling of "Hey Spidy", but the engine also writes the start of "டேய் Spidy" (Dey Spidy, never a
+// wake phrase) that way in an early partial, before the final transcript corrects it. Measured on the owner's recording
+// SPIDY_LIVE_20261210_201719: partial "ஏய், spidey இன்னைக்கு." at 1.9 s, final "டேய், ஸ்பைடி, இன்னைக்கு …". This wake form
+// therefore waits for the utterance's final transcript; every other approved form may still open the session from a partial.
+const WAKE_AMBIGUOUS = new RegExp(`^[\\s,.!?…"'“”-]*${LEAD_FILLER}ஏய்[,.!\\s]*(?:${NAMES})(?![\\p{L}\\p{N}\\p{M}])`, 'iu');
+/** The wake phrase is "ஏய் Spidy", which a partial can show for "டேய் Spidy": only the final transcript may confirm it. */
+export const wakeNeedsFinal = (t: string) => WAKE_AMBIGUOUS.test(t.normalize('NFC'));
+
+// ---------------------------------------------------------------- the name said ABOUT SPIDY is not the name said TO it
+// The owner's recordings in which he talks about the assistant ("Spidey should understand my command correctly", "I am
+// developing | Spidey using Python") woke it, because a pause made the name begin an utterance. A wake is a vocative: the
+// name is followed by a pause, the end of the utterance, or an instruction. A name that is the subject of a statement is
+// followed directly by a finite verb. So, for the bare name only ("Hey Spidy" is always a call):
+//   - followed directly (no comma or pause mark) by an auxiliary or modal verb (a closed English word class), or by an -ing
+//     participle, it is a mention. "can/could/will/would you …" stays a call: that is a request.
+//   - followed by a suffix ("Spidy-ன்னு", "Spidey's") it is a mention.
+//   - the engine's early renderings of "should" (shoot, shooter, sho; measured in its partials) count as "should".
+//   - with nothing after it yet in a partial or a commit, the next event decides; a final that is the name alone opens the
+//     session, and the NEXT utterance decides whether it was a call (voice/session.ts).
+const STATEMENT_WORD = /^(?:should|shall|must|will|would|can|could|may|might|is|was|are|were|be|been|being|has|have|had|does|did|do|doesn't|didn't|isn't|wasn't|won't|can't|shouldn't|sho|shoot|shooter|shud|shoud|shold|shoul)$/i;
+const MODAL_ASK = /^(?:can|could|will|would)$/i;
+/** The words begin a statement (an auxiliary or modal, or an -ing participle), not an instruction. */
+export const continuesStatement = (rest: string): boolean => {
+  const w = rest.normalize('NFC').replace(/[’]/g, "'").trim().split(/[\s,.!?…"“”]+/).filter(Boolean);
+  if (!w.length) return false;
+  if (MODAL_ASK.test(w[0]) && /^you$/i.test(w[1] ?? '')) return false;
+  return STATEMENT_WORD.test(w[0]) || /^[a-z]{2,}ing$/i.test(w[0]);
+};
+const WAKE_HEY = new RegExp(`^[\\s,.!?…"'“”-]*${LEAD_FILLER}(?:hey|hay|ஹே|ஹேய்|ஏய்)[,.!\\s]*(?:${NAMES})(?![\\p{L}\\p{N}\\p{M}])`, 'iu');
+const WAKE_BARE = new RegExp(`^[\\s,.!?…"'“”-]*${LEAD_FILLER}(?:${NAMES})(?![\\p{L}\\p{N}\\p{M}])([,.!?…\\s]*)`, 'iu');
+export type WakeDecision = { decision: 'open'; nameOnly: boolean } | { decision: 'wait' } | { decision: 'mention' } | { decision: 'none' };
+/** Wake mode: what this transcript (a partial, the committed text, or the final) means for opening a voice session. */
+export function wakeDecision(t: string, final: boolean): WakeDecision {
+  const n = t.normalize('NFC');
+  if (!startsWithWake(n)) return { decision: 'none' };
+  if (WAKE_HEY.test(n)) return !final && wakeNeedsFinal(n) ? { decision: 'wait' } : { decision: 'open', nameOnly: false };
+  const m = WAKE_BARE.exec(n); if (!m) return { decision: 'open', nameOnly: false };
+  const after = n.slice(m.index + m[0].length - m[1].length), rest = after.slice(m[1].length);
+  if (/^[-'’]/.test(rest)) return { decision: 'mention' };
+  if (!rest.trim()) return final ? { decision: 'open', nameOnly: true } : { decision: 'wait' };
+  if (!/[,.!?…]/.test(m[1]) && continuesStatement(rest)) return { decision: 'mention' };
+  return { decision: 'open', nameOnly: false };
+}

@@ -1,6 +1,6 @@
 # Architecture
 
-_Updated 28 December 2026: Qwen3.5-2B through local Ollama is the only reasoning model. The owner's existing Parakeet Tamil Kili STT is kept and improved (incremental voice, transcript-based wake word). Gemini, LM Studio, the checking model, the fallback model, REA and Craft Anything are removed._
+_Updated 29 December 2026 (diagram: screen-change pipeline, safety gate, window module; separate wake engine removed). 28 December 2026: Qwen3.5-2B through local Ollama is the only reasoning model. The owner's existing Parakeet Tamil Kili STT is kept and improved (incremental voice, transcript-based wake word). Gemini, LM Studio, the checking model, the fallback model, REA and Craft Anything are removed._
 
 **SPIDY COMPUTER supports voice input through existing Parakeet STT and displays responses as text. Text-to-Speech is intentionally excluded.**
 
@@ -12,13 +12,16 @@ SPIDY COMPUTER is an Electron app with one small native helper and a Python side
    └────────┴── api ───┴───────────┘
                  │
           main process (src/main/main.ts)
- ┌─────────────┬───────────────┬──────────────┬────────────────┬──────────────┬──────────┐
- Orchestrator  spidy/voice     providers/     engines/         spidy/memory   Store
- (agent/)      SpidyWakeWord   ollama         REA, Craft       spidy/bridge   settings,
-   │             │ JSON lines  (+ guard)      (MCP on stdio)   (named pipe)   sessions
-   │           sidecars/spidy_wakeword_host.py ─ C:\SPIDY-WakeWord\.venv  (Spidy / Hey Spidy; opens the panel)
+ ┌─────────────┬───────────────┬──────────────┬──────────────┬──────────┐
+ Orchestrator  spidy/voice     providers/     spidy/memory   Store
+ (agent/)      SpidyStt        ollama         spidy/bridge   settings,
+   │             │ JSON lines  (+ guard)      (named pipe)   sessions
+   │           sidecars/spidy_stt_service.py ─ C:\SPIDY-STT (Parakeet Tamil Kili INT8; wake "Spidy" / "Hey Spidy" from its transcript)
    │                           │
    │                           └── Ollama on this computer (127.0.0.1:11434 by default) ── qwen3.5:2b-q4_K_M
+   ├── observer.ts (timestamped frame ring, 8 MB) → video.ts / changes.ts / compare.ts (earlier + current frames, Windows facts, Qwen reading)
+   ├── decide.ts + approval.ts (fail-closed gate, approvals bound to the exact action)
+   ├── windows/ locate · monitors · frames · dialogs · lifecycle (one window module for every consumer)
  LiveDesktop
    └── spidy-helper.exe (native/Helper.cs), JSON lines on stdio
        SendInput · low-level input hooks · Keep Focus · UI Automation · epochs

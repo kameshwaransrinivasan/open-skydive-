@@ -27,7 +27,7 @@ import type { Ledger, SegmentLike } from '../agent/execution';
 import type { EarlyAction, TaskContextLike, UpdateMode } from '../agent/orchestrator';
 import { TaskContext, type Segment } from '../agent/task-context';
 import { isStop } from '../agent/decide';
-import { afterWake, startsWithWake, stripWake } from '../spidy/language';
+import { afterWake, continuesStatement, stripWake, wakeDecision } from '../spidy/language';
 import { earlyAction, hear, SegmentTracker, splitClauses, type Classified, type StableClause, type SttEvent } from './intent';
 
 /** What the session needs from the orchestrator (a subset of its public surface, so tests can pass a fake). */
@@ -60,7 +60,7 @@ export interface VoiceHooks {
   ignored?(text: string): void;
 }
 export type ListenMode = 'push' | 'wake';
-export type SessionReason = 'wake' | 'quiet' | 'stop' | 'mode' | 'closed';
+export type SessionReason = 'wake' | 'quiet' | 'stop' | 'mode' | 'closed' | 'mention';
 export interface VoiceSessionOptions {
   /** 'push' (default): every utterance counts. 'wake': only after "Spidy" / "Hey Spidy", for the session's length. */
   mode?: ListenMode;
@@ -97,6 +97,8 @@ export class VoiceSession {
   private gen = 0;
 
   private mode: ListenMode; private quietMs: number; private now: () => number;
+  /** The session was opened by the name alone ("Spidy."): the next utterance's final decides whether it was a call. */
+  private nameOnly = false;
   private open = false; private lastActivity = 0; private timer: ReturnType<typeof setTimeout> | null = null;
   private gates = new Map<string, Gate>();
 
@@ -123,6 +125,7 @@ export class VoiceSession {
   }
   private close(reason: SessionReason) {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.nameOnly = false;
     if (!this.open) return; this.open = false; this.hooks.session?.({ open: false, reason });
   }
   /** Still busy: an admitted utterance is in progress, or a task is running. Then the quiet window does not run out. */
@@ -149,6 +152,15 @@ export class VoiceSession {
     if (g.stopped) return null;
     g.at = this.now(); if (ev.type === 'final') this.gates.delete(utt);
     if (g.admitted) { this.lastActivity = this.now(); return [ev]; }
+    // Opened by the name alone: this next utterance is held to its final. "Spidey." | "should understand my command …" was a
+    // sentence about SPIDY split by a pause, not a call: the session is withdrawn and nothing of it is acted on.
+    if (this.nameOnly && this.sessionOpen) {
+      const r = ev.type === 'partial' ? `${ev.committed} ${ev.tentative}` : ev.type === 'final' ? ev.raw : '';
+      if (ev.type !== 'final') { if (g.buffer.length < 64) g.buffer.push(ev); this.lastActivity = this.now(); return null; }
+      if (continuesStatement(ev.normalized) || continuesStatement(r)) { this.close('mention'); this.hooks.ignored?.((ev.normalized || r).trim()); return null; }
+      this.nameOnly = false; g.admitted = true; this.lastActivity = this.now(); this.arm();
+      const replay = [...g.buffer, ev]; g.buffer = []; return replay;
+    }
     // A new utterance while the session is open belongs to it.
     if (this.sessionOpen && !g.buffer.length) { g.admitted = true; this.lastActivity = this.now(); this.arm(); return [ev]; }
     let raw = '', norm = '';
@@ -158,8 +170,12 @@ export class VoiceSession {
     // Stop phrases always stop, even outside a session and without the wake phrase.
     const cands = [raw, norm, stripWake(raw), stripWake(norm), ...splitClauses(norm).slice(-1)];
     if (cands.some((c) => c && isStop(c))) { g.stopped = true; return 'stop'; }
-    if (startsWithWake(norm) || startsWithWake(raw)) {
-      g.admitted = true; this.openSession();
+    // language.ts wakeDecision: "Hey Spidy" opens (a partial "ஏய் Spidy" waits for the final: it may be "டேய் Spidy"); the bare
+    // name opens unless what follows it makes it the subject of a statement; the name alone waits for more, or for the final.
+    const ds = [wakeDecision(norm, ev.type === 'final'), wakeDecision(raw, ev.type === 'final')];
+    const open = ds.some((d) => d.decision === 'mention') ? undefined : ds.find((d) => d.decision === 'open');
+    if (open && open.decision === 'open') {
+      g.admitted = true; this.openSession(); this.nameOnly = open.nameOnly;
       const replay = [...g.buffer, ev]; g.buffer = [];
       return replay;
     }

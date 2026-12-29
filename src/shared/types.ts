@@ -6,6 +6,8 @@ export interface WindowInfo {
   exe?: string; maximized?: boolean; fullscreen?: boolean; visible?: boolean; monitor?: string;
   /** An open popup menu (a Win32 #32768 menu window, or a XAML flyout holding menu items): untitled, never an app window. */
   menu?: boolean;
+  /** Owner window handle (0 = none): dialogs and popups are owned by their app window. Hung: Windows reports "not responding". */
+  owner?: number; hung?: boolean;
 }
 export interface UiElement { id: string; role: string; name: string; rect: Rect; enabled: boolean; automationId?: string; focused?: boolean; password?: boolean; value?: string; state?: string; /** The open popup menu itself (its items follow it). */ popup?: boolean }
 
@@ -31,7 +33,7 @@ export interface Settings {
   overlay: { text: string; background: string; accent: string; fontSize: number; companion: boolean };
   panelPosition: 'left' | 'center' | 'right';
   theme: 'system' | 'light' | 'dark';
-  /** Wake word (a keyword spotter). Muted: neither the wake word nor speech recognition hears anything. */
+  /** Wake word: "Spidy" / "Hey Spidy" spotted in the Parakeet engine's own transcripts (no separate engine). Muted: nothing is heard at all. */
   wakeWord: boolean; micMuted: boolean;
   /** `displayId`: the monitor SPIDY looks at; null = the monitor of the active window. */
   capture: 'display' | 'app'; captureApp: string; displayId: number | null; sendScreenshots: boolean;
@@ -40,7 +42,7 @@ export interface Settings {
   customInstructions: string; memory: { enabled: boolean };
   models: ModelConfig[]; plannerId: string;
   consent: { screen: boolean; microphone: boolean; control: boolean };
-  spidy: { wakeRoot: string; bridge: boolean };
+  spidy: { bridge: boolean };
   /** Voice input through the existing Parakeet STT (chunked rolling-window inference). Audio stays in the sidecar's memory and is never written. */
   voice: { sttRoot: string; device: string; endOfSpeechMs: number; earlyStart: boolean; pauseForMedia: boolean };
 }
@@ -55,6 +57,8 @@ export interface PanelState {
   confirmation: Confirmation | null; answer: string; error: string; sessionId: string | null; modelLabel: string; modelLocal: boolean; ready: { model: boolean; consent: boolean }; shortcut: string; theme: Settings['theme'];
   /** Microphone mute and wake-word state. */
   muted: boolean; wake: string;
+  /** Empty when voice can run; otherwise why it cannot ("Voice is unavailable: …"). The rest of SPIDY keeps working. */
+  voiceUnavailable?: string;
   /** Voice input (Parakeet STT, chunked rolling window): live text while the person speaks. Raw and normalized are kept apart. */
   listening: boolean; heard: { committed: string; tentative: string; normalized: string } | null;
   /** How many drawings, pointers and notes are on the overlay now: the panel shows a Clear button for each group present. */
