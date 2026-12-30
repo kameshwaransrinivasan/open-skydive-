@@ -33,6 +33,14 @@ namespace Slipstream
     {
         // Marks an INPUT as SPIDY's while it is built. Never sent: Input.Send replaces it with a fresh per-call tag (Tags).
         public static readonly UIntPtr Tag = new UIntPtr(0x53000000u | (uint)new Random(Guid.NewGuid().GetHashCode()).Next(1, 0x01000000));
+        // Window understanding, as Skydive.exe imports them (REA, 30 Dec): the input desktop (lock screen, UAC), the focused
+        // control of the front window's thread, and whether a window hides itself from screen capture.
+        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+        [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetUserObjectInformationW(IntPtr h, int index, StringBuilder info, int length, out int needed);
+        [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public int cbSize; public uint flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public RECT rcCaret; }
+        [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+        [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
 
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -562,7 +570,7 @@ namespace Slipstream
             while (left > 0) { Control.Check(epoch); int s = Math.Min(120, left); Send(M(0x1000, 0, 0, unchecked((uint)(Math.Sign(wheel) * s)), false)); left -= s; Control.Sleep(epoch, 18); }
         }
         // Characters go one at a time with a pause: a single burst loses and repeats characters in Windows 11 Notepad.
-        public static int Type(long epoch, string text, int delay, Func<bool> stillThere)
+        public static int Type(long epoch, string text, int delay, Func<string> moved)
         {
             NoPersonModifiers();
             int n = 0;
@@ -570,7 +578,7 @@ namespace Slipstream
             for (int i = 0; i < text.Length; i++)
             {
                 Control.Check(epoch);
-                if (!stillThere()) throw new HelperException("focus_changed", "Another window came to the front after " + n + " characters, so typing stopped.");
+                { string why = moved(); if (why != null) throw new HelperException("focus_changed", why + " after " + n + " characters, so typing stopped."); }
                 char c = text[i];
                 if (c == '\n') Tap(0x0D);
                 else if (c == '\t') Tap(0x09);
@@ -706,6 +714,9 @@ namespace Slipstream
             if (ph != IntPtr.Zero) { try { var sb = new StringBuilder(1024); int n = sb.Capacity; if (Native.QueryFullProcessImageName(ph, 0, sb, ref n)) path = sb.ToString(); } finally { Native.CloseHandle(ph); } }
             lock (ExeCache) { if (ExeCache.Count > 512) ExeCache.Clear(); ExeCache[pid] = path; } return path;
         }
+        // WDA_MONITOR / WDA_EXCLUDEFROMCAPTURE: the window shows black or is missing in any screen picture (Skydive imports
+        // GetWindowDisplayAffinity; REA, 30 Dec).
+        static bool CaptureHidden(IntPtr h) { uint a; return Native.GetWindowDisplayAffinity(h, out a) && a != 0; }
         public static Dictionary<string, object> Describe(IntPtr h)
         {
             uint pid; Native.GetWindowThreadProcessId(h, out pid);
@@ -716,7 +727,7 @@ namespace Slipstream
             bool iconic = Native.IsIconic(h), full = hasMon && !iconic && r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom;
             return new Dictionary<string, object> {
                 {"hwnd", h.ToInt64()}, {"title", Title(h)}, {"process", ProcessName(pid)}, {"pid", (int)pid}, {"className", Class(h)},
-                {"minimized", iconic}, {"foreground", h == Native.GetForegroundWindow()},
+                {"minimized", iconic}, {"foreground", h == Native.GetForegroundWindow()}, {"captureHidden", CaptureHidden(h)},
                 {"rect", new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top }},
                 {"exe", ExePath(pid)}, {"maximized", Native.IsZoomed(h)}, {"fullscreen", full}, {"visible", Native.IsWindowVisible(h)},
                 {"monitor", hasMon ? mi.szDevice : ""}, {"menu", IsPopupMenu(h)},
@@ -816,7 +827,7 @@ namespace Slipstream
         // never be followed after the next look). An id from an older view still has to be on screen to be used (Get).
         class Gen { public int Id; public bool Background; public Dictionary<string, AutomationElement> Refs; }
         static readonly List<Gen> gens = new List<Gen>();
-        const int KeepPerLane = 8;
+        const int KeepPerLane = 24; // a checked drawing plan runs up to 16 steps on one view (was 8: ids expired mid-plan)
         static int generation;
         public static int Generations { get { lock (gens) return gens.Count; } }
 
@@ -1182,7 +1193,7 @@ namespace Slipstream
                 Dictionary<string, object> req;
                 try { req = Json.Deserialize<Dictionary<string, object>>(line); } catch (Exception) { continue; }
                 string m = Str(req, "method");
-                if (m == "cancel" || m == "takeover" || m == "input.keepFocus" || m == "timing" || m == "foreground") Run(req); // never queued
+                if (m == "cancel" || m == "takeover" || m == "input.keepFocus" || m == "timing" || m == "foreground" || m == "desktop") Run(req); // never queued
                 else if (m.StartsWith("act.")) actions.Add(req);
                 else if (Str(req, "lane") == "background") { object po; if (req.TryGetValue("params", out po) && po is Dictionary<string, object>) ((Dictionary<string, object>)po)["_background"] = true; background.Add(req); }
                 else reads.Add(req);
@@ -1425,6 +1436,7 @@ namespace Slipstream
                     }
                 // The handle of the window in front, at once (one user32 call; never queued behind a slow read).
                 case "foreground": return Native.GetForegroundWindow().ToInt64();
+                case "desktop": return InputDesktop();
                 case "passwords": return Bounded("passwords", Int(p, "timeoutMs", 1500), 0, () => Uia.Passwords(new IntPtr(Long(p, "hwnd"))));
                 case "elementRect": return Bounded("elementRect", Int(p, "timeoutMs", 1500), 0, () => Uia.Rect(Str(p, "element")));
                 case "focused": return Bounded("focused", Int(p, "timeoutMs", 1500), 0, () => Uia.Focused());
@@ -1463,11 +1475,15 @@ namespace Slipstream
                 case "test.slow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Bounded("test.slow", Int(p, "timeoutMs", 1500), 0, () => { Thread.Sleep(Int(p, "ms", 5000)); return true; });
                 case "test.hang": if (!testMode) throw new HelperException("refused", "Only available in tests."); Thread.Sleep(Int(p, "ms", 5000)); return true;
                 case "test.moveWindow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Native.SetWindowPos(new IntPtr(Long(p, "hwnd")), IntPtr.Zero, Int(p, "x", 0), Int(p, "y", 0), 0, 0, 0x1 | 0x4 | 0x10);
+                case "test.desktop": if (!testMode) throw new HelperException("refused", "Only available in tests."); TestDesktop = Str(p, "name") == "" ? null : Str(p, "name"); return InputDesktop();
                 case "test.closeWindow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Native.PostMessage(new IntPtr(Long(p, "hwnd")), 0x10, UIntPtr.Zero, IntPtr.Zero);
             }
             if (method.StartsWith("act."))
             {
                 long epoch = Long(p, "epoch"); Control.Check(epoch);
+                // Skydive: "Input desktop unavailable ... Waiting for the desktop to return." Nothing is sent to the lock screen or a
+                // secure prompt; a release always goes (it only lets go of what SPIDY holds).
+                if (method != "act.release") { string desk = InputDesktop(); if (desk != "Default") throw new HelperException("desktop_unavailable", "Windows is showing " + (desk == "Winlogon" || desk == null ? "the lock screen or a secure prompt (UAC or Ctrl+Alt+Del)" : "another desktop (" + desk + ")") + ", so SPIDY sent no input. It goes on when that is gone."); }
                 Control.Acting = true;
                 try { return Act(method.Substring(4), epoch, p); }
                 catch (HelperException) { Control.ReleaseAll(); throw; }
@@ -1476,6 +1492,17 @@ namespace Slipstream
             throw new HelperException("unknown_method", method);
         }
 
+        /** The desktop that receives input: "Default" normally, "Winlogon" (or none readable) on the lock screen or a UAC prompt. */
+        public static string TestDesktop = null;
+        public static string InputDesktop()
+        {
+            if (TestDesktop != null) return TestDesktop;
+            IntPtr d = Native.OpenInputDesktop(0, false, 0x0001 /* DESKTOP_READOBJECTS */); if (d == IntPtr.Zero) return null;
+            try { var sb = new StringBuilder(256); int need; return Native.GetUserObjectInformationW(d, 2 /* UOI_NAME */, sb, sb.Capacity * 2, out need) ? sb.ToString() : null; }
+            finally { Native.CloseDesktop(d); }
+        }
+        /** The control with keyboard focus in the thread of a window (GetGUIThreadInfo), as Skydive checks it while typing. */
+        public static IntPtr FocusOf(IntPtr w) { uint pid; uint t = Native.GetWindowThreadProcessId(w, out pid); var gi = new Native.GUITHREADINFO(); gi.cbSize = Marshal.SizeOf(typeof(Native.GUITHREADINFO)); return t != 0 && Native.GetGUIThreadInfo(t, ref gi) ? gi.hwndFocus : IntPtr.Zero; }
         static object Act(string kind, long epoch, Dictionary<string, object> p)
         {
             long bound = Long(p, "bound"); double speed = Dbl(p, "speed", 1.0);
@@ -1498,7 +1525,10 @@ namespace Slipstream
                         // Bounded with the epoch: a Stop during this check ends the wait at once.
                         var f = Bounded("focused", 1500, epoch, () => Uia.Focused()); if ((bool)f["password"]) throw new HelperException("secure_field", "The cursor is in a password field. Please type it yourself.");
                         IntPtr front = Windows.Root(Native.GetForegroundWindow());
-                        int n = Input.Type(epoch, Str(p, "text"), Int(p, "delayMs", 14), () => Windows.Root(Native.GetForegroundWindow()) == front);
+                        // The field must stay the same. In the first 3 characters a change only moves the baseline: Excel and data
+                        // grids open their editor on the first key (seen in the apps suite, 30 Dec).
+                        IntPtr field = FocusOf(Native.GetForegroundWindow()); int checks = 0;
+                        int n = Input.Type(epoch, Str(p, "text"), Int(p, "delayMs", 14), () => { if (Windows.Root(Native.GetForegroundWindow()) != front) return "Another window came to the front"; IntPtr now = FocusOf(Native.GetForegroundWindow()); if (++checks <= 4) { if (now != IntPtr.Zero) field = now; return null; } return field != IntPtr.Zero && now != field ? "The cursor moved to another field" : null; });
                         return new Dictionary<string, object> { { "typed", n } };
                     }
                 case "press":

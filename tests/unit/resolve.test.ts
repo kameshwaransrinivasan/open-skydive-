@@ -381,3 +381,56 @@ test('house scene: Paint rules hold, each turn ≤16 actions, it continues from 
   }
   expect(resolve({ instruction: 'draw a home', elements: els, active: win('Untitled - Paint', 'mspaint'), drawn }).candidates[0].line).toMatch(/^done/);
 });
+
+test('a checked option keeps a repeated click (the drawing plan clicks Fill again after each outline)', async () => {
+  const { readChoice } = await import('../../src/main/agent/choose');
+  const r = { intent: { kind: 'draw' }, candidates: [{ line: 'click #4\nclick #9@50,50\nclick #2\nclick #4\nclick #9@60,60', why: '', score: 1 }] } as any;
+  expect(readChoice('{"option": 1}', r)!.commands.map((c: any) => c.at.el)).toEqual([4, 9, 2, 4, 9]);
+});
+
+// qwen-agent test 6 (30 Dec): "Open Chrome and search for …" read as a click on a control named "Chrome and search for …",
+// and the model opened Notepad. Now: open the browser first, then Google's results page by address.
+test('"Open Chrome and search for X": open Chrome first, then search Google; never type into the address bar', () => {
+  expect(parseIntent('Open Chrome and search for Python documentation.')).toMatchObject({ kind: 'search', text: 'Python documentation' });
+  const away = resolve({ instruction: 'Open Chrome and search for Python documentation.', elements: [e('Button', 'Start')], active: win('spidy-test.txt - Notepad', 'notepad') });
+  expect(away.candidates[0].line).toMatch(/^open "(?:Google )?Chrome"$/i);
+  const bar = e('Edit', 'Address and search bar'), chrome = win('New Tab - Google Chrome', 'chrome');
+  const there = resolve({ instruction: 'Open Chrome and search for Python documentation.', elements: [bar], active: chrome });
+  expect(there.candidates[0].line).toBe('go "google.com/search?q=Python+documentation"');
+  expect(there.candidates.some((c) => /set #0/.test(c.line))).toBe(false);
+});
+
+test('a search address is allowed without asking only when its query is the person\'s own words', async () => {
+  const { ownSearch } = await import('../../src/main/agent/decide');
+  const said = 'open chrome and search for python documentation.';
+  expect(ownSearch('google.com/search?q=Python+documentation', said)).toBe(true);
+  expect(ownSearch('https://www.bing.com/search?q=python', said)).toBe(true);
+  expect(ownSearch('google.com/search?q=Python+documentation+password123', said)).toBe(false);
+  expect(ownSearch('google.com/search?q=Python&tbm=isch', said)).toBe(false);
+  expect(ownSearch('evil.example/search?q=python', said)).toBe(false);
+  expect(ownSearch('google.com/url?q=python', said)).toBe(false);
+});
+
+// qwen-agent test 5 (30 Dec): left to the model, "type Hello World." became "Hello, world!".
+test('"Open Notepad and type Hello World.": open Notepad first, then type exactly those words', () => {
+  expect(parseIntent('Open Notepad and type Hello World.')).toMatchObject({ kind: 'type', text: 'Hello World' });
+  expect(parseIntent('Open Notepad and type "Hi there."')).toMatchObject({ kind: 'type', text: 'Hi there.' });
+  const away = resolve({ instruction: 'Open Notepad and type Hello World.', elements: [e('Button', 'Start')], active: win('Desktop', 'explorer') });
+  expect(away.candidates[0].line).toBe('open "Notepad"');
+  const np = win('spidy-test.txt - Notepad', 'notepad'), doc = e('Document', 'Text editor', { focused: true });
+  expect(resolve({ instruction: 'Open Notepad and type Hello World.', elements: [doc], active: np }).candidates[0].line).toBe('type "Hello World"');
+});
+
+// Skydive imports GetWindowDisplayAffinity (REA, 30 Dec): a window hidden from capture shows black in every picture.
+test('a window that hides itself from screen pictures is named so; the model is sent to its control list', () => {
+  const hidden = { ...win('Vault - Password Safe', 'safe'), captureHidden: true };
+  const frame = { at: Date.now(), jpeg: null, width: 1366, height: 768, region: [0, 0, 1366, 768] as [number, number, number, number], signature: [], marked: [] };
+  const p = turnPrompt({ task: 'x', updates: [], turn: 1, frame, windows: [], active: hidden, elements: [e('Button', 'OK')], truncated: false, results: [], notes: [], history: [], compact: true });
+  expect(p).toMatch(/hides itself from screen pictures/);
+  expect(turnPrompt({ task: 'x', updates: [], turn: 1, frame, windows: [], active: win('A'), elements: [e('Button', 'OK')], truncated: false, results: [], notes: [], history: [], compact: true })).not.toMatch(/hides itself/);
+});
+
+test('a known app asked for politely after other words opens it ("could you bring up the Notepad app?")', () => {
+  expect(parseIntent('I want to jot something down, could you bring up the Notepad app?')).toMatchObject({ kind: 'open_app', app: 'Notepad' });
+  expect(parseIntent('could you please open the settings page for my account?').kind).not.toBe('open_app');
+});

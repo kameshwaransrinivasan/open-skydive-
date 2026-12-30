@@ -135,7 +135,9 @@ export function gate(c: Command, x: GateContext): Verdict {
       if (/^(?:https?:|mailto:)/i.test(c.name) || /^(?:www\.)?[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/|$)/i.test(c.name)) {
         const h = hostOf(c.name), said = (x.words ?? x.task).toLowerCase(), site = h.split('.').slice(-2, -1)[0] ?? '';
         if (/^mailto:/i.test(c.name)) return confirm(`Start an email to ${c.name.slice(7, 80)}.`, 'prepares a message to someone');
-        if (!h || !(said.includes(h) || (site.length > 2 && said.includes(site)))) return confirm(`Open ${c.name.slice(0, 120)}.`, 'is a web address you did not name, so it may have come from the screen');
+        // A search on a known search engine whose query is only the person's own words carries nothing off the screen
+        // ("Open Chrome and search for Python documentation": google.com/search?q=Python+documentation).
+        if (!ownSearch(c.name, said) && (!h || !(said.includes(h) || (site.length > 2 && said.includes(site))))) return confirm(`Open ${c.name.slice(0, 120)}.`, 'is a web address you did not name, so it may have come from the screen');
       }
       return allow;
     case 'focus': case 'scroll': case 'hold': return allow;
@@ -166,4 +168,14 @@ export function elementAt(elements: UiElement[], x: number, y: number): number {
   // A window, pane or page is a container, not the thing pressed: a point that hits only a container stays unnamed (fail closed).
   elements.forEach((e, i) => { const [a, b, w, h] = e.rect; if (!CONTAINER.has(e.role) && x >= a && y >= b && x < a + w && y < b + h && w * h < area && (e.role !== 'Text' || best < 0)) { best = i; area = w * h; } });
   return best;
+}
+
+/** A results page of Google, Bing or DuckDuckGo whose query words all appear in what the person said; nothing else in the address. */
+export function ownSearch(address: string, said: string): boolean {
+  let u: URL; try { u = new URL(/^https?:/i.test(address) ? address : `https://${address}`); } catch { return false; }
+  const host = u.hostname.toLowerCase().replace(/^www\./, ''), path = u.pathname.replace(/\/+$/, '');
+  const engine = (host === 'google.com' && path === '/search') || (host === 'bing.com' && path === '/search') || (host === 'duckduckgo.com' && path === '');
+  if (!engine || u.hash || [...u.searchParams.keys()].some((k) => k !== 'q')) return false;
+  const words = (u.searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean), heard = new Set(said.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  return words.length > 0 && words.every((w) => heard.has(w.replace(/[^\p{L}\p{N}]/gu, '')) && /^[\p{L}\p{N}'-]+$/u.test(w));
 }

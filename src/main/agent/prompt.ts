@@ -102,7 +102,7 @@ export function turnPrompt(x: TurnContext): string {
   if (x.notes.length) out.push(`Your notes: ${x.notes.slice(-6).join(' | ')}`);
   // Time-aware: the model is told when this look at the screen happened and how long the task has been running.
   const t = new Date(x.frame.at), hhmmss = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
-  out.push(`Step ${x.turn}. Screen seen at ${hhmmss}${x.startedAt ? `, ${Math.max(0, Math.round((x.frame.at - x.startedAt) / 1000))} s into the task` : ''}. Active window: ${x.active ? `"${x.active.title}" (${x.active.process})` : 'none'}`);
+  out.push(`Step ${x.turn}. Screen seen at ${hhmmss}${x.startedAt ? `, ${Math.max(0, Math.round((x.frame.at - x.startedAt) / 1000))} s into the task` : ''}. Active window: ${x.active ? `"${x.active.title}" (${x.active.process})` : 'none'}${x.active?.captureHidden ? '. This window hides itself from screen pictures (it shows black): use its controls listed below, not the picture' : ''}`);
   const others = x.windows.filter((w) => w.hwnd !== x.active?.hwnd).slice(0, x.compact ? 6 : 14); if (others.length) out.push(`Other open windows: ${others.map((w) => `"${w.title.slice(0, 60)}" (${w.process}${w.minimized ? ', minimised' : ''})`).join(', ')}`);
   const els = elementLines(x.elements, x.compact ? LIST_CAP : 130); out.push(els.length ? `Controls in the active window:\n${els.join('\n')}${x.truncated || els.length < x.elements.length ? '\n(more controls exist; scroll or use the screenshot)' : ''}` : 'The active window lists no controls. Use the screenshot.');
   if (x.life?.length) out.push(`Since the last look:\n${x.life.slice(-8).map((e) => `- ${lifeLine(e)}`).join('\n')}`);

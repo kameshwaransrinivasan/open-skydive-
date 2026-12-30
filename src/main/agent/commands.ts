@@ -36,7 +36,7 @@ function colours(words: string[]): Colours {
   }
   return out;
 }
-const PLACEHOLDERS = new Set(['window title', 'new text', 'text', 'label', 'note', 'status', 'question', 'sentence', 'summary', 'reason', 'preference', 'your answer']);
+const PLACEHOLDERS = new Set(['window title', 'new text', 'text', 'label', 'note', 'status', 'question', 'sentence', 'summary', 'reason', 'preference', 'your answer', 'your answer, one to four sentences', 'your own words']);
 type Tok = { s: string } | { n: number; raw: string } | { id: number; rel?: [number, number] } | { w: string };
 function lex(line: string): Tok[] | null {
   const out: Tok[] = []; const re = /\s*(?:"((?:[^"\\]|\\.)*)"|#(\d+)(?:@(\d{1,3}(?:\.\d+)?)[,/](\d{1,3}(?:\.\d+)?))?|(-?\d+(?:\.\d+)?)(?=[\s,]|$)|([^\s",]+))[\s,]*/y; let i = 0;

@@ -110,14 +110,14 @@ test('L05: a stroke on the canvas is not drawn twice, and a canvas that changed 
   const o = make(); await o.instruct('Open Paint and draw a rectangle');
   // the point inside the canvas: 100 + 400*30% = 220, 100 + 200*25% = 150
   expect(acts().filter((a) => a.startsWith('drag'))).toEqual(['drag 220,150']);
-  expect(o.state).toBe('done'); expect(answers.at(-1)).toMatch(/canvas changed where I drew/);
+  expect(o.state).toBe('done'); expect(answers.at(-1)).toMatch(/canvas changed while I drew/);
 });
 test('L05: an unchanged canvas is not reported as drawn', async () => {
   desk.changes = false;
   desk.elements = [{ id: '1.0', role: 'ListItem', name: 'Rectangle', rect: [10, 10, 40, 20], enabled: true }, { id: '1.1', role: 'Group', name: 'Using Brush tool on Canvas', rect: [100, 100, 400, 200], enabled: true }];
   turns = ['click #0\ndrag #1@30,25 #1@70,75\n', 'fail "nothing appeared"'];
   const o = make(); await o.instruct('draw a rectangle');
-  expect(answers.join(' ')).not.toMatch(/canvas changed where I drew/);
+  expect(answers.join(' ')).not.toMatch(/canvas changed while I drew/);
 });
 test('textStillThere: title or a value holding the text counts; a readable focused field without it does not', () => {
   expect(textStillThere({ elements: [], active: { title: '*Hello World - Notepad' } }, 'hello  world')).toBe(true);
@@ -249,7 +249,7 @@ test('verification that fails or is unclear never counts as a pass: the answer s
   }
 });
 test('nothing done on the computer: a done needs no check', async () => {
-  turns = ['answer "It is 4"\ndone "Answered"']; await make().instruct('what is 2+2'); expect(checked).toHaveLength(0); expect(answers.at(-1)).toBe('Answered');
+  turns = ['answer "It is 4"\ndone "Answered"']; await make().instruct('what is 2+2'); expect(checked).toHaveLength(0); expect(answers.at(-1)).toBe('It is 4'); // the real answer, not the bare "Answered"
 });
 test('a failing model fails the task, said plainly; there is no fallback model', async () => {
   let calls = 0;
@@ -530,4 +530,37 @@ test('SCR-02 changes: none for a remote model or Fastest; Stop during the questi
   const before = d.log.length; await o.instruct('apply it');
   expect(stopAt).toBeGreaterThan(0); expect(o.state).toBe('stopped'); expect(seen).toHaveLength(1); expect(o.changeEvents).toHaveLength(0);
   expect(d.log.slice(before).filter((l) => l !== 'observe')).toEqual(['click 30,20']);
+});
+
+// Window understanding, Skydive parity (REA 30 Dec: "Input desktop unavailable", session lock and sleep checks).
+test('the lock screen or a UAC prompt: nothing is sent, the task pauses, and goes on when the normal desktop is back', async () => {
+  let desktop = 'Winlogon', blocked = true; turns = ['click #0\n', 'click #0\n', 'done "Applied"'];
+  (desk as Desktop).inputDesktop = async () => desktop;
+  const act = desk.act.bind(desk); desk.act = (async (kind: string, epoch: number, p: Record<string, unknown> = {}) => { if (kind === 'click' && blocked) { blocked = false; throw err('desktop_unavailable'); } return act(kind, epoch, p); }) as Desk['act'];
+  const o = make(); const run = o.instruct('apply it');
+  await vi.waitFor(() => expect(states).toContain('paused'), { timeout: 2000 });
+  expect(acts()).toEqual([]); // the refused click was never sent
+  desktop = 'Default'; await run;
+  expect(o.state).toBe('done'); expect(acts()).toEqual(['click 30,20']);
+  expect(seen.some((r) => JSON.stringify(r.messages).includes('The task was paused because Windows is showing the lock screen'))).toBe(true);
+});
+test('a lock event pauses a running task until unlock; Stop still ends it at once', async () => {
+  turns = [async function* () { await wait(150); yield 'click #0\n'; }, 'done "Applied"'];
+  (desk as Desktop).inputDesktop = async () => 'Default';
+  const o = make(); const run = o.instruct('apply it'); await wait(30);
+  o.hold('the PC was locked.');
+  await vi.waitFor(() => expect(states).toContain('paused'), { timeout: 2000 }); await wait(700);
+  expect(acts()).toEqual([]); // still held: no unlock yet, even though the desktop reads Default
+  o.release(); await run;
+  expect(o.state).toBe('done');
+  const o2 = make(); turns = [async function* () { await wait(150); yield 'click #0\n'; }]; const run2 = o2.instruct('apply it'); await wait(30);
+  o2.hold('the PC went to sleep.'); await vi.waitFor(() => expect(states.at(-1)).toBe('paused'), { timeout: 2000 });
+  await o2.stop('Stopped'); await run2; expect(o2.state).toBe('stopped');
+});
+
+test('SPIDY\'s own panel over the spot: it steps aside and the step is done on the next look', async () => {
+  let covered = true, moved = 0; turns = ['click #0\n', 'click #0\n', 'done "Applied"'];
+  const act = desk.act.bind(desk); desk.act = (async (kind: string, epoch: number, p: Record<string, unknown> = {}) => { if (kind === 'click' && covered) throw err('own_window'); return act(kind, epoch, p); }) as Desk['act'];
+  const o = make({ avoid: async () => { moved++; covered = false; return true; } }); await o.instruct('apply it');
+  expect(moved).toBe(1); expect(acts()).toEqual(['click 30,20']); expect(o.state).toBe('done');
 });

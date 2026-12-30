@@ -6,6 +6,8 @@ export interface WindowInfo {
   exe?: string; maximized?: boolean; fullscreen?: boolean; visible?: boolean; monitor?: string;
   /** An open popup menu (a Win32 #32768 menu window, or a XAML flyout holding menu items): untitled, never an app window. */
   menu?: boolean;
+  /** The window hides itself from screen capture (SetWindowDisplayAffinity): any screen picture shows it black or not at all. */
+  captureHidden?: boolean;
   /** Owner window handle (0 = none): dialogs and popups are owned by their app window. Hung: Windows reports "not responding". */
   owner?: number; hung?: boolean;
 }

@@ -14,7 +14,7 @@
  * Used by orchestrator.ts (production) and by tests/integration/planner-trials.test.ts (the benchmark) so both measure the
  * same thing.
  */
-import { LineParser, type Command } from './commands';
+import { parseLine, type Command } from './commands';
 import type { Resolution } from './resolve';
 
 export const CHOICE_SYSTEM = `You choose the next step of a task on a person's Windows computer. You get the task, what is on the screen, and numbered options that were checked against this screen. Reply with JSON only: {"option": N}.
@@ -60,7 +60,9 @@ export function readChoice(reply: string, r: Resolution): Choice | null {
   const m = /"option"\s*:\s*(\d+)/.exec(reply) ?? /^\s*(\d+)\s*$/.exec(reply);
   const n = m ? Number(m[1]) : 0;
   if (!(n >= 1 && n <= r.candidates.length)) return null;
-  const line = r.candidates[n - 1].line, p = new LineParser(), cmds = [...p.push(`${line}\n`), ...p.end()];
-  if (!cmds.length || p.rejected.length) return null;
+  // Checked lines from resolve.ts, parsed one by one: the model-reply rule that drops a repeated click does not apply
+  // (a drawing plan clicks the Fill tool again after each outline; live run 30 Dec lost it).
+  const line = r.candidates[n - 1].line, parsed = line.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => parseLine(l)), cmds = parsed.filter((c): c is Command => !!c);
+  if (!cmds.length || cmds.length !== parsed.length) return null;
   return { option: n, commands: cmds, line };
 }

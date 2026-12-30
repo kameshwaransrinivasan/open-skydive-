@@ -95,15 +95,25 @@ export function parseIntent(raw: string): Intent {
   m = /^([a-z]{1,2}[0-9]{1,5})\s*(?:-?la|-?le|cell\s*la|il)\s+(.+?)\s+(?:type|ezhudhu|podu|enter)$/i.exec(base) ?? /^(?:type|enter|write|put)\s+(.+?)\s+in(?:to)?\s+(?:cell\s+)?([a-z]{1,2}[0-9]{1,5})$/i.exec(base);
   if (m) { const [cell, text] = /^[a-z]{1,2}\d/i.test(m[1]) ? [m[1], m[2]] : [m[2], m[1]]; return { kind: 'cell', target: cell.toUpperCase(), text: text.replace(/^["“']|["”']$/g, '') }; }
   // "hello world nu type pannu", "type hello world"
+  // "Open Notepad and type Hello World.": the app first, then exactly those words (qwen-agent test 5, 30 Dec: left to the
+  // model, it typed "Hello, world!"). The sentence's own full stop is not part of the text; quotes keep text exact.
+  const ot = /^(?:open|start|launch)\s+(.+?)\s*(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:type|write)\s+(.+)$/i.exec(base);
+  if (ot) { const app = named(strip(ot[1])); const quoted = /^["“'](.*)["”']\.?$/.exec(ot[2].trim()); if (app.kind === 'open_app' || app.kind === 'click') return { kind: 'type', text: quoted ? quoted[1] : ot[2].trim().replace(/(?<![.!?])\.$/, ''), app: app.app }; }
   m = /^(.+?)\s*(?:-?(?:nu|endru|apdinu|nnu))\s+(?:type|ezhudhu|eluthu|adi)$/i.exec(base) ?? /^(?:type|write)\s+(.+)$/i.exec(base) ?? /^(.+?)\s+type$/i.exec(base);
   if (m) return { kind: 'type', text: m[1].replace(/^["“']|["”']$/g, '') };
   // "Chennai weather search pannu", "search for Chennai weather", "YouTube la Chennai search pannu"
+  // "Open Chrome and search for Python documentation": the app first, then the search in it (qwen-agent test 6, GB-13).
+  const os = /^(?:open|start|launch)\s+(.+?)\s*(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:search\s+for|search|look\s+up|google)\s+(.+?)[.!]?$/i.exec(base);
+  if (os) { const app = named(strip(os[1])); if (app.kind === 'open_app' || app.kind === 'click') return { kind: 'search', text: os[2], app: app.app }; }
   m = /^(?:search\s+for|search|find|look\s+up)\s+(.+)$/i.exec(base) ?? /^(?:.+?\s+(?:la|le|il)\s+)?(.+?)\s*(?:-?(?:nu|a|ai))?\s+(?:search|thedu|thedi\s+paaru|google)$/i.exec(base);
   if (m) return { kind: 'search', text: m[1] };
   // "Subscribe click pannu", "click the Sign in button", "Videos tab-a click pannu", "Sign in button press pannu"
   m = /^(?:click|press|tap|select)\s+(?:on\s+)?(.+)$/i.exec(base) ?? /^(.+?)\s*(?:-?(?:a|ai|ah|ya|va))?\s+(?:click|press|tap|select|amukku|thattu)$/i.exec(base);
   if (m) { const role = kindRole(m[1]); return { kind: 'click', target: strip(m[1]), ...(role ? { role } : {}) }; }
   // "Chrome open pannu", "YouTube open pannu", "open Notepad", "<video title> play pannu"
+  // "I want to jot something down, could you bring up the Notepad app?": a known app asked for politely, after other words.
+  const polite = /(?:^|[,.;!?]\s*|\b(?:please|could you|can you|would you)\s+)(?:bring up|pull up|fire up|open|launch|start)\s+(?:the\s+|my\s+)?([\w .+-]{2,40}?)(?:\s+app)?\s*[?.!]*$/i.exec(base);
+  if (polite) { const a = named(strip(polite[1])); if (a.kind === 'open_app') return a; }
   m = new RegExp(`^(?:${OPEN_VERB}|go\\s+to)\\s+(?:the\\s+)?(.+?)(?:\\s+(?:app|website|site|page))?$`, 'iu').exec(base) ?? new RegExp(`^(.+?)(?:-?(?:a|ah|ai|ku|kku))?\\s*(?:${OPEN_VERB}|po|poo|ku\\s+po)$`, 'iu').exec(base);
   if (m) {
     // The Tanglish object ending ("YouTube-a open") is optional, so "Wikipedia open" also reads as "Wikipedi" + "-a": the
@@ -392,9 +402,13 @@ export function resolve(x: ResolveInput): Resolution {
     case 'search': {
       const text = intent.text!;
       if (els.some((e) => (e.role === 'Edit' || e.role === 'ComboBox') && e.value && norm(e.value) === norm(text)) && lowTitle.includes(norm(text).split(' ')[0])) { satisfied = `Results for ${text} are shown`; add(`done "Searched for ${text.slice(0, 60)}"`, 'the results page is in front', 1); break; }
+      // "Open Chrome and search …" before Chrome is in front: open it first (the search is offered on the next look).
+      if (intent.app && !inFront(intent.app, x)) { add(`open "${intent.app}"`, `${intent.app} is an app; the search comes after it opens`, 0.95); break; }
       const box = searchBox(els, offer);
       if (box >= 0) add(`set #${box} ${q(text)}\npress enter`, `${label(box)} is the search box`, 0.9, box);
-      else if (isBrowser(x.active) && /google/i.test(winTitle + (x.url ?? ''))) add(`go "google.com/search?q=${encodeURIComponent(text).replace(/%20/g, '+')}"`, 'search Google', 0.6);
+      // A browser the person named (or one already on Google): the search goes to Google's results page by address. The
+      // address bar itself is never typed into as a search box (searchBox leaves it out).
+      else if (isBrowser(x.active) && (!!intent.app || /google/i.test(winTitle + (x.url ?? '')))) add(`go "google.com/search?q=${encodeURIComponent(text).replace(/%20/g, '+')}"`, 'search Google', 0.6);
       break;
     }
     case 'click': {
@@ -416,6 +430,7 @@ export function resolve(x: ResolveInput): Resolution {
       break;
     }
     case 'type': {
+      if (intent.app && !inFront(intent.app, x)) { add(`open "${intent.app}"`, `${intent.app} is an app; the typing comes after it opens`, 0.95); break; }
       const text = intent.text!, f = els.findIndex((e, i) => offer.has(i) && usable(e) && e.focused && (e.role === 'Edit' || e.role === 'Document'));
       const doc = f >= 0 ? f : els.findIndex((e, i) => offer.has(i) && usable(e) && (e.role === 'Document' || (e.role === 'Edit' && /text editor|document|body|message/i.test(e.name))));
       if (doc >= 0 && els[doc].value && norm(els[doc].value!).includes(norm(text))) { satisfied = `Typed ${text}`; add(`done "Typed ${text.slice(0, 60)}"`, 'the text is there', 1); break; }
@@ -439,8 +454,8 @@ export function resolve(x: ResolveInput): Resolution {
       const canvas = els.map((e, i) => ({ e, i })).filter(({ e, i }) => offer.has(i) && usable(e) && /\bcanvas\b/i.test(e.name)).sort((a, b) => b.e.rect[2] * b.e.rect[3] - a.e.rect[2] * a.e.rect[3])[0]?.i;
       if (canvas === undefined) {
         // "Open Paint and draw …" before Paint is in front: open it first (the drawing is offered on the next look).
-        const app = intent.app, front = !!app && !!x.active && (new RegExp(`\\b${app.split(' ')[0]}\\b`, 'i').test(x.active.title) || x.active.process.toLowerCase().includes(app.toLowerCase().split(' ')[0]));
-        if (app && !front) add(`open "${app}"`, `${app} is an app; the drawing comes after it opens`, 0.95);
+        const app = intent.app;
+        if (app && !inFront(app, x)) add(`open "${app}"`, `${app} is an app; the drawing comes after it opens`, 0.95);
         break;
       }
       const tool = (name: string) => best(name, /^(?:Button|ListItem|RadioButton|MenuItem|CheckBox)$/, 0.95)[0]?.i;
@@ -449,7 +464,9 @@ export function resolve(x: ResolveInput): Resolution {
       if (intent.target === 'house') {
         // The full scene (outline, then palette fills), continued across turns from what is already drawn (drawing.ts).
         const exact = (name: string, kind: 'tool' | 'colour') => { const roles = kind === 'colour' ? /^ListItem$/ : /^(?:Button|ListItem|RadioButton)$/;
-          const hits = els.map((e, i) => ({ e, i })).filter(({ e, i }) => offer.has(i) && usable(e) && roles.test(e.role) && e.name.trim().toLowerCase() === name.toLowerCase());
+          // Any usable control on screen, not only the ones listed for the model: Paint has ~160 controls and the list cut
+          // off the palette (live run 30 Dec). The plan is checked here, so its ids need not be in the model's list.
+          const hits = els.map((e, i) => ({ e, i })).filter(({ e }) => usable(e) && roles.test(e.role) && e.name.trim().toLowerCase() === name.toLowerCase());
           return (hits.find((h) => h.e.role === 'Button') ?? hits[0])?.i; };
         const plan = sceneCommands(HOUSE, new Set(x.drawn ?? []), canvas, exact, 16, 'Drew a house: walls, roof, windows, door, chimney, sun, tree, path and grass, coloured');
         if (plan) { add(plan.lines.join('\n'), `${label(canvas)} is the canvas; ${plan.finished ? 'the last strokes and fills of the house' : 'the next strokes and fills of the house'}`, 0.9, canvas); break; }
@@ -473,6 +490,12 @@ export function resolve(x: ResolveInput): Resolution {
   return { intent, candidates: cands.slice(0, 3), ...(satisfied ? { satisfied } : {}) };
 }
 const roleRank = (r: string) => (r === 'Hyperlink' || r === 'Button' || r === 'TabItem' || r === 'MenuItem' ? 0 : r === 'ListItem' || r === 'TreeItem' ? 1 : 2);
+/** The named app is the active window (by its title or process name; "Google Chrome" matches chrome.exe). */
+function inFront(app: string, x: ResolveInput): boolean {
+  const w = x.active; if (!w) return false; const words = app.toLowerCase().split(/\s+/).filter((v) => v.length > 2 && v !== 'google' && v !== 'microsoft');
+  const key = (words[0] ?? app.toLowerCase()).replace(/[^a-z0-9]/g, '');
+  return new RegExp(`\\b${key}\\b`, 'i').test(w.title) || w.process.toLowerCase().includes(key);
+}
 function searchBox(els: UiElement[], offer: Set<number>): number {
   const ok = (e: UiElement, i: number) => offer.has(i) && usable(e) && (e.role === 'Edit' || e.role === 'ComboBox') && !/address and search bar/i.test(e.name);
   const named = els.findIndex((e, i) => ok(e, i) && /^search\b|search$/i.test(e.name.trim()));

@@ -40,10 +40,11 @@ public static class L { public static string Run(string fa, string fb) {
   int mr = 0, mc = 0;
   for (int j = 0; j < h; j++) { int run = 0; for (int i = 0; i < w; i++) { run = d[i, j] ? run + 1 : 0; if (run > mr) mr = run; } }
   for (int i = 0; i < w; i++) { int run = 0; for (int j = 0; j < h; j++) { run = d[i, j] ? run + 1 : 0; if (run > mc) mc = run; } }
-  return mr + "," + mc; } }
+  int col = 0; for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) { Color q = b.GetPixel(i, j); int mx = Math.Max(q.R, Math.Max(q.G, q.B)), mn = Math.Min(q.R, Math.Min(q.G, q.B)); if (mx - mn > 40) col++; }
+  return mr + "," + mc + "," + (1000L * col / (w * h)); } }
 '@
 [L]::Run('${beforeFile}', '${afterFile}')`);
-  const [row, col] = r.split(',').map(Number); return { row: row || 0, col: col || 0, raw: r.slice(0, 120) };
+  const [row, col, colour] = r.split(',').map(Number); return { row: row || 0, col: col || 0, colourPermille: colour || 0, raw: r.slice(0, 120) };
 };
 const closePaint = (pids: number[]) => { for (const pid of pids) ps(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $A=[Windows.Automation.AutomationElement]; $p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if(!$p){exit}; [void]$p.CloseMainWindow(); Start-Sleep -m 1500; $w=$A::RootElement.FindFirst('Children',(New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty,${pid}))); if($w){ $b=$w.FindAll('Descendants',(New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty,[Windows.Automation.ControlType]::Button))) | ? { $_.Current.Name -match '^Don.t save$' } | Select -First 1; if($b){ $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() } }`); };
 
@@ -61,7 +62,8 @@ beforeAll(async () => {
 afterAll(async () => { if (!RUN) return; closePaint(paintPids()); writeFileSync(join(out, 'paint-agent.json'), JSON.stringify(report, null, 2)); await app?.close(); }, 60_000);
 
 // The same task as Skydive's L05 ("draw a home") and a plain rectangle; each in its own new Paint, closed with "Don't save".
-test.skipIf(!RUN).each([['Open Paint and draw a rectangle', 60, 40], ['Open Paint and draw a home', 60, 40]])('mouse: "%s" — new lines really on the canvas', async (task, minRow, minCol) => {
+// The home is the full coloured scene (drawing.ts): at least a fifth of the canvas picture must be coloured (sky, grass, walls…).
+test.skipIf(!RUN).each([['Open Paint and draw a rectangle', 60, 40, 0], ['Open Paint and draw a home', 60, 40, 200]])('mouse: "%s" — new lines really on the canvas', async (task, minRow, minCol, minColour) => {
   spawn('cmd.exe', ['/c', 'start', '""', 'mspaint.exe'], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).on('error', () => {}).unref();
   const pid = await vi.waitFor(() => { const p = paintPids()[0]; if (!p || ps(`(Get-Process -Id ${p}).MainWindowHandle`) === '0') throw new Error('no Paint yet'); return p; }, { timeout: 20_000, interval: 500 });
   await new Promise((r) => setTimeout(r, 2500));
@@ -69,6 +71,8 @@ test.skipIf(!RUN).each([['Open Paint and draw a rectangle', 60, 40], ['Open Pain
   await inApp((t) => { t.agent.newSession(); }); const t0 = Date.now();
   await inApp((t, a) => t.instruct(a, { via: 'text' }), task);
   const end = await settled().catch(async () => { await inApp(async (t) => { await t.agent.stop('Test timed out'); }); return 'TIMED OUT'; });
+  const ledger = await inApp<string[]>((t) => (t.agent.ledger?.records ?? []).map((r: any) => `${r.id} ${r.kind} ${r.state} ${r.key ?? ''} | ${String(r.detail ?? '').slice(0, 120)}`));
+  console.log(`ledger:\n  ${ledger.join('\n  ')}`);
   const ms = Date.now() - t0, ev = await events(), answer = await inApp((t) => t.state.answer || t.state.error);
   await new Promise((r) => setTimeout(r, 800));
   snap(pid, af); const lines = newLines(bf, af);
@@ -76,5 +80,5 @@ test.skipIf(!RUN).each([['Open Paint and draw a rectangle', 60, 40], ['Open Pain
   report.runs.push(run); console.log(`${task}: ${end} in ${ms} ms — ${answer}\n  new lines ${JSON.stringify(lines)}\n  ${ev.join('\n  ')}`);
   writeFileSync(join(out, `paint-agent-${report.runs.length}.png`), readFileSync(af));
   closePaint([pid]); await new Promise((r) => setTimeout(r, 1500));
-  expect(lines.row).toBeGreaterThan(minRow); expect(lines.col).toBeGreaterThan(minCol);
+  expect(lines.row).toBeGreaterThan(minRow); expect(lines.col).toBeGreaterThan(minCol); expect(lines.colourPermille).toBeGreaterThanOrEqual(minColour);
 }, 300_000);

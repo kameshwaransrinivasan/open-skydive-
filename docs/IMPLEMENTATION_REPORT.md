@@ -124,3 +124,45 @@ Compared with Skydive's mouse (D-04…D-08 and L05b). SPIDY already had the move
   - Paint e2e **2/2**;
   - unit **488 passed**; tsc 0.
 - **During cleanup (my side):** one click landed outside Notepad. Notepad was minimized, so the button position UI Automation gave was stale; the click hit whatever was at (695,164), most likely this terminal, with no visible effect. After restoring Notepad, I checked that the window under the point was Notepad before clicking.
+
+## Round 6 — live results after the restart (30 Dec evening)
+
+- **Real mouse and keyboard with Skydive's timing:** desktop + safety + stop (elevated) **32/32**, run twice (before and after the helper change).
+- **Paint, coloured house (Skydive L05b task):** first run failed (outline only, then stale ids, dropped clicks, a false stop). Six causes were found and fixed; see `docs/HOME_DRAWING_COMPARISON.md` §6. Final: rectangle **10.0 s**, house **59.2 s**, with all 21 strokes and 14 fills done and 25% of the canvas coloured (Skydive took ≈111 s). Paint e2e **2/2**.
+- **Browser fallback (GB-13) and compound requests:** "Open Chrome and search for …" was parsed as a click on a control named "Chrome and search for …", so the model guessed (it opened Notepad).
+  - Now "open X and search for Y" and "open X and type Y" open the app first, then search or type exactly the person's words.
+  - A Google/Bing/DuckDuckGo results address is opened without asking only when every word of its query is one the person said (`ownSearch`, `decide.ts`). Every other address still asks.
+  - If a request would not fit the model's context (4155 of 4096 tokens seen), it is sent again with only the current screen and without the earlier frames.
+- **Picture answers:** the model once copied the template text "your answer, one to four sentences". That text is now rejected, and the instruction uses an example about another picture. A bare `done "Answered"` after a real answer keeps the answer as the result.
+- **Final regression (30 Dec evening):**
+  - qwen-agent **6/6** (first full pass; test 6, Chrome, had failed in every earlier run);
+  - supported apps **10/10**;
+  - desktop + safety + stop **32/32**;
+  - Paint e2e **2/2**;
+  - planner benchmark **32/32 cases, 95/96 runs**. The one wrong run: "YouTube open pannu" on the Google page, where the resolver offered the right step `go "youtube.com"`, but the model answered "option 0" and typed instead. This is sampling variation, on a path this round did not change;
+  - unit **493 passed**, 1 skipped; tsc 0.
+- **Still open:** undo after a drawing mistake; GB-08 "Dey Spidy" live retest and the rest of the microphone round (left for last, as agreed); SCR-02; the live helper-crash test; the unreproduced stop-latency failure.
+
+## Round 7 — window understanding, Skydive parity (30 Dec evening)
+
+Full comparison: `docs/WINDOW_UNDERSTANDING_COMPARISON.md`.
+- **What REA shows about Skydive:**
+  - it works from screen pictures only. There is no UI Automation or MSAA import, and no GUID or name for either anywhere in the file;
+  - capture uses Windows.Graphics.Capture, with the cursor left out of the picture;
+  - its window and focus checks use USER32 (`GetGUIThreadInfo`, `WindowFromPoint`, `GetCapture`, `SetWinEventHook`…);
+  - it pauses on the lock screen or a UAC prompt, on session lock, on sleep and on display changes;
+  - it knows which windows hide themselves from capture.
+- **Added to SPIDY:**
+  - W1: no input on the lock screen or a UAC prompt; the task waits for the normal desktop;
+  - W2: typing stops when the focused field changes;
+  - W3: a lock or sleep pauses the task;
+  - W4: a display change makes SPIDY pause and look again;
+  - W5: windows hidden from capture are reported, and the model is pointed to the control list;
+  - W6: SPIDY's panel steps aside when it covers a step;
+  - a politely reworded open ("could you bring up the Notepad app?") opens the app.
+- **Results:**
+  - real input **35/35**; qwen-agent **6/6**; apps **10/10**; Paint **2/2**;
+  - planner **32/32 cases, 95/96 runs**;
+  - unit **498**; tsc 0.
+  - The first run of the end-to-end suites failed 3 tests: Excel's cell editor, SPIDY's panel over a Paint fill point, and a model slip. All three were fixed and re-run.
+- **Not tested yet, needs you:** a real lock and unlock (Win+L) during a task; a real change of display scale or monitor.

@@ -33,6 +33,10 @@ export interface Desktop {
   windows(): Promise<WindowInfo[]>;
   /** GB-07: where the real cursor is now (physical pixels), if the desktop can tell. */
   cursor?(): Promise<{ x: number; y: number } | null>;
+  /** A 96×54 grey signature of one screen rectangle (a canvas), from the live capture; null when it is not available. */
+  peekArea?(rect: [number, number, number, number]): Promise<number[] | null>;
+  /** The desktop that receives input: 'Default' normally; another name or null on the lock screen or a UAC prompt. */
+  inputDesktop?(): Promise<string | null>;
   focused(): Promise<{ role: string; name: string; password: boolean; value?: string | null }>;
   cancel(reason: string): Promise<number>;
   overlay(u: OverlayUpdate): void;
