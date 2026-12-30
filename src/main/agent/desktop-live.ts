@@ -99,6 +99,12 @@ export class LiveDesktop implements Desktop {
   window(hwnd: number): Promise<WindowInfo | null> { return this.helper.call<WindowInfo | null>('window', { hwnd }).catch(() => null); }
   async windows(): Promise<WindowInfo[]> { const own = new Set(this.ownPids()); return (await this.helper.call<WindowInfo[]>('windows')).filter((w) => !(own.has(w.pid) && OWN_TITLE.test(w.title))); }
 
+  async peekArea(rect: [number, number, number, number]): Promise<number[] | null> {
+    const [rx, ry, rw, rh] = this.region ?? [0, 0, 0, 0]; if (!rw || !rh) return null;
+    const u = Math.max(0, (rect[0] - rx) / rw), v = Math.max(0, (rect[1] - ry) / rh), w = Math.min(1 - u, rect[2] / rw), h = Math.min(1 - v, rect[3] / rh);
+    if (w <= 0 || h <= 0) return null;
+    return this.ask<{ signature: number[] }>('capture:peek', { area: [u, v, w, h] }).then((r) => r.signature, () => null);
+  }
   private ask<T>(channel: string, payload: unknown, ms = 6000): Promise<T> {
     const w = this.capture(); if (!w) return Promise.reject(new Error('Screen capture is not running.')); const id = randomUUID();
     return new Promise((ok, no) => { const t = setTimeout(() => { ipcMain.removeAllListeners(`capture:${id}`); no(new Error('Screen capture did not answer.')); }, ms);

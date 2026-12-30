@@ -5,14 +5,15 @@ export function startCapture() {
   const canvas = document.createElement('canvas'), small = document.createElement('canvas'); small.width = 96; small.height = 54; const sctx = small.getContext('2d', { willReadFrequently: true })!;
   const handle = (name: string, f: (p: any) => unknown) => cap.on(name, async (id, p) => { try { cap.reply(id, { ok: true, value: await f(p) }); } catch (e) { cap.reply(id, { ok: false, error: (e as Error).message }); } });
   const stop = () => { stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); stream = null; video.srcObject = null; };
-  const signature = () => { sctx.drawImage(video, 0, 0, 96, 54); const d = sctx.getImageData(0, 0, 96, 54).data, out: number[] = []; for (let i = 0; i < d.length; i += 4) out.push(Math.round(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11)); return out; };
+  // area: [u, v, w, h] as fractions of the frame, for a close look at one region (a canvas): 96×54 cells over it.
+  const signature = (area?: number[]) => { if (area && area.length === 4 && area[2] > 0 && area[3] > 0) sctx.drawImage(video, area[0] * video.videoWidth, area[1] * video.videoHeight, area[2] * video.videoWidth, area[3] * video.videoHeight, 0, 0, 96, 54); else sctx.drawImage(video, 0, 0, 96, 54); const d = sctx.getImageData(0, 0, 96, 54).data, out: number[] = []; for (let i = 0; i < d.length; i += 4) out.push(Math.round(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11)); return out; };
   const live = () => { if (!stream || !video.videoWidth) throw new Error('The screen stream is not running.'); };
   handle('start', async ({ sourceId }) => {
     stop(); stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxWidth: 3840, maxHeight: 2160, minFrameRate: 1, maxFrameRate: 15 } } as unknown as MediaTrackConstraints });
     stream.getVideoTracks()[0].onended = () => { stop(); cap.lost('screen'); }; video.srcObject = stream; await video.play(); for (let i = 0; !video.videoWidth && i < 50; i++) await new Promise((r) => setTimeout(r, 40)); live(); return { width: video.videoWidth, height: video.videoHeight };
   });
   handle('stop', stop);
-  handle('peek', () => { live(); return { signature: signature() }; });
+  handle('peek', (p?: { area?: number[] }) => { live(); return { signature: signature(p?.area) }; });
   handle('grab', async ({ image, maxEdge, mask, marks = [] }: { image: boolean; maxEdge: number; mask: number[][]; marks?: { n: number; r: number[] }[] }) => {
     live(); const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, maxEdge / Math.max(vw, vh)), width = Math.round(vw * k), height = Math.round(vh * k), sig = signature(), at = Date.now(); if (!image) return { jpeg: null, width, height, at, signature: sig };
     canvas.width = width; canvas.height = height; const c = canvas.getContext('2d')!; c.imageSmoothingQuality = 'high'; c.drawImage(video, 0, 0, width, height);

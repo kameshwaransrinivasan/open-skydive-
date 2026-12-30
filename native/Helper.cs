@@ -816,7 +816,7 @@ namespace Slipstream
         // never be followed after the next look). An id from an older view still has to be on screen to be used (Get).
         class Gen { public int Id; public bool Background; public Dictionary<string, AutomationElement> Refs; }
         static readonly List<Gen> gens = new List<Gen>();
-        const int KeepPerLane = 8;
+        const int KeepPerLane = 24; // a checked drawing plan runs up to 16 steps on one view (was 8: ids expired mid-plan)
         static int generation;
         public static int Generations { get { lock (gens) return gens.Count; } }
 

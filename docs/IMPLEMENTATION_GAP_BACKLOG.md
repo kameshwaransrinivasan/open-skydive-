@@ -22,7 +22,7 @@ Status 2026-12-30: GB-04, GB-01, GB-02, GB-06, GB-07, GB-03 implemented; GB-05 a
 ## Found in Stage 4
 | ID | Gap | Evidence | Priority |
 |---|---|---|---|
-| GB-13 | "Open Chrome"/"Open Edge" fails on this PC: no Start-menu entry, and SPIDY looks only there | E-R18; qwen-agent test 6, 30 Dec; App Paths registry has chrome.exe and msedge.exe | P2, **implemented** 30 Dec (helper lists Chrome/Edge from App Paths; qwen test 6 not re-run: PowerShell start-up hang) |
+| GB-13 | "Open Chrome"/"Open Edge" fails on this PC: no Start-menu entry, and SPIDY looks only there | E-R18; qwen-agent test 6, 30 Dec; App Paths registry has chrome.exe and msedge.exe | P2, **implemented** 30 Dec (helper lists Chrome/Edge from App Paths), **TESTED** 30 Dec evening: qwen-agent test 6 passed after "open X and search for Y" was taught to the resolver |
 | GB-14 | No drawing: no drag in the command menu, canvas not listed, no in-control points | L05b vs SPIDY Paint run 30 Dec (failed after 54 s) | P1, **fixed** 30 Dec (round 4) |
 | GB-15 | Swapped mouse buttons turn SPIDY's left click into a right click; no button-state check | D-06; SendInput semantics | P1, **fixed** 30 Dec (M1, M2) |
 | GB-12 | No check for target windows running above SPIDY (Skydive SKD-EXT-009) | Skydive strings "elevated window"; UIPI drops input silently | P1, **fixed** 30 Dec |

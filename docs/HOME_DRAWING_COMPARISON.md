@@ -52,19 +52,33 @@ Pattern: outline a few shapes in black, fill them, and repeat. Each model reply 
 
 | Point | SPIDY before | Changed now | Status |
 |---|---|---|---|
-| Glide timing | linear, (60 + 0.42·d) ms, up to 650 ms | Skydive's logarithmic curve, 53·ln(1+d/90) ms ÷ the Mouse speed setting | built, desktop suite NOT RE-RUN (see §5) |
-| Drag | glide, then 80 ms wait, 6 px nudge, 40 ms, glide at 0.6× speed, 90 ms | press, one timed straight move at 4.8 px/ms (× speed), release with position: Skydive's method | built, NOT RE-RUN |
-| Click | held 28 ms, pressed 25 ms after arrival | 34 ms and 33 ms, as measured | built, NOT RE-RUN |
-| Drawing content | walls, roof, door | **the full scene** (`src/main/agent/drawing.ts`): walls, roof, 2 windows with bars, door + knob, chimney, ground, path, sun, tree; 21 strokes + 14 fills with Paint's named palette (one click per colour; Skydive used the hex dialog) | unit-tested; live run NOT RUN |
+| Glide timing | linear, (60 + 0.42·d) ms, up to 650 ms | Skydive's logarithmic curve, 53·ln(1+d/90) ms ÷ the Mouse speed setting | **CONFIRMED BY TEST** 30 Dec evening: desktop + safety + stop 32/32, twice |
+| Drag | glide, then 80 ms wait, 6 px nudge, 40 ms, glide at 0.6× speed, 90 ms | press, one timed straight move at 4.8 px/ms (× speed), release with position: Skydive's method | **CONFIRMED BY TEST** (desktop suite 32/32; Paint e2e 2/2) |
+| Click | held 28 ms, pressed 25 ms after arrival | 34 ms and 33 ms, as measured | **CONFIRMED BY TEST** (desktop suite 32/32) |
+| Drawing content | walls, roof, door | **the full scene** (`src/main/agent/drawing.ts`): walls, roof, 2 windows with bars, door + knob, chimney, ground, path, sun, tree; 21 strokes + 14 fills with Paint's named palette (one click per colour; Skydive used the hex dialog) | **CONFIRMED BY TEST**: Paint e2e, all 21 strokes + 14 fills, 25% of the canvas coloured, in 85.6 s and then 59.2 s (`test-results/paint-agent-2.png`) |
 | Steps per turn | at most 6 actions, then a new look and plan | a checked resolver plan may run 16 actions; the scene continues across turns from the ledger (`drag:` / `point:` keys) and is never redrawn | unit-tested: 3 turns, rules hold |
 | Paint's selection traps | handled for 3 strokes | for the whole scene: no stroke starts inside the shape just drawn; colours are clicked only when no shape is selected | unit-tested |
 | Canvas size / zoom | not needed | not done on purpose: SPIDY aims at percent points of the canvas, so any size or zoom works | by design |
 | Save | not done | still only on the person's word ("save it" → Ctrl+S); typing a file path the person did not give would be an unrequested action | by design |
 | Undo after a mistake | none | none yet; the plan avoids the mistakes Skydive made (and SPIDY's own first-run walls/door slip) | open |
-| Browser launch (GB-13) | "Open Chrome" failed: no Start-menu entry | the helper adds Chrome, Edge, Firefox and Brave from App Paths; the path is looked up again at launch, must be in Program Files or LocalAppData, and is started with no arguments. Helper check: the list now holds "Google Chrome" and "Microsoft Edge" | helper CONFIRMED; qwen test 6 NOT RE-RUN |
+| Browser launch (GB-13) | "Open Chrome" failed: no Start-menu entry | the helper adds Chrome, Edge, Firefox and Brave from App Paths; the path is looked up again at launch, must be in Program Files or LocalAppData, and is started with no arguments. Helper check: the list now holds "Google Chrome" and "Microsoft Edge" | **CONFIRMED BY TEST**: qwen-agent test 6 passed (Chrome opened, "Python documentation - Google Search" in its title) |
 
-Expected (INFERRED, not measured yet): about 61 actions at roughly 0.3–0.5 s each, plus 3 plan turns, so about 30–40 s for a coloured house, against Skydive's 111 s.
+Measured (CONFIRMED BY TEST, 30 Dec evening): the coloured house took **85.6 s**, then **59.2 s** in the second run, against Skydive's ≈111 s. The earlier estimate of 30–40 s was too low; each step waits to see whether the screen changed.
 
-## 5. Blocked right now
+## 5. Blocked earlier (solved by the restart)
 
 Since about 16:00 every new Windows PowerShell process freezes at start-up. That includes ASUS Armoury Crate's own background jobs, a new one every 30 s. They stop after loading the CLR, inside Windows' trust and app-state checks (`wldp`, `pwrshsip`, `AppxSip`, `Windows.StateRepositoryPS`). Memory is fine (2.4 GB free), and the related services all report RUNNING. The real-input suites and the Paint and Qwen end-to-end tests start PowerShell (idle check, UI Automation read-backs), so they cannot run until this clears. No result in §4 marked NOT RE-RUN or NOT RUN is claimed.
+
+## 6. Live run after the restart (30 Dec evening): what failed first and what was fixed
+
+The first coloured-house run did **not** work. Each fault below was found from the run's ledger and fixed; the final run passed. All of this is CONFIRMED BY TEST.
+
+| What happened in the run | Cause | Fix |
+|---|---|---|
+| Only the outline house was drawn (no colours) | Paint lists ~160 controls; the colour swatches were past the cut-off of the list given to the model, so the scene found no colours and fell back to the outline | the checked drawing plan may use any control that is on screen, not only the listed ones (`resolve.ts`) |
+| Steps failed with "That control is from an older view of the screen" | the helper kept the ids of only the last 8 looks; a 16-step plan outlived them | 24 looks are kept (`Helper.cs`); a canvas point falls back to the observed rectangle (canvases do not move) |
+| The second Fill click of a plan was dropped | the rule that drops a repeated click in a *model* reply was applied to the checked plan | checked plan lines are parsed one by one (`choose.ts`) |
+| "Click Black" skipped as "tried twice with no visible effect" | picking a colour barely changes the screen | the repeat guard does not apply to a checked plan; its strokes are kept from repeating by the ledger instead |
+| The rectangle and the strokes read "nothing visibly changed" | the whole-screen signature is 96×54 cells for 1920×1080; a thin line does not move it | before and after each stroke, the canvas alone is sampled (`peekArea`, 96×54 cells over the canvas) |
+| The house was declared finished after 18 of 21 strokes | finish only needed every stroke done so far | a scene finishes only when every stroke and fill of it is done |
+

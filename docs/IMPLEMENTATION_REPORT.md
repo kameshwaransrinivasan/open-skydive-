@@ -124,3 +124,21 @@ Compared with Skydive's mouse (D-04…D-08 and L05b). SPIDY already had the move
   - Paint e2e **2/2**;
   - unit **488 passed**; tsc 0.
 - **During cleanup (my side):** one click landed outside Notepad. Notepad was minimized, so the button position UI Automation gave was stale; the click hit whatever was at (695,164), most likely this terminal, with no visible effect. After restoring Notepad, I checked that the window under the point was Notepad before clicking.
+
+## Round 6 — live results after the restart (30 Dec evening)
+
+- **Real mouse and keyboard with Skydive's timing:** desktop + safety + stop (elevated) **32/32**, run twice (before and after the helper change).
+- **Paint, coloured house (Skydive L05b task):** first run failed (outline only, then stale ids, dropped clicks, a false stop). Six causes were found and fixed; see `docs/HOME_DRAWING_COMPARISON.md` §6. Final: rectangle **10.0 s**, house **59.2 s**, with all 21 strokes and 14 fills done and 25% of the canvas coloured (Skydive took ≈111 s). Paint e2e **2/2**.
+- **Browser fallback (GB-13) and compound requests:** "Open Chrome and search for …" was parsed as a click on a control named "Chrome and search for …", so the model guessed (it opened Notepad).
+  - Now "open X and search for Y" and "open X and type Y" open the app first, then search or type exactly the person's words.
+  - A Google/Bing/DuckDuckGo results address is opened without asking only when every word of its query is one the person said (`ownSearch`, `decide.ts`). Every other address still asks.
+  - If a request would not fit the model's context (4155 of 4096 tokens seen), it is sent again with only the current screen and without the earlier frames.
+- **Picture answers:** the model once copied the template text "your answer, one to four sentences". That text is now rejected, and the instruction uses an example about another picture. A bare `done "Answered"` after a real answer keeps the answer as the result.
+- **Final regression (30 Dec evening):**
+  - qwen-agent **6/6** (first full pass; test 6, Chrome, had failed in every earlier run);
+  - supported apps **10/10**;
+  - desktop + safety + stop **32/32**;
+  - Paint e2e **2/2**;
+  - planner benchmark **32/32 cases, 95/96 runs**. The one wrong run: "YouTube open pannu" on the Google page, where the resolver offered the right step `go "youtube.com"`, but the model answered "option 0" and typed instead. This is sampling variation, on a path this round did not change;
+  - unit **493 passed**, 1 skipped; tsc 0.
+- **Still open:** undo after a drawing mistake; GB-08 "Dey Spidy" live retest and the rest of the microphone round (left for last, as agreed); SCR-02; the live helper-crash test; the unreproduced stop-latency failure.

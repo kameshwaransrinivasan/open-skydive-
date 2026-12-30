@@ -110,14 +110,14 @@ test('L05: a stroke on the canvas is not drawn twice, and a canvas that changed 
   const o = make(); await o.instruct('Open Paint and draw a rectangle');
   // the point inside the canvas: 100 + 400*30% = 220, 100 + 200*25% = 150
   expect(acts().filter((a) => a.startsWith('drag'))).toEqual(['drag 220,150']);
-  expect(o.state).toBe('done'); expect(answers.at(-1)).toMatch(/canvas changed where I drew/);
+  expect(o.state).toBe('done'); expect(answers.at(-1)).toMatch(/canvas changed while I drew/);
 });
 test('L05: an unchanged canvas is not reported as drawn', async () => {
   desk.changes = false;
   desk.elements = [{ id: '1.0', role: 'ListItem', name: 'Rectangle', rect: [10, 10, 40, 20], enabled: true }, { id: '1.1', role: 'Group', name: 'Using Brush tool on Canvas', rect: [100, 100, 400, 200], enabled: true }];
   turns = ['click #0\ndrag #1@30,25 #1@70,75\n', 'fail "nothing appeared"'];
   const o = make(); await o.instruct('draw a rectangle');
-  expect(answers.join(' ')).not.toMatch(/canvas changed where I drew/);
+  expect(answers.join(' ')).not.toMatch(/canvas changed while I drew/);
 });
 test('textStillThere: title or a value holding the text counts; a readable focused field without it does not', () => {
   expect(textStillThere({ elements: [], active: { title: '*Hello World - Notepad' } }, 'hello  world')).toBe(true);
@@ -249,7 +249,7 @@ test('verification that fails or is unclear never counts as a pass: the answer s
   }
 });
 test('nothing done on the computer: a done needs no check', async () => {
-  turns = ['answer "It is 4"\ndone "Answered"']; await make().instruct('what is 2+2'); expect(checked).toHaveLength(0); expect(answers.at(-1)).toBe('Answered');
+  turns = ['answer "It is 4"\ndone "Answered"']; await make().instruct('what is 2+2'); expect(checked).toHaveLength(0); expect(answers.at(-1)).toBe('It is 4'); // the real answer, not the bare "Answered"
 });
 test('a failing model fails the task, said plainly; there is no fallback model', async () => {
   let calls = 0;
