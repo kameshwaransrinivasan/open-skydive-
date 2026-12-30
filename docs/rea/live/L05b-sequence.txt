@@ -1,0 +1,135 @@
+   0.00s FG    Skydive | Skydive
+   3.66s FG    ✳ SPIDY COMPUTER Skydive REA forensic audit | powershell
+   4.79s KEYS  1 key presses over 0 ms
+   5.07s FG    Search | SearchHost
+   5.63s CLICK (1103,407)
+   6.13s FG     | explorer
+   6.66s FG    Untitled - Paint | mspaint
+   8.29s CLICK (1283,75)
+   8.98s KEYS  2 key presses over 42 ms
+  10.23s CLICK (786,744)
+  10.26s KEYS  5 key presses over 116 ms
+  11.03s CLICK (992,743)
+  11.57s KEYS  3 key presses over 3 ms
+  12.14s CLICK (834,827)
+  14.48s CLICK (1898,1061)
+  15.00s CLICK (1898,1061)
+  15.06s CLICK (1898,1061)
+  15.13s CLICK (1898,1061)
+  15.21s CLICK (1898,1061)
+  15.63s CLICK (1898,1061)
+  27.51s CLICK (364,57)
+  27.66s DRAG  (466,383) -> (843,566) 88ms 3mv
+  30.22s KEYS  2 key presses over 18 ms
+  31.28s CLICK (534,84)
+  32.12s DRAG  (684,563) -> (1238,831) 127ms 5mv
+  33.49s CLICK (600,84)
+  33.65s DRAG  (634,381) -> (1286,563) 139ms 5mv
+  37.26s CLICK (1054,107)
+  38.41s CLICK (1069,315)
+  38.45s KEYS  9 key presses over 121 ms
+  39.71s CLICK (797,834)
+  41.02s CLICK (797,84)
+  41.18s CLICK (304,84)
+  41.35s CLICK (797,131)
+  41.54s CLICK (750,656)
+  42.61s CLICK (1054,107)
+  43.54s CLICK (1069,313)
+  43.57s KEYS  9 key presses over 120 ms
+  44.25s CLICK (803,834)
+  45.22s CLICK (960,506)
+  46.61s CLICK (797,84)
+  46.74s CLICK (534,84)
+  46.92s DRAG  (733,611) -> (849,716) 35ms 2mv
+  47.07s DRAG  (1073,611) -> (1189,716) 38ms 2mv
+  47.22s DRAG  (906,656) -> (1016,831) 49ms 2mv
+  48.40s CLICK (304,84)
+  48.59s CLICK (1054,107)
+  49.26s CLICK (1069,313)
+  49.30s KEYS  9 key presses over 122 ms
+  50.37s CLICK (803,834)
+  51.15s CLICK (788,656)
+  51.32s CLICK (1125,656)
+  52.16s CLICK (1054,107)
+  52.93s CLICK (1069,313)
+  52.96s KEYS  9 key presses over 121 ms
+  53.75s CLICK (803,834)
+  54.71s CLICK (960,731)
+  58.12s CLICK (797,84)
+  58.27s CLICK (467,84)
+  58.45s DRAG  (791,611) -> (791,714) 26ms 1mv
+  58.56s DRAG  (733,664) -> (849,664) 28ms 1mv
+  58.70s DRAG  (1131,611) -> (1131,714) 26ms 1mv
+  58.79s DRAG  (1073,664) -> (1189,664) 29ms 1mv
+  59.70s DRAG  (780,480) -> (780,407) 20ms 1mv
+  59.76s DRAG  (780,407) -> (844,407) 19ms 1mv
+  59.80s DRAG  (844,407) -> (844,446) 15ms 1mv
+  64.20s KEYS  2 key presses over 44 ms
+  64.47s CLICK (409,103)
+  64.66s DRAG  (780,480) -> (844,446) 46ms 2mv
+  65.99s CLICK (304,84)
+  66.17s CLICK (868,131)
+  66.34s CLICK (806,431)
+  69.04s CLICK (797,84)
+  69.19s CLICK (512,84)
+  69.40s DRAG  (983,733) -> (998,748) 11ms 1mv
+  73.63s CLICK (467,84)
+  73.83s DRAG  (240,831) -> (684,831) 91ms 4mv
+  74.06s DRAG  (1238,831) -> (1680,831) 96ms 4mv
+  74.85s CLICK (304,84)
+  75.05s CLICK (1054,107)
+  75.92s CLICK (1069,313)
+  75.96s KEYS  9 key presses over 120 ms
+  76.82s CLICK (803,834)
+  77.56s CLICK (1313,891)
+  79.20s CLICK (797,84)
+  79.36s CLICK (409,103)
+  79.56s DRAG  (906,831) -> (844,968) 33ms 2mv
+  79.70s DRAG  (1016,831) -> (1078,968) 34ms 2mv
+  79.92s CLICK (304,84)
+  80.07s CLICK (797,131)
+  80.28s CLICK (960,900)
+  83.11s CLICK (1054,107)
+  83.92s CLICK (1069,313)
+  83.95s KEYS  9 key presses over 119 ms
+  84.77s CLICK (803,834)
+  85.64s CLICK (469,488)
+  86.90s CLICK (797,84)
+  87.03s CLICK (512,84)
+  87.20s DRAG  (394,338) -> (501,444) 35ms 2mv
+  87.35s CLICK (304,84)
+  87.55s CLICK (1054,107)
+  88.46s CLICK (1069,313)
+  88.50s KEYS  9 key presses over 124 ms
+  89.16s CLICK (803,834)
+  90.44s CLICK (446,390)
+  90.63s CLICK (990,741)
+  96.19s CLICK (797,84)
+  96.34s CLICK (512,84)
+  96.54s DRAG  (1341,527) -> (1547,714) 59ms 2mv
+  96.79s CLICK (304,84)
+  96.99s CLICK (1054,107)
+  97.74s CLICK (1069,313)
+  97.78s KEYS  9 key presses over 124 ms
+  98.63s CLICK (803,834)
+  99.44s CLICK (1444,619)
+ 101.27s CLICK (797,84)
+ 101.42s CLICK (409,103)
+ 101.66s DRAG  (1421,711) -> (1421,831) 28ms 1mv
+ 101.78s DRAG  (1466,711) -> (1466,831) 29ms 1mv
+ 102.00s CLICK (304,84)
+ 102.17s CLICK (868,131)
+ 102.38s CLICK (1444,771)
+ 103.76s KEYS  70 key presses over 6444 ms
+ 104.44s FG    Save as | mspaint
+ 108.87s FG     | mspaint
+ 109.33s FG    Save as | mspaint
+ 111.24s CLICK (144,122)
+ 112.53s KEYS  8 key presses over 901 ms
+ 114.47s CLICK (240,341)
+ 114.50s CLICK (240,341)
+ 115.10s CLICK (298,392)
+ 115.14s KEYS  11 key presses over 523 ms
+ 115.66s FG     | mspaint
+ 116.14s FG    Home.png - Paint | mspaint
+ 123.04s FG    ✳ SPIDY COMPUTER Skydive REA forensic audit | powershell

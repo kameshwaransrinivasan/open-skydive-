@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session as webSession, shell, Tray } from 'electron';
 import { electronScaler } from './agent/video-scale';
+import { ELEVATED_MESSAGE, isElevated } from './windows/elevation';
 import { join } from 'node:path';
 import type { Api, Events, Name } from '../shared/api';
 import { speedProfile } from './providers/speed';
@@ -234,7 +235,7 @@ async function start() {
   helper.on('user_input', () => agent.personInput());
   helper.on('esc_esc', () => { if (agent.active) void stopAll('Stopped with Esc Esc'); });
   helper.on('hooks_lost', (e?: { reinstalling?: boolean }) => { if (agent.active) void stopAll('Windows turned off input monitoring, so SPIDY COMPUTER stopped to stay safe'); if (e?.reinstalling) push({ status: 'Input monitoring was lost and is being turned back on.' }); });
-  helper.on('lost', () => { void stopAll('The desktop helper stopped').catch(() => {}); push({ error: 'The desktop helper stopped and is restarting.' }); setTimeout(() => void helper.start().then(() => push({ error: '' })).catch(showError), 800); });
+  helper.on('lost', () => { void stopAll('The desktop helper stopped').catch(() => {}); push({ error: 'The desktop helper stopped and is restarting.' }); setTimeout(() => void helper.start().then(() => { syncKeepFocus(); push({ error: '' }); }).catch(showError), 800); }); // a new helper knows nothing: re-send SPIDY's own processes (GB-04) and Keep Focus
 
 
   // ---- API
@@ -313,7 +314,7 @@ async function start() {
   });
 
   // ---- start
-  nativeTheme.themeSource = store.settings.theme; await helper.start(); await captureReady; layoutOverlays(); refreshReady();
+  nativeTheme.themeSource = store.settings.theme; await helper.start(); await captureReady; layoutOverlays(); refreshReady(); void isElevated().then((up) => { if (up) push({ error: ELEVATED_MESSAGE }); }); // GB-11
   screen.on('display-added', layoutOverlays); screen.on('display-removed', layoutOverlays); screen.on('display-metrics-changed', layoutOverlays);
   if (!registerShortcut(store.settings.shortcut)) push({ error: `${store.settings.shortcut.replace('Control', 'Ctrl')} is already used by another app. Pick another shortcut in Settings.` });
   registerStop(store.settings.stopShortcut);

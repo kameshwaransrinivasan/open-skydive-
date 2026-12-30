@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { Desktop } from '../../src/main/agent/desktop';
-import { aboutPicture, Orchestrator, type Hooks } from '../../src/main/agent/orchestrator';
+import { aboutPicture, Orchestrator, textStillThere, type Hooks } from '../../src/main/agent/orchestrator';
 import { ProviderError, type Adapter, type ChatRequest } from '../../src/main/providers';
 import type { Rect, UiElement } from '../../src/shared/types';
 
@@ -70,6 +70,61 @@ test('observes, acts, observes again, then finishes after the model checks the s
   expect(desk.log).toEqual(['observe', 'click 30,20', 'observe', 'observe']); // the last look is the verification
   expect(o.state).toBe('done'); expect(answers).toEqual(['Applied']); expect(checked).toHaveLength(1);
   expect(prompt(1)).toContain('Click “Apply”: done, the screen changed');
+});
+test('GB-07: after a finished task the pointer goes back where the person left it', async () => {
+  turns = ['click #0\n', 'done "Applied"'];
+  (desk as Desktop).cursor = async () => ({ x: 500, y: 400 });
+  const o = make(); await o.instruct('apply it'); await wait(20);
+  expect(o.state).toBe('done'); expect(acts()).toEqual(['click 30,20', 'move 500,400']);
+});
+test('GB-07: the pointer is not moved back when nothing was done or the task failed', async () => {
+  (desk as Desktop).cursor = async () => ({ x: 500, y: 400 });
+  turns = ['done "Nothing to do"']; let o = make(); await o.instruct('look'); await wait(20);
+  expect(acts()).toEqual([]);
+  desk = new Desk(); (desk as Desktop).cursor = async () => ({ x: 500, y: 400 });
+  turns = ['click #0\n', 'fail "cannot"']; o = make(); await o.instruct('apply it'); await wait(20);
+  expect(acts().filter((a) => a.startsWith('move'))).toEqual([]);
+});
+test('the same text is not typed twice into the same window (L04: SPIDY typed "Hello World" 8 times)', async () => {
+  turns = ['type "hi"\n', 'type "hi"\n', 'done "typed"'];
+  const o = make(); await o.instruct('type hi');
+  expect(acts().filter((a) => a.startsWith('type'))).toEqual(['typehi']); expect(prompt(2)).toMatch(/already done/);
+});
+test('a typed text that is seen on the screen ends the task as done when the planner only repeats itself', async () => {
+  desk.elements = [{ id: '1.0', role: 'Document', name: 'Text editor', rect: [10, 10, 400, 200], enabled: true }];
+  const realAct = desk.act.bind(desk); desk.act = async <T,>(k: string, e: number, p: Record<string, unknown> = {}) => { const r = await realAct<T>(k, e, p); if (k === 'type') desk.elements[0].value = String(p.text); return r; };
+  turns = ['type "Hello World"\n', 'type "Hello World"\n', 'type "Hello World"\n', 'type "Hello World"\n'];
+  const o = make(); await o.instruct('Open Notepad and type Hello World');
+  expect(acts().filter((a) => a.startsWith('type'))).toEqual(['typeHello World']); expect(o.state).toBe('done'); expect(answers.at(-1)).toMatch(/I can see it/);
+});
+test('no needless question once the asked-for text is visibly typed', async () => {
+  desk.elements = [{ id: '1.0', role: 'Document', name: 'Text editor', rect: [10, 10, 400, 200], enabled: true }];
+  const realAct = desk.act.bind(desk); desk.act = async <T,>(k: string, e: number, p: Record<string, unknown> = {}) => { const r = await realAct<T>(k, e, p); if (k === 'type') desk.elements[0].value = String(p.text); return r; };
+  turns = ['type "Hello World"\n', 'ask "Did you save?"'];
+  const o = make(); await o.instruct('Open Notepad and type Hello World');
+  expect(o.state).toBe('done'); expect(answers.at(-1)).toMatch(/I can see it/);
+});
+test('L05: a stroke on the canvas is not drawn twice, and a canvas that changed where SPIDY drew ends a drawing task done', async () => {
+  desk.elements = [{ id: '1.0', role: 'ListItem', name: 'Rectangle', rect: [10, 10, 40, 20], enabled: true }, { id: '1.1', role: 'Group', name: 'Using Brush tool on Canvas', rect: [100, 100, 400, 200], enabled: true }];
+  turns = ['click #0\ndrag #1@30,25 #1@70,75\n', 'click #0\ndrag #1@30,25 #1@70,75\n', 'click #0\ndrag #1@30,25 #1@70,75\n'];
+  const o = make(); await o.instruct('Open Paint and draw a rectangle');
+  // the point inside the canvas: 100 + 400*30% = 220, 100 + 200*25% = 150
+  expect(acts().filter((a) => a.startsWith('drag'))).toEqual(['drag 220,150']);
+  expect(o.state).toBe('done'); expect(answers.at(-1)).toMatch(/canvas changed where I drew/);
+});
+test('L05: an unchanged canvas is not reported as drawn', async () => {
+  desk.changes = false;
+  desk.elements = [{ id: '1.0', role: 'ListItem', name: 'Rectangle', rect: [10, 10, 40, 20], enabled: true }, { id: '1.1', role: 'Group', name: 'Using Brush tool on Canvas', rect: [100, 100, 400, 200], enabled: true }];
+  turns = ['click #0\ndrag #1@30,25 #1@70,75\n', 'fail "nothing appeared"'];
+  const o = make(); await o.instruct('draw a rectangle');
+  expect(answers.join(' ')).not.toMatch(/canvas changed where I drew/);
+});
+test('textStillThere: title or a value holding the text counts; a readable focused field without it does not', () => {
+  expect(textStillThere({ elements: [], active: { title: '*Hello World - Notepad' } }, 'hello  world')).toBe(true);
+  expect(textStillThere({ elements: [{ value: 'say Hello World now' }], active: { title: 'x' } }, 'Hello World')).toBe(true);
+  expect(textStillThere({ elements: [{ focused: true, value: '' }], active: { title: 'x' } }, 'Hello World')).toBe(false); // cleared by the person
+  expect(textStillThere({ elements: [{ focused: true }], active: { title: 'x' } }, 'Hello World')).toBe(true); // unreadable: do not repeat
+  expect(textStillThere({ elements: [{ focused: true, password: true, value: 'Hello World' }], active: { title: 'x' } }, 'Hello World')).toBe(true);
 });
 test('acts while the plan is still streaming', async () => {
   let at = 0;

@@ -31,6 +31,8 @@ export interface Desktop {
    */
   navigate?(url: string, epoch: number, signal: AbortSignal): Promise<{ ok: boolean; detail: string }>;
   windows(): Promise<WindowInfo[]>;
+  /** GB-07: where the real cursor is now (physical pixels), if the desktop can tell. */
+  cursor?(): Promise<{ x: number; y: number } | null>;
   focused(): Promise<{ role: string; name: string; password: boolean; value?: string | null }>;
   cancel(reason: string): Promise<number>;
   overlay(u: OverlayUpdate): void;

@@ -67,6 +67,8 @@ interface AppCase {
   id: string; name: string; installed: () => boolean;
   /** Starts the app on a temporary document; returns a child process when one was spawned directly. */
   launch: () => Promise<ChildProcess | null>;
+  /** Before the window is closed: remove the test's own document from the app's restored session (Windows 11 Notepad). */
+  beforeClose?: (w: { hwnd: number }) => Promise<void>;
   query: (child: ChildProcess | null) => WindowQuery; titleWaitMs?: number;
   image: RegExp; // expected process image
   control: [RegExp, RegExp]; // a control that must be recognised: role, name
@@ -107,6 +109,10 @@ const APPS: AppCase[] = [
   {
     id: 'notepad', name: 'Notepad', installed: () => true, image: /notepad\.exe$/i, control: [/MenuItem/, /^File$/], titleWaitMs: 10_000,
     launch: async () => spawn('notepad.exe', [NOTE], { stdio: 'ignore' }), query: () => ({ exe: /notepad\.exe$/i, className: /Notepad/, title: /spidy-apps-notepad/, titleRequired: true }),
+    // Notepad keeps closed windows' tabs and reopens them next time; this file's folder is deleted afterwards, and the stale
+    // tab then shows "The system cannot find the path specified" in the next Notepad test (seen 30 Dec). Close the tab first
+    // (it was saved, so there is no prompt), and only while this test's file is the tab in front.
+    beforeClose: async (w) => { const t = await one(w.hwnd); if (t && /^\*?spidy-apps-notepad/i.test(t.title)) { await act('press', { keys: 'ctrl+w', bound: w.hwnd }).catch(() => {}); await sleep(800); } },
     mouse: async ({ w }) => { const d = (await els(w.hwnd)).filter((e) => /Document|Edit/.test(e.role)).sort((a, b) => b.rect[2] * b.rect[3] - a.rect[2] * a.rect[3])[0]; await act('click', { ...mid(d.rect), bound: w.hwnd }); const f = await focused(); if (!/Document|Edit/.test(f.role)) throw new Error(`focus is on ${f.role}`); return `text area focused (${f.role})`; },
     keyboard: async ({ w }) => { await act('press', { keys: 'ctrl+end', bound: w.hwnd }); await act('type', { text: 'typed by spidy', bound: w.hwnd }); await act('press', { keys: 'ctrl+s', bound: w.hwnd }); await sleep(1200); const disk = readFileSync(NOTE, 'utf8'); if (!disk.includes('typed by spidy')) throw new Error(`file on disk: ${JSON.stringify(disk)}`); return 'typed and saved; the file on disk has the text'; },
   },
@@ -247,7 +253,7 @@ describe.runIf(RUN)('supported Windows applications through SPIDY COMPUTER\'s ow
         r.result = 'passed';
       } catch (e) { r.result = 'failed'; r.error = (e as Error).message.slice(0, 400); throw e; } finally {
         // Close what this test opened.
-        if (w && startedNew) await mover.call('test.closeWindow', { hwnd: w.hwnd }).catch(() => {});
+        if (w && startedNew) { await a.beforeClose?.(w).catch(() => {}); if (await one(w.hwnd)) await mover.call('test.closeWindow', { hwnd: w.hwnd }).catch(() => {}); }
         await sleep(1500);
         // Every process of this app that started during this test is ended (by pid), whether the test passed or failed,
         // and never one that was running before it.

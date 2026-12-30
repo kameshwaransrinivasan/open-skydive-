@@ -31,7 +31,8 @@ namespace Slipstream
 
     static class Native
     {
-        public static readonly UIntPtr Tag = new UIntPtr(0x534C5053u); // "SLPS"
+        // Marks an INPUT as SPIDY's while it is built. Never sent: Input.Send replaces it with a fresh per-call tag (Tags).
+        public static readonly UIntPtr Tag = new UIntPtr(0x53000000u | (uint)new Random(Guid.NewGuid().GetHashCode()).Next(1, 0x01000000));
 
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -62,6 +63,7 @@ namespace Slipstream
         [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
         [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+        [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScan(char c);
@@ -73,6 +75,11 @@ namespace Slipstream
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
         [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
         [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
+        [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError = true)] public static extern bool GetTokenInformation(IntPtr token, int cls, IntPtr info, int len, out int needed);
+        [DllImport("advapi32.dll")] public static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+        [DllImport("advapi32.dll")] public static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
@@ -165,6 +172,7 @@ namespace Slipstream
         public static void Hold(string button) { lock (gate) HeldButtons.Add(button); }
         public static void Unhold(string button) { lock (gate) HeldButtons.Remove(button); }
         public static void Hold(ushort vk) { lock (gate) HeldKeys.Add(vk); }
+        public static bool IsHeld(ushort vk) { lock (gate) return HeldKeys.Contains(vk); }
         public static void Unhold(ushort vk) { lock (gate) HeldKeys.Remove(vk); }
         public static List<string> ReleaseAll()
         {
@@ -230,7 +238,28 @@ namespace Slipstream
         static long unseenSince = -1; // Stopwatch ticks of the oldest injected event not yet seen by a hook, or -1
         public static void BeforeInject() { Interlocked.CompareExchange(ref unseenSince, clock.ElapsedTicks, -1); }
         public static void InjectFailed() { Interlocked.Exchange(ref unseenSince, -1); }
-        static void SeenOwn() { Interlocked.Exchange(ref unseenSince, -1); }
+        public static volatile bool TestDropAck; // tests only: behave as if the hooks never saw SPIDY's input
+        static void SeenOwn() { if (TestDropAck) return; Interlocked.Exchange(ref unseenSince, -1); lock (ackLock) { ownSeen++; Monitor.PulseAll(ackLock); } }
+
+        // GB-02: per-action acknowledgement. Every own event passes through these hooks; Send waits (at most 500 ms) until
+        // the hooks have seen as many own events as were injected, so an action is only reported done once Windows
+        // delivered its input.
+        static readonly object ackLock = new object(); static long ownSeen;
+        public static long OwnSeen { get { lock (ackLock) return ownSeen; } }
+        public static bool WaitSeen(long target, int ms)
+        {
+            var sw = Stopwatch.StartNew();
+            lock (ackLock)
+            {
+                while (ownSeen < target)
+                {
+                    int left = ms - (int)sw.ElapsedMilliseconds; if (left <= 0) return false;
+                    Monitor.Wait(ackLock, left);
+                }
+                return true;
+            }
+        }
+        public static void Reinstall() { Installed = false; Native.PostThreadMessage(hookThread, ReinstallMsg, UIntPtr.Zero, IntPtr.Zero); }
         static void StartWatchdog()
         {
             var t = new Thread(delegate()
@@ -270,9 +299,10 @@ namespace Slipstream
             {
                 var k = (Native.KBD)Marshal.PtrToStructure(l, typeof(Native.KBD));
                 int msg = w.ToInt32();
-                if (k.extra == Native.Tag) SeenOwn();
-                if (k.extra != Native.Tag && k.vk == 0x1B && (msg == 0x101 || msg == 0x105)) escDown = false;
-                if (k.extra != Native.Tag && (msg == 0x100 || msg == 0x104))
+                bool own = Tags.Claim(k.extra);
+                if (own) SeenOwn();
+                if (!own && k.vk == 0x1B && (msg == 0x101 || msg == 0x105)) escDown = false;
+                if (!own && (msg == 0x100 || msg == 0x104))
                 {
                     long now = clock.ElapsedMilliseconds;
                     if (k.vk == 0x1B && escDown) { } // the key is being held and repeats: that is one press
@@ -299,7 +329,7 @@ namespace Slipstream
             if (code >= 0)
             {
                 var m = (Native.MSLL)Marshal.PtrToStructure(l, typeof(Native.MSLL));
-                if (m.extra == Native.Tag) SeenOwn();
+                if (Tags.Claim(m.extra)) SeenOwn();
                 else
                 {
                     int msg = w.ToInt32();
@@ -314,6 +344,41 @@ namespace Slipstream
                 }
             }
             return Native.CallNextHookEx(IntPtr.Zero, code, w, l);
+        }
+    }
+
+    // SKD-EXT-005 as observed live in Skydive (L04, 30 Dec): a fresh random dwExtraInfo tag for every SendInput call, and the
+    // hooks accept a tag only for as many events as it was issued for. A program that reads one of SPIDY's events cannot
+    // reuse its tag to make its own input look like SPIDY's (with a fixed per-run tag it could, for the rest of the run).
+    static class Tags
+    {
+        static readonly object gate = new object();
+        static readonly Dictionary<ulong, int> live = new Dictionary<ulong, int>();
+        static readonly Queue<KeyValuePair<ulong, long>> order = new Queue<KeyValuePair<ulong, long>>();
+        static readonly Stopwatch clock = Stopwatch.StartNew();
+        const long TTL = 2000; // a tag older than this is dead, used up or not
+        static readonly Random rng = new Random(Guid.NewGuid().GetHashCode());
+        public static UIntPtr Issue(int events)
+        {
+            lock (gate)
+            {
+                ulong t; do { t = 0x53000000u | (uint)rng.Next(1, 0x01000000); } while (live.ContainsKey(t) || t == Native.Tag.ToUInt64());
+                Expire(); live[t] = events; order.Enqueue(new KeyValuePair<ulong, long>(t, clock.ElapsedMilliseconds)); Last = t;
+                return new UIntPtr(t);
+            }
+        }
+        public static ulong Last; // tests only
+        static void Expire() { long now = clock.ElapsedMilliseconds; while (order.Count > 0 && (now - order.Peek().Value > TTL || order.Count > 512)) live.Remove(order.Dequeue().Key); }
+        public static void Revoke(UIntPtr t) { lock (gate) live.Remove(t.ToUInt64()); }
+        public static bool Claim(UIntPtr extra)
+        {
+            ulong t = extra.ToUInt64(); if (t == 0) return false;
+            lock (gate)
+            {
+                Expire(); int n; if (!live.TryGetValue(t, out n)) return false;
+                if (n <= 1) live.Remove(t); else live[t] = n - 1;
+                return true;
+            }
         }
     }
 
@@ -333,13 +398,31 @@ namespace Slipstream
         static void Send(params Native.INPUT[] list)
         {
             bool ours = list.Length > 0 && Ours(list[0]);
+            UIntPtr tag = UIntPtr.Zero;
+            if (ours)
+            {
+                int budget = 0;
+                foreach (var it in list) budget += it.type == 0 && (it.u.mi.dwFlags & 0x0001) != 0 && (it.u.mi.dwFlags & 0x1FFE) != 0 ? 2 : 1;
+                tag = Tags.Issue(budget);
+                for (int j = 0; j < list.Length; j++) { if (list[j].type == 0) list[j].u.mi.dwExtraInfo = tag; else list[j].u.ki.dwExtraInfo = tag; }
+            }
+            bool confirm = ours && Hooks.Installed; long target = confirm ? Hooks.OwnSeen + list.Length : 0;
             if (ours) Hooks.BeforeInject();
             if (Native.SendInput((uint)list.Length, list, Marshal.SizeOf(typeof(Native.INPUT))) != list.Length)
             {
-                if (ours) Hooks.InjectFailed();
+                if (ours) { Hooks.InjectFailed(); Tags.Revoke(tag); }
                 throw new HelperException("input_blocked", "Windows refused the input. The window in front may be running as administrator, or the PC is locked.");
             }
             if (ours) Timing.Injected(Releasing);
+            // GB-02: the hooks must see the input within 500 ms. Releasing never throws (it runs in finally blocks).
+            if (confirm && !Hooks.WaitSeen(target, 500) && !Releasing)
+            {
+                // UIPI dropped it (a window above SPIDY's integrity level): the hooks are fine, so say why and do not reinstall.
+                { string why = Program.HigherUnderInput(); if (why != null) throw new HelperException("elevated_window", "\"" + why + "\" runs as administrator, so Windows blocked SPIDY's input and the step was stopped."); }
+                Hooks.Reinstall();
+                Program.Event("hooks_lost", new Dictionary<string, object> { { "reason", "input not acknowledged within 500 ms" }, { "reinstalling", true } });
+                throw new HelperException("not_acknowledged", "Windows did not confirm SPIDY's input, so the step was stopped.");
+            }
         }
         static Native.INPUT M(uint flags, int dx, int dy, uint data, bool person)
         {
@@ -361,18 +444,46 @@ namespace Slipstream
             int vx = Native.GetSystemMetrics(76), vy = Native.GetSystemMetrics(77), vw = Native.GetSystemMetrics(78), vh = Native.GetSystemMetrics(79);
             // +half a pixel so the round trip through 0..65535 lands on the pixel asked for.
             int nx = (int)Math.Round(((x - vx) + 0.5) * 65536.0 / vw), ny = (int)Math.Round(((y - vy) + 0.5) * 65536.0 / vh);
-            Send(M(0x8000 | 0x4000 | 0x0001, nx, ny, 0, person));
+            Send(M(0x8000 | 0x4000 | 0x2000 | 0x0001, nx, ny, 0, person)); // M4: MOVE_NOCOALESCE, as Skydive (every point reaches drawing apps)
         }
+        // M1: SendInput button flags act on the PHYSICAL buttons. With "swap primary and secondary buttons" on (left-handed
+        // setting) the physical right button is the logical left one, so SPIDY's "left" must be sent as the right button.
+        public static volatile bool TestSwap; // tests only: behave as if the buttons were swapped
+        static string Physical(string b) { bool sw = TestSwap || Native.GetSystemMetrics(23) != 0; return !sw ? b : b == "left" ? "right" : b == "right" ? "left" : b; }
+        static uint Flag(string phys, bool down) { return phys == "right" ? (down ? 0x8u : 0x10u) : phys == "middle" ? (down ? 0x20u : 0x40u) : (down ? 0x2u : 0x4u); }
+        static int Vk(string phys) { return phys == "right" ? 0x02 : phys == "middle" ? 0x04 : 0x01; }
         public static void Button(string b, bool down)
         {
-            uint f = b == "right" ? (down ? 0x8u : 0x10u) : b == "middle" ? (down ? 0x20u : 0x40u) : (down ? 0x2u : 0x4u);
-            Send(M(f, 0, 0, 0, false));
+            string ph = Physical(b);
+            Send(M(Flag(ph, down), 0, 0, 0, false));
+            Settle(ph, down);
+        }
+        // M2 (Skydive D-06): after a press the button must read as down; after a release it is polled every 2 ms until it is
+        // up (500 ms), and the release is sent once more if it is still down. A press that never registers stops the step.
+        static void Settle(string ph, bool down)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 500) { if (((Native.GetAsyncKeyState(Vk(ph)) & 0x8000) != 0) == down) return; Thread.Sleep(2); }
+            if (down) { if (!Releasing) throw new HelperException("button_not_down", "Windows did not register the mouse press, so the step was stopped."); return; }
+            Send(M(Flag(ph, false), 0, 0, 0, false)); // still down: release again
+        }
+        // GB-01b: the press and release carry the target position in the same event (MOVE|ABSOLUTE|button), so nothing that
+        // moves the cursor between the arrival check and the press can make the click land anywhere else.
+        public static void ButtonAt(string b, bool down, int x, int y)
+        {
+            string ph = Physical(b); uint f = Flag(ph, down);
+            int vx = Native.GetSystemMetrics(76), vy = Native.GetSystemMetrics(77), vw = Native.GetSystemMetrics(78), vh = Native.GetSystemMetrics(79);
+            int nx = (int)Math.Round(((x - vx) + 0.5) * 65536.0 / vw), ny = (int)Math.Round(((y - vy) + 0.5) * 65536.0 / vh);
+            Send(M(0x8000 | 0x4000 | 0x2000 | 0x0001 | f, nx, ny, 0, false));
+            Settle(ph, down);
         }
         public static void Glide(long epoch, int x, int y, double speed)
         {
             Native.POINT p; Native.GetCursorPos(out p);
             double dist = Math.Sqrt(Math.Pow(x - p.X, 2) + Math.Pow(y - p.Y, 2));
-            int ms = (int)Math.Min(650, (60 + dist * 0.42) / Math.Max(0.2, speed));
+            // Skydive L05b (balanced preset): logarithmic timing, measured 40 ms at 100 px, 108 ms at 600 px, 152 ms at
+            // 1,500 px (fit 53·ln(1+d/90), rmse 8 ms). Its binary: "Ordinary moves … use logarithmic timing" (REA ev_f5b1659f).
+            int ms = (int)Math.Min(650, 53.0 * Math.Log(1 + dist / 90.0) / Math.Max(0.2, speed));
             if (dist > 2)
             {
                 var sw = Stopwatch.StartNew();
@@ -388,28 +499,60 @@ namespace Slipstream
             }
             else MoveTo(x, y, false);
         }
-        public static void Click(long epoch, string button, int count)
+        // GB-01: before pressing, the physical cursor must be on the target. If it is not (a clamp, a DPI rounding, another
+        // program moving it), the move is sent again with back-off 10, 20, 40… ms, 500 ms in all; then the step fails.
+        public static void Arrive(long epoch, int x, int y)
+        {
+            int wait = 10, spent = 0;
+            while (true)
+            {
+                Native.POINT q; Native.GetCursorPos(out q);
+                if (Math.Abs(q.X - x) <= 1 && Math.Abs(q.Y - y) <= 1) return;
+                if (spent >= 500) throw new HelperException("pointer_not_at_target", "The pointer did not reach (" + x + "," + y + "); it is at (" + q.X + "," + q.Y + "), so nothing was clicked.");
+                Control.Check(epoch); MoveTo(x, y, false);
+                int s = Math.Min(wait, 500 - spent); Control.Sleep(epoch, s); spent += s; wait *= 2;
+            }
+        }
+        public static void Click(long epoch, string button, int count, int x, int y)
         {
             for (int i = 0; i < count; i++)
             {
                 Control.Check(epoch);
-                Control.Hold(button); Button(button, true);
-                try { Control.Sleep(epoch, 28); } finally { Button(button, false); Control.Unhold(button); }
+                Control.Hold(button); ButtonAt(button, true, x, y);
+                try { Control.Sleep(epoch, 34); } finally { ButtonAt(button, false, x, y); Control.Unhold(button); } // held 33–36 ms (L05b)
                 if (i + 1 < count) Control.Sleep(epoch, 55);
             }
         }
         public static void Drag(long epoch, int x1, int y1, int x2, int y2, double speed)
         {
-            Glide(epoch, x1, y1, speed);
-            Control.Hold("left"); Button("left", true);
+            Glide(epoch, x1, y1, speed); Control.Sleep(epoch, 33); Arrive(epoch, x1, y1); // M3: press only where the drag starts
+            Control.Hold("left"); ButtonAt("left", true, x1, y1);
+            bool arrived = false;
             try
             {
-                Control.Sleep(epoch, 80);
-                // Many drop targets need a few move events past the drag threshold before the real travel.
-                MoveTo(x1 + Math.Sign(x2 - x1) * 6, y1 + Math.Sign(y2 - y1) * 6, false); Control.Sleep(epoch, 40);
-                Glide(epoch, x2, y2, speed * 0.6); Control.Sleep(epoch, 90);
+                // Skydive: "hold the mouse button, send one timed move to the destination …, then release. Skydive
+                // interpolates the path" (REA ev_f5b1659f). Measured L05b: ≈4.8 px/ms, 11–139 ms per stroke. A straight,
+                // evenly timed path; every point is sent (MOVE_NOCOALESCE), so drop targets still see the drag threshold pass.
+                Control.Sleep(epoch, 15);
+                double dist = Math.Sqrt(Math.Pow(x2 - x1, 2) + Math.Pow(y2 - y1, 2));
+                int ms = (int)Math.Max(10, Math.Min(900, dist / (4.8 * Math.Max(0.2, speed))));
+                var sw = Stopwatch.StartNew();
+                while (true)
+                {
+                    Control.Check(epoch);
+                    double t = Math.Min(1.0, sw.ElapsedMilliseconds / (double)ms);
+                    MoveTo((int)Math.Round(x1 + (x2 - x1) * t), (int)Math.Round(y1 + (y2 - y1) * t), false);
+                    if (t >= 1.0) break;
+                    Thread.Sleep(5);
+                }
+                Arrive(epoch, x2, y2); arrived = true; Control.Sleep(epoch, 20);
             }
-            finally { Button("left", false); Control.Unhold("left"); }
+            finally
+            {
+                // M3: release exactly at the end point; after a failure, release where the pointer is (never drag further).
+                bool was = Releasing; Releasing = true;
+                try { if (arrived) ButtonAt("left", false, x2, y2); else Button("left", false); } finally { Releasing = was; Control.Unhold("left"); }
+            }
         }
         public static void Scroll(long epoch, int dx, int dy)
         {
@@ -474,9 +617,18 @@ namespace Slipstream
         }
         static void NoPersonModifiers()
         {
-            foreach (var m in Mods) if ((Native.GetAsyncKeyState(m) & 0x8000) != 0 && !Control.HeldKeys.Contains(m))
+            foreach (var m in Mods) if ((Native.GetAsyncKeyState(m) & 0x8000) != 0 && !Held(m))
                 throw new HelperException("modifier_held", "A modifier key is being held down on the keyboard.");
+            // GB-06: any other key held by the person (or stuck down) would mix into SPIDY's typing. Mouse buttons (1, 2, 4,
+            // 5, 6) and keys SPIDY itself holds are skipped; 0x07 and 0xFF are not real keys.
+            for (int vk = 0x08; vk < 0xFF; vk++)
+            {
+                if (Array.IndexOf(Mods, (ushort)vk) >= 0 || Held((ushort)vk)) continue;
+                if ((Native.GetAsyncKeyState(vk) & 0x8000) != 0)
+                    throw new HelperException("key_held", "A key (code 0x" + vk.ToString("X2") + ") is being held down on the keyboard, so nothing was typed.");
+            }
         }
+        static bool Held(ushort vk) { return Control.IsHeld(vk); }
         public static void Press(long epoch, IList<string> keys, bool person)
         {
             if (!person) NoPersonModifiers();
@@ -628,7 +780,32 @@ namespace Slipstream
             dynamic shell = Activator.CreateInstance(t);
             dynamic folder = shell.NameSpace("shell:AppsFolder");
             foreach (dynamic item in folder.Items()) res.Add(new Dictionary<string, object> { { "name", (string)item.Name }, { "id", (string)item.Path } });
+            // GB-13: a browser installed without a Start-menu entry (seen on this PC: Chrome and Edge) is still registered
+            // under App Paths. Only these well-known names are added, and only when the Start list lacks them.
+            var names = new HashSet<string>(res.Select(r => ((string)((Dictionary<string, object>)r)["name"]).ToLowerInvariant()));
+            foreach (var kv in AppPathBrowsers)
+                if (!names.Contains(kv.Value.ToLowerInvariant()) && AppPath(kv.Key) != null) res.Add(new Dictionary<string, object> { { "name", kv.Value }, { "id", "apppath:" + kv.Key } });
             return res;
+        }
+        public static readonly Dictionary<string, string> AppPathBrowsers = new Dictionary<string, string> {
+            { "chrome.exe", "Google Chrome" }, { "msedge.exe", "Microsoft Edge" }, { "firefox.exe", "Mozilla Firefox" }, { "brave.exe", "Brave" } };
+        /** The executable Windows registered for `exe` under App Paths, only if it exists in Program Files or the user's local app folder. */
+        public static string AppPath(string exe)
+        {
+            if (!AppPathBrowsers.ContainsKey(exe)) return null;
+            foreach (var hive in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+            {
+                using (var k = hive.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exe))
+                {
+                    var v = k == null ? null : (k.GetValue("") as string ?? "").Trim().Trim('"');
+                    if (string.IsNullOrEmpty(v) || !File.Exists(v) || !string.Equals(Path.GetFileName(v), exe, StringComparison.OrdinalIgnoreCase)) continue;
+                    string full = Path.GetFullPath(v);
+                    var roots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) }
+                        .Where(r => !string.IsNullOrEmpty(r)).Select(r => r.TrimEnd('\\') + "\\");
+                    if (roots.Any(r => full.StartsWith(r, StringComparison.OrdinalIgnoreCase))) return full;
+                }
+            }
+            return null;
         }
     }
 
@@ -835,6 +1012,9 @@ namespace Slipstream
                             object pat;
                             if (!useful && (type == ControlType.Group || type == ControlType.Custom || type == ControlType.Pane || type == ControlType.Image) && info.Name.Length > 0
                                 && e.TryGetCachedPattern(InvokePattern.Pattern, out pat)) useful = true;
+                            // A drawing surface (Paint: Group "Using Brush tool on Canvas") is where drags go: keep it although it has no pattern.
+                            if (!useful && (type == ControlType.Group || type == ControlType.Custom || type == ControlType.Pane || type == ControlType.Image)
+                                && info.Name.IndexOf("canvas", StringComparison.OrdinalIgnoreCase) >= 0 && r.Width >= 100 && r.Height >= 100) useful = true;
                             if (!useful) continue;
                             if (type == ControlType.Text && info.Name.Trim().Length == 0) continue;
                             string id = gen + "." + list.Count, name = info.Name;
@@ -850,6 +1030,10 @@ namespace Slipstream
                             // DataItem: a spreadsheet cell (Excel's grid) or a data grid row: its value is the cell's content.
                             else if ((type == ControlType.Edit || type == ControlType.ComboBox || type == ControlType.Document || type == ControlType.Spinner || type == ControlType.Hyperlink || type == ControlType.DataItem) && e.TryGetCachedPattern(ValuePattern.Pattern, out pat))
                                 try { d["value"] = Cut(((ValuePattern)e.GetCurrentPattern(ValuePattern.Pattern)).Current.Value, 300); } catch { }
+                            // Editors that keep their text behind TextPattern only (Windows 11 Notepad's document, rich edits): without this,
+                            // SPIDY saw an empty field, retyped the same text and could not confirm it on the screen (L04 comparison, 30 Dec).
+                            if (!info.IsPassword && (type == ControlType.Document || type == ControlType.Edit) && !(d.ContainsKey("value") && ((string)d["value"]).Length > 0))
+                                try { object tp; if (e.TryGetCurrentPattern(TextPattern.Pattern, out tp)) d["value"] = Cut(((TextPattern)tp).DocumentRange.GetText(300), 300); } catch { }
                             if (e.TryGetCachedPattern(TogglePattern.Pattern, out pat)) try { d["state"] = ((TogglePattern)e.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState.ToString(); } catch { }
                             else if (e.TryGetCachedPattern(SelectionItemPattern.Pattern, out pat)) try { if (((SelectionItemPattern)e.GetCurrentPattern(SelectionItemPattern.Pattern)).Current.IsSelected) d["state"] = "Selected"; } catch { }
                             lock (st) { refs[id] = e; list.Add(d); }
@@ -1132,6 +1316,72 @@ namespace Slipstream
             uint a, b; Native.GetWindowThreadProcessId(at, out a); Native.GetWindowThreadProcessId(want, out b);
             if (a != b) throw new HelperException("off_target", "\"" + Windows.Title(at) + "\" is covering that spot, so nothing was clicked.");
         }
+        // GB-04: SPIDY's own windows (panel, overlay, workspace) are never a target of SPIDY's injected input, so the agent
+        // can never press its own confirmation. The set of own processes comes from main (input.keepFocus pids).
+        static bool OwnWindow(IntPtr w)
+        {
+            if (w == IntPtr.Zero) return false;
+            uint pid; Native.GetWindowThreadProcessId(Windows.Root(w), out pid);
+            lock (Hooks.Own) return Hooks.Own.Contains(pid);
+        }
+        static void NotOwnPoint(int x, int y)
+        {
+            IntPtr w = Native.WindowFromPoint(new Native.POINT { X = x, Y = y });
+            if (OwnWindow(w)) throw new HelperException("own_window", "That spot is on SPIDY's own window, so nothing was clicked.");
+        }
+        static void NotHigherPoint(int x, int y) { NotHigher(Native.WindowFromPoint(new Native.POINT { X = x, Y = y }), "clicked"); }
+        static void NotOwnFront()
+        {
+            IntPtr w = Native.GetForegroundWindow();
+            if (OwnWindow(w)) throw new HelperException("own_window", "SPIDY's own window is in front, so nothing was typed.");
+            NotHigher(w, "typed");
+        }
+        // GB-12 (Skydive SKD-EXT-009 "elevated window" check): Windows silently drops input sent to a window of a process that
+        // runs at a higher integrity level (UIPI). Refuse up front with a clear reason instead of "clicking" into nothing.
+        // After unconfirmed input: was it dropped by UIPI (the window under the cursor or in front runs above SPIDY)?
+        public static string HigherUnderInput()
+        {
+            Native.POINT c; Native.GetCursorPos(out c);
+            foreach (IntPtr w in new[] { Native.WindowFromPoint(c), Native.GetForegroundWindow() })
+            {
+                if (w == IntPtr.Zero) continue; IntPtr r = Windows.Root(w); uint pid; Native.GetWindowThreadProcessId(r, out pid);
+                if (OwnIntegrity >= 0 && Integrity(pid) > OwnIntegrity) return Windows.Title(r);
+            }
+            return null;
+        }
+        static void NotHigher(IntPtr w, string what)
+        {
+            if (w == IntPtr.Zero) return;
+            uint pid; Native.GetWindowThreadProcessId(Windows.Root(w), out pid);
+            int them = Integrity(pid), me = OwnIntegrity;
+            if (them > me && me >= 0) throw new HelperException("elevated_window", "\"" + Windows.Title(Windows.Root(w)) + "\" runs as administrator, so Windows does not let SPIDY use it and nothing was " + what + ".");
+        }
+        static readonly int OwnIntegrity = TokenIntegrity(Native.GetCurrentProcess());
+        // Mandatory integrity RID (0x1000 low, 0x2000 medium, 0x3000 high, 0x4000 system), or -1 when it cannot be read.
+        public static int Integrity(uint pid)
+        {
+            IntPtr ph = Native.OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            if (ph == IntPtr.Zero) return -1;
+            try { return TokenIntegrity(ph); } finally { Native.CloseHandle(ph); }
+        }
+        static int TokenIntegrity(IntPtr process)
+        {
+            IntPtr tok; if (!Native.OpenProcessToken(process, 0x0008, out tok)) return -1; // TOKEN_QUERY
+            try
+            {
+                int need; Native.GetTokenInformation(tok, 25, IntPtr.Zero, 0, out need); // TokenIntegrityLevel
+                if (need <= 0) return -1;
+                IntPtr buf = Marshal.AllocHGlobal(need);
+                try
+                {
+                    if (!Native.GetTokenInformation(tok, 25, buf, need, out need)) return -1;
+                    IntPtr sid = Marshal.ReadIntPtr(buf); int n = Marshal.ReadByte(Native.GetSidSubAuthorityCount(sid));
+                    return n > 0 ? Marshal.ReadInt32(Native.GetSidSubAuthority(sid, (uint)(n - 1))) : -1;
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            finally { Native.CloseHandle(tok); }
+        }
         static bool InFront(long hwnd)
         {
             if (hwnd == 0) return true;
@@ -1190,6 +1440,26 @@ namespace Slipstream
                     return true;
                 // Tests only. test.slow: an accessibility call that takes `ms` (it goes through Bounded like a real one).
                 // test.hang: blocks its lane worker directly, outside Bounded, to exercise the lane watchdog.
+                // Tests only. test.pin: another program keeps the cursor at (x,y) for ms (SetCursorPos, which is not input).
+                // test.dropAck: the hooks stop acknowledging SPIDY's own events (GB-02 fault injection).
+                case "test.pin":
+                    {
+                        if (!testMode) throw new HelperException("refused", "Only available in tests.");
+                        int px = Int(p, "x", 0), py = Int(p, "y", 0), pms = Int(p, "ms", 1000);
+                        var pin = new Thread(delegate() { var sw = Stopwatch.StartNew(); while (sw.ElapsedMilliseconds < pms) { Native.SetCursorPos(px, py); Thread.Sleep(1); } });
+                        pin.IsBackground = true; pin.Start(); return true;
+                    }
+                case "test.integrity": { var r = new Dictionary<string, object>(); r["own"] = OwnIntegrity; r["pid"] = Integrity((uint)Long(p, "pid")); return r; }
+                // test.forge: another program sends a mouse move carrying a tag SPIDY already used (replay); test.lastTag gives it.
+                case "test.lastTag": if (!testMode) throw new HelperException("refused", "Only available in tests."); return (long)Tags.Last;
+                case "test.forge":
+                    {
+                        if (!testMode) throw new HelperException("refused", "Only available in tests.");
+                        var i = new Native.INPUT(); i.type = 0; i.u.mi.dx = Int(p, "dx", 30); i.u.mi.dy = Int(p, "dy", 0); i.u.mi.dwFlags = 0x0001; i.u.mi.dwExtraInfo = new UIntPtr((ulong)Long(p, "extra"));
+                        return Native.SendInput(1, new[] { i }, Marshal.SizeOf(typeof(Native.INPUT))) == 1;
+                    }
+                case "test.swap": if (!testMode) throw new HelperException("refused", "Only available in tests."); Input.TestSwap = Str(p, "on") == "True"; return Input.TestSwap;
+                case "test.dropAck": if (!testMode) throw new HelperException("refused", "Only available in tests."); Hooks.TestDropAck = Str(p, "on") == "True"; return Hooks.TestDropAck;
                 case "test.slow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Bounded("test.slow", Int(p, "timeoutMs", 1500), 0, () => { Thread.Sleep(Int(p, "ms", 5000)); return true; });
                 case "test.hang": if (!testMode) throw new HelperException("refused", "Only available in tests."); Thread.Sleep(Int(p, "ms", 5000)); return true;
                 case "test.moveWindow": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Native.SetWindowPos(new IntPtr(Long(p, "hwnd")), IntPtr.Zero, Int(p, "x", 0), Int(p, "y", 0), 0, 0, 0x1 | 0x4 | 0x10);
@@ -1214,14 +1484,16 @@ namespace Slipstream
             {
                 case "move": Input.Glide(epoch, x, y, speed); return true;
                 case "click":
-                    RequirePoint(bound, x, y); Input.Glide(epoch, x, y, speed); Control.Sleep(epoch, 25); RequirePoint(bound, x, y);
-                    Input.Click(epoch, Str(p, "button") == "" ? "left" : Str(p, "button"), Int(p, "count", 1)); return true;
+                    NotOwnPoint(x, y); RequirePoint(bound, x, y); NotHigherPoint(x, y); Input.Glide(epoch, x, y, speed); Control.Sleep(epoch, 33); Input.Arrive(epoch, x, y); NotOwnPoint(x, y); RequirePoint(bound, x, y); NotHigherPoint(x, y);
+                    Input.Click(epoch, Str(p, "button") == "" ? "left" : Str(p, "button"), Int(p, "count", 1), x, y); return true;
                 case "drag":
+                    NotOwnPoint(x, y); NotOwnPoint(Int(p, "x2", 0), Int(p, "y2", 0)); NotHigherPoint(x, y); NotHigherPoint(Int(p, "x2", 0), Int(p, "y2", 0));
                     RequirePoint(bound, x, y); RequirePoint(bound, Int(p, "x2", 0), Int(p, "y2", 0));
                     Input.Drag(epoch, x, y, Int(p, "x2", 0), Int(p, "y2", 0), speed); return true;
-                case "scroll": RequirePoint(bound, x, y); Input.Glide(epoch, x, y, speed); Input.Scroll(epoch, Int(p, "dx", 0), Int(p, "dy", 0)); return true;
+                case "scroll": NotOwnPoint(x, y); RequirePoint(bound, x, y); NotHigherPoint(x, y); Input.Glide(epoch, x, y, speed); Input.Scroll(epoch, Int(p, "dx", 0), Int(p, "dy", 0)); return true;
                 case "type":
                     {
+                        NotOwnFront();
                         if (!InFront(bound)) throw new HelperException("focus_changed", "The target window is not in front, so nothing was typed.");
                         // Bounded with the epoch: a Stop during this check ends the wait at once.
                         var f = Bounded("focused", 1500, epoch, () => Uia.Focused()); if ((bool)f["password"]) throw new HelperException("secure_field", "The cursor is in a password field. Please type it yourself.");
@@ -1230,10 +1502,11 @@ namespace Slipstream
                         return new Dictionary<string, object> { { "typed", n } };
                     }
                 case "press":
+                    NotOwnFront();
                     if (!InFront(bound)) throw new HelperException("focus_changed", "The target window is not in front, so no key was pressed.");
                     Input.Press(epoch, Str(p, "keys").Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries), false); return true;
                 case "hold":
-                    if (Str(p, "key") == "mouse") { RequirePoint(bound, Cursor().X, Cursor().Y); Control.Hold("left"); Input.Button("left", true); }
+                    if (Str(p, "key") == "mouse") { NotOwnPoint(Cursor().X, Cursor().Y); RequirePoint(bound, Cursor().X, Cursor().Y); NotHigherPoint(Cursor().X, Cursor().Y); Control.Hold("left"); Input.Button("left", true); }
                     else { ushort vk = Input.Parse(Str(p, "key")); Control.Hold(vk); Input.Key(vk, true, false); } return true;
                 case "release": return Control.ReleaseAll();
                 case "invoke": return Bounded("invoke", Int(p, "timeoutMs", 1500), epoch, () => Uia.Invoke(Str(p, "element")));
@@ -1253,6 +1526,13 @@ namespace Slipstream
                         else
                         {
                             if (app == "" || app.IndexOf('"') >= 0) throw new HelperException("refused", "No such app.");
+                            if (app.StartsWith("apppath:"))
+                            {
+                                // GB-13: the path is looked up again here (never taken from the caller) and started with no arguments.
+                                string exe = Windows.AppPath(app.Substring(8)); if (exe == null) throw new HelperException("refused", "No such app.");
+                                Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
+                                return true;
+                            }
                             Process.Start(new ProcessStartInfo("explorer.exe", "\"shell:AppsFolder\\" + app + "\"") { UseShellExecute = false });
                         }
                         return true;

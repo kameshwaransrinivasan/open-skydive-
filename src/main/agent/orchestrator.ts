@@ -12,7 +12,7 @@ import { CHOICE_MAX_TOKENS, CHOICE_SYSTEM, CHOICE_TEMPERATURE, choiceBase, choic
 import { isWindowOf, pick } from '../windows/locate';
 import { checkExplanation, chosenButton, isTanglish, NEVER_PRESS, plainExplanation, type DialogInfo } from '../windows/dialogs';
 import { DIALOG_SYSTEM, dialogExplainText } from './prompt';
-import { hintBlock, resolve as resolveNext, type Resolution } from './resolve';
+import { hintBlock, parseIntent, resolve as resolveNext, type Resolution } from './resolve';
 import { actionChange, turnVideo, type LookMeta, type Scaler, type VideoSourceFrame } from './video';
 import type { ChatMessage, ImagePart } from '../providers/types';
 import { COMPARE_SETTINGS, expectedFromBounds, locateAndCompare, type Box, type FrameComparison, type Rect4, type Verdict } from './compare';
@@ -128,6 +128,8 @@ export class Orchestrator {
   private lastLook: LookMeta | null = null;
   /** When the last action finished: a frame taken before this is never planned on. */
   private actedAt = 0;
+  // GB-07: the pointer goes back where the person left it, after a finished task they did not touch.
+  private home: { x: number; y: number } | null = null;
   /** After-frames still being kept, and the actions whose result line gets the before/after change measured from the ring. */
   private afters: Promise<void>[] = []; private verify: { id: string; label: string; idx: number }[] = [];
   /** How many pictures each planning turn sent (the current one included), for tests and reports. In memory only. */
@@ -177,7 +179,8 @@ export class Orchestrator {
     // Early starts made for the words that begin this task stay in the ledger, so the plan sees them as done.
     const now = Date.now(); this.ledger.reset((r) => r.turn === 0 && r.state !== 'cancelled' && now - (r.startedAt ?? 0) < 120_000);
     this.segs = [this.segment(t, meta)];
-    this.task = t; this.startedAt = Date.now(); this.checks = 0; this.confirmed = false; this.results = []; this.fresh = 0; this.repeats.clear(); this.plans.reset(); this.observer?.reset(); this.lastLook = null; this.verify = []; this.takeover = false; this.asked = false; this.popupsTold.clear(); this.popupWordsUsed = -2; this.guide = isGuide(t); this.attached = attachments.slice(0, 3); this.log('user', t, undefined, m);
+    this.home = null; const asked = Date.now(); void this.desk.cursor?.().then((c) => { if (this.startedAt === asked) this.home = c; }, () => {});
+    this.task = t; this.startedAt = asked; this.checks = 0; this.confirmed = false; this.results = []; this.fresh = 0; this.repeats.clear(); this.plans.reset(); this.observer?.reset(); this.lastLook = null; this.verify = []; this.takeover = false; this.asked = false; this.popupsTold.clear(); this.popupWordsUsed = -2; this.guide = isGuide(t); this.attached = attachments.slice(0, 3); this.log('user', t, undefined, m);
     if (this.drawn.length) { this.drawn = []; this.desk.overlay({ drawings: [] }); }
     return this.start();
   }
@@ -301,6 +304,10 @@ export class Orchestrator {
         if (end === 'finished') return;
         if (end === 'asked') { this.asked = true; while (!run.aborted && this.asked) await this.sleep(60_000, run); continue; }
         idle = end === 'nothing' ? idle + 1 : 0;
+        // Skydive ends a task when the work is on the screen (L04). The 2B planner often keeps proposing steps that are
+        // already done instead of saying done: when the text the person asked for was typed and is SEEN in the window
+        // now (title or field text, never an unreadable field), the task is finished, not failed.
+        if (end === 'nothing' && idle >= 2) { const fin = (this.typedAndSeen(obs) ?? this.drewAndSeen()); if (fin) return this.finish('done', fin); }
         if (idle >= 3) return this.finish('failed', 'I’m not getting anywhere with this. Could you put it another way, or show me the first step?');
       } catch (e) {
         if (run.aborted) return;
@@ -529,7 +536,27 @@ export class Orchestrator {
       if (seen && this.results[v.idx]?.startsWith(v.label)) this.results[v.idx] += ` (screen before → after: ${seen})`;
     }
   }
-  private finish(state: 'done' | 'failed', text: string) { if (this.run?.signal.aborted) return; if (text) { this.log(state === 'failed' ? 'error' : 'answer', text, state === 'done'); this.hooks.answer(text); } this.desk.overlay({ cursor: { x: 0, y: 0, ms: 0, visible: false } }); this.set(state, state === 'done' ? 'Done' : 'Stopped'); }
+  private finish(state: 'done' | 'failed', text: string) { if (this.run?.signal.aborted) return; if (text) { this.log(state === 'failed' ? 'error' : 'answer', text, state === 'done'); this.hooks.answer(text); } this.desk.overlay({ cursor: { x: 0, y: 0, ms: 0, visible: false } }); this.set(state, state === 'done' ? 'Done' : 'Stopped'); this.returnPointer(state); }
+  private typedAndSeen(obs: Observation): string | null {
+    const norm = (s: string) => s.replace(/\s+/g, ' ').toLowerCase(), task = norm([this.task, ...this.updates].join(' '));
+    const done = this.ledger.records.filter((r) => r.state === 'done' && r.key?.startsWith('text:'));
+    if (!done.length || this.ledger.records.some((r) => r.state === 'running' || r.state === 'unknown')) return null;
+    for (const r of done) { const text = r.key!.split(':').slice(2).join(':'); if (!task.includes(text) || !textSeen(obs, text)) return null; }
+    return `Done: ${done.map((r) => r.target).join(', ')}. I can see it in “${obs.active?.title ?? 'the window'}”.`;
+  }
+  /** L05: a drawing task whose strokes all landed on the canvas and changed it. Says what was seen, nothing more. */
+  private drewAndSeen(): string | null {
+    if (parseIntent([this.task, ...this.updates].join(' ')).kind !== 'draw') return null;
+    const strokes = this.ledger.records.filter((r) => r.key?.startsWith('drag:'));
+    if (!strokes.length || this.ledger.records.some((r) => r.state === 'running' || r.state === 'unknown')) return null;
+    if (!strokes.every((r) => r.state === 'done' && r.detail === 'done, the screen changed')) return null;
+    return `Done: ${strokes.length === 1 ? 'one stroke' : `${strokes.length} strokes`} drawn, and the canvas changed where I drew.`;
+  }
+  private returnPointer(state: 'done' | 'failed') {
+    const home = this.home; this.home = null;
+    if (state !== 'done' || !home || this.actedAt <= this.startedAt || this.lastPerson >= this.startedAt) return;
+    void this.desk.act('move', this.desk.epoch, { x: home.x, y: home.y, speed: 50 }) /* back in one step, as Skydive does (L04) */.catch(() => {});
+  }
 
   private async plan(planner: Adapter, obs: Observation, o: RunOptions, turn: number, epoch: number, sig: AbortSignal, history: string[]): Promise<'more' | 'finished' | 'asked' | 'nothing'> {
     // A question about the person's own picture is answered from that picture alone: a small model given the screen as
@@ -572,7 +599,7 @@ export class Orchestrator {
         if (this.replan) break; // a follow-up came in during the last step: plan again with it
         const c = queue.shift();
         if (!c) { if (streamed) break; await new Promise<void>((ok) => { notify = ok; sig.addEventListener('abort', () => ok(), { once: true }); }); continue; }
-        if (++count > 14 || acted >= 6) break;
+        if (++count > (chosen ? 24 : 14) || acted >= (chosen ? 16 : 6)) break; // a checked resolver plan (drawing) may run longer
         if (stale && isAction(c) && c.op !== 'open' && c.op !== 'focus' && c.op !== 'go') break; // planned against a screen that no longer exists
         ran.push(c); const r = await this.execute(c, obs, o, epoch, sig);
         if (r.end) { result = r.end; break; }
@@ -588,6 +615,7 @@ export class Orchestrator {
     this.results.push(...replyFeedback({ commands: count, rejected: parser.rejected, duplicates: parser.duplicates, guard: guardStop, empty }));
     // The same plan again on an unchanged screen: say so once, then end the task instead of looping.
     const same = this.plans.note(ran, `${obs.active?.title ?? ''}|${obs.elements.map((e) => e.name).join(',')}`);
+    if (same >= 2) { const fin = (this.typedAndSeen(obs) ?? this.drewAndSeen()); if (fin) { this.finish('done', fin); return 'finished'; } }
     if (same >= 3) { this.finish('failed', 'Stopped: the same plan repeated three times with no change on screen.'); return 'finished'; }
     if (same === 2) this.results.push('You planned exactly the same steps again and the screen did not change. Do something different, ask, or fail.');
     if (this.guide && did) { this.finish('done', ''); return 'finished'; }
@@ -595,7 +623,7 @@ export class Orchestrator {
   }
 
   private point(t: Target, obs: Observation, space: 'pixels' | 'norm1000'): { x: number; y: number; rect?: [number, number, number, number] } {
-    if ('el' in t) { const e = obs.elements[t.el]; if (!e) throw new Error(`There is no control #${t.el}`); const [x, y, w, h] = e.rect; return { x: Math.round(x + w / 2), y: Math.round(y + h / 2), rect: e.rect }; }
+    if ('el' in t) { const e = obs.elements[t.el]; if (!e) throw new Error(`There is no control #${t.el}`); const [x, y, w, h] = e.rect, [u, v] = t.rel ?? [50, 50]; return { x: Math.round(x + (w * u) / 100), y: Math.round(y + (h * v) / 100), rect: e.rect }; }
     const f = obs.frame, [rx, ry, rw, rh] = f.region, u = t.x / (space === 'norm1000' ? 1000 : f.width), v = t.y / (space === 'norm1000' ? 1000 : f.height);
     if (u < 0 || v < 0 || u > 1 || v > 1) throw new Error(`${t.x} ${t.y} is outside the screenshot`);
     return { x: Math.round(rx + Math.min(u, 0.9995) * rw), y: Math.round(ry + Math.min(v, 0.9995) * rh) };
@@ -609,7 +637,9 @@ export class Orchestrator {
       case 'note': this.notes.push(c.text); return { did: true };
       case 'remember': { if (!this.hooks.remember) return fail('memory is turned off', false); if (!asksToRemember([this.task, ...this.updates].join(' '))) return fail('the person did not ask you to remember anything', false); const m = this.hooks.remember(c.text); this.log('note', m, !/not|off/i.test(m)); return { did: true }; }
       case 'answer': this.log('answer', c.text); this.hooks.answer(c.text); return { did: true };
-      case 'ask': this.log('answer', c.text); this.hooks.answer(c.text); this.set('paused', 'Waiting for your reply'); return { end: 'asked' };
+      case 'ask': { // the asked-for text is already there: no question needed (L04 comparison run 3: "Did you save?")
+        const fin = (this.typedAndSeen(obs) ?? this.drewAndSeen()); if (fin) { this.confirmed = true; this.finish('done', fin); return { end: 'finished' }; }
+        this.log('answer', c.text); this.hooks.answer(c.text); this.set('paused', 'Waiting for your reply'); return { end: 'asked' }; }
       case 'fail': this.finish('failed', c.text); return { end: 'finished' };
       case 'done': return this.done(c.text, obs, o, sig);
       case 'wait': await this.sleep(c.ms, sig); return { did: true };
@@ -620,7 +650,10 @@ export class Orchestrator {
     if (c.op === 'open' && isAddress(c.name)) { const url = webAddress(c.name); if (url) c = { op: 'go', url }; }
     // Dedup by key: what is done or running is never run again; a running duplicate is waited for, not repeated.
     const ref = c.op === 'open' ? c.name : c.op === 'go' ? c.url : c.op === 'focus' ? c.title : '';
-    let dkey = c.op === 'open' ? keys.open(c.name) : c.op === 'go' ? keys.nav(c.url) : c.op === 'focus' ? (() => { const w = pick(obs.windows, c.title); return w ? keys.focus(w.hwnd) : undefined; })() : undefined;
+    let dkey = c.op === 'open' ? keys.open(c.name) : c.op === 'go' ? keys.nav(c.url) : c.op === 'focus' ? (() => { const w = pick(obs.windows, c.title); return w ? keys.focus(w.hwnd) : undefined; })()
+      : (c.op === 'type' || c.op === 'set') && c.text.trim() && obs.active ? keys.text(obs.active.hwnd, c.text)
+      : c.op === 'drag' && 'el' in c.from && 'el' in c.to && c.from.rel && c.to.rel && obs.active ? keys.drag(obs.active.hwnd, c.from.rel, c.to.rel)
+      : c.op === 'click' && 'el' in c.at && c.at.rel && obs.active && /\bcanvas\b/i.test(obs.elements[c.at.el]?.name ?? '') ? keys.point(obs.active.hwnd, c.at.rel) : undefined;
     const label0 = describe(c, name);
     if (c.op === 'go' && !dkey) return fail('that is not a web address');
     if (dkey) {
@@ -629,7 +662,7 @@ export class Orchestrator {
       // An open counts as done while its app is in front, or while it is still starting (no window yet, under 15 s, and
       // nothing else done since). Once work happened elsewhere, opening it again is a switch back, which is fine.
       const since = had && this.ledger.records.some((r) => r !== had && r.state === 'done' && (r.startedAt ?? 0) >= (had!.endedAt ?? Infinity));
-      const there = !had ? false : c.op === 'open' ? (!!obs.active && isWindowOf(obs.active, c.name)) || (!since && ((app) => !obs.windows.some((w) => isWindowOf(w, app)))(c.name) && Date.now() - (had.endedAt ?? 0) < 15_000) : c.op === 'focus' ? obs.active?.hwnd === Number(dkey.slice(6)) : true;
+      const there = !had ? false : c.op === 'open' ? (!!obs.active && isWindowOf(obs.active, c.name)) || (!since && ((app) => !obs.windows.some((w) => isWindowOf(w, app)))(c.name) && Date.now() - (had.endedAt ?? 0) < 15_000) : c.op === 'focus' ? obs.active?.hwnd === Number(dkey.slice(6)) : c.op === 'type' || c.op === 'set' ? textStillThere(obs, c.text) : true;
       if (had && there) { this.results.push(`${label0}: already done (${had.id}). Do not do it again; do the next step.`); this.log('result', `${label0}: already done (${had.id})`, true); return {}; }
     }
     // Name what a coordinate click would hit, so the gate judges the control and not just numbers.
@@ -749,7 +782,8 @@ export class Orchestrator {
     this.resolved = null;
     try {
       const c = this.context, instruction = c?.current?.() || this.updates.at(-1) || this.task;
-      const r = resolveNext({ instruction, elements: obs.elements, active: obs.active, url: c?.app?.url, played: c?.played?.() ?? [], channel: c?.channelAsked?.(), visible: listed(obs.elements, LIST_MAX) }), hints = hintBlock(r);
+      const hw = obs.active?.hwnd, drawn = hw === undefined ? [] : this.ledger.records.filter((d) => d.state === 'done' && /^(?:drag|point):/.test(d.key ?? '') && d.key!.split(':')[1] === String(hw)).map((d) => { const p = d.key!.split(':'); return [p[0], ...p.slice(2)].join(':'); });
+      const r = resolveNext({ instruction, drawn, elements: obs.elements, active: obs.active, url: c?.app?.url, played: c?.played?.() ?? [], channel: c?.channelAsked?.(), visible: listed(obs.elements, LIST_MAX) }), hints = hintBlock(r);
       this.resolved = { r, instruction, hints };
       return hints;
     } catch { return ''; }
@@ -782,7 +816,7 @@ export class Orchestrator {
   /** Controls move between looking and clicking, so ask where this one is right now. */
   private async locate(t: Target, obs: Observation, space: 'pixels' | 'norm1000') {
     if (!('el' in t)) return this.point(t, obs, space); const e = obs.elements[t.el]; if (!e) throw new Error(`There is no control #${t.el}`);
-    const now = await this.desk.act<[number, number, number, number] | null>('rect', -1, { element: e.id }); const [x, y, w, h] = now ?? e.rect; return { x: Math.round(x + w / 2), y: Math.round(y + h / 2) };
+    const now = await this.desk.act<[number, number, number, number] | null>('rect', -1, { element: e.id }); const [x, y, w, h] = now ?? e.rect, [u, v] = t.rel ?? [50, 50]; return { x: Math.round(x + (w * u) / 100), y: Math.round(y + (h * v) / 100) };
   }
   /**
    * VERIFY: before "done" is accepted for work on the computer, Qwen3.5-2B looks at the screen once more and judges whether
@@ -793,6 +827,9 @@ export class Orchestrator {
     if (!this.guide && /refused|error|warning:|no open window|would not|not found/i.test(last) && !this.repeats.has('done')) { this.repeats.set('done', 1); this.results.push(`You wrote done, but the last step did not succeed (${last}). Check the screen, then fix it or write fail.`); return { stopTurn: true }; }
     const acted = this.session?.events.some((e) => e.kind === 'action' && e.at >= this.startedAt && !/^Point at|^Mark /.test(e.text));
     if (this.guide || this.pictureOnly || !acted || !this.planner) { this.finish('done', text || 'Done.'); return { end: 'finished' }; }
+    // Evidence first: every text the person asked to type is readable in the window now (title or field text). That is
+    // a confirmation from Windows itself, so the 2B model's YES/NO is not needed (L04: SPIDY said "could not confirm").
+    { const fin = (this.typedAndSeen(obs) ?? this.drewAndSeen()); if (fin) { this.confirmed = true; const lastId = this.ledger.records.at(-1)?.id; if (lastId) this.context?.setVerified?.(lastId, true, fin.includes('canvas') ? 'the canvas changed where SPIDY drew' : 'text seen in the window'); this.finish('done', fin); return { end: 'finished' }; } }
     // At most two checks a task. After that the task ends, and unless a check said YES the answer says it is not confirmed.
     if (this.checks >= 2) { this.finish('done', `${text || 'Done.'}${this.confirmed ? '' : ' (I could not confirm this on the screen; please check it.)'}`); return { end: 'finished' }; }
     this.checks++; this.set('thinking', 'Checking the result');
@@ -839,6 +876,25 @@ The person may write Tamil, Tanglish (Tamil in English letters) or English; answ
 }
 /** Whether the task asks about an attached picture rather than about the screen (English, Tamil, Tanglish). */
 export function aboutPicture(task: string) { return /\b(?:this|the|attached|these|my|indha|intha)\s+(?:screen\s?shot|picture|image|photo|pic|snap)s?\b|\b(?:screen\s?shot|picture|image|photo)\s+(?:la|le|il)\b|படத்தில்|படம்|போட்டோ|ஸ்கிரீன்ஷாட்/iu.test(task); }
+/**
+ * After the same text was typed into the same window: is it still there? Yes when a field's value or the window title
+ * (Windows 11 Notepad names a tab by its first line) contains it. When the focused field's value can be read and lacks
+ * the text (the person cleared it), typing again is allowed. When nothing can be read, it counts as still there: typing
+ * the same text twice is the worse mistake (measured: 8 repeats of "Hello World" in one Notepad task, 30 Dec).
+ */
+/** The text is visibly there: the window title or a (non-password) field's text contains it. No guessing. */
+export function textSeen(obs: { elements: { value?: string; password?: boolean }[]; active?: { title: string } | null }, text: string): boolean {
+  const want = text.trim().replace(/\s+/g, ' ').toLowerCase(), norm = (s: string) => s.replace(/\s+/g, ' ').toLowerCase(); if (!want) return false;
+  return (!!obs.active && norm(obs.active.title).includes(want)) || obs.elements.some((e) => !e.password && !!e.value && norm(e.value).includes(want));
+}
+export function textStillThere(obs: { elements: { value?: string; focused?: boolean; password?: boolean }[]; active?: { title: string } | null }, text: string): boolean {
+  const want = text.trim().replace(/\s+/g, ' ').toLowerCase(); if (!want) return false;
+  const norm = (s: string) => s.replace(/\s+/g, ' ').toLowerCase();
+  if (obs.active && norm(obs.active.title).includes(want)) return true;
+  if (obs.elements.some((e) => !e.password && e.value && norm(e.value).includes(want))) return true;
+  const focused = obs.elements.find((e) => e.focused && !e.password);
+  return !(focused && typeof focused.value === 'string');
+}
 const isSwitch = (key: string) => key.startsWith('{"op":"open"') || key.startsWith('{"op":"focus"');
 /** Whether a window belongs to the named app, not merely mentions it. */
 /** Window identification lives in windows/locate.ts (one implementation for the whole app); re-exported for callers here. */

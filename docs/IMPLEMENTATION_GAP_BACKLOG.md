@@ -1,0 +1,29 @@
+# Implementation Gap Backlog (Stage 2)
+
+Source: SKYDIVE_PARITY_MATRIX.md + Stage 1 evidence. Every item is an **independent SPIDY implementation** of observed behaviour. No OpenAI code, prompts or assets are copied. All items respect the constraints: Qwen3.5-2B only, local STT, Electron/React/TS + C# helper, no new models, Work/Sessions/Settings navigation, 82 IDs preserved.
+
+| ID | Priority | Feature IDs | Gap (confirmed from source) | Skydive evidence | Planned fix | Test |
+|---|---|---|---|---|---|---|
+| GB-04 | **P0 safety** | SAF-07, SAF-05, COL-07 | `RequirePoint` returns early when `bound==0` (`native/Helper.cs:1129`), and nothing stops an injected click, press or typing from landing on SPIDY's own panel/overlay. SPIDY could therefore answer its own risky-action confirmation. | Approval UI accepts only `IMO_HARDWARE` mouse input with no tag (D-12) | Helper: always know SPIDY's own PIDs. Refuse `act.click/drag/scroll/hold` whose point is over a SPIDY-owned window, and `act.type/press` while a SPIDY window is in front (`own_window` error). Main: accept `answerConfirmation` only if the helper reports the last button-down was **not** SPIDY-injected (hook records the last own vs person button-down time). | unit (resolver), integration: injected click on the panel is refused; person click accepted |
+| GB-01 | P1 | CMP-02, CMP-03, CMP-08 | `act.click` glides then presses without checking the physical cursor reached (x,y). `Button` does not verify press/release state. | `GetPhysicalCursorPos` polling, re-send with back-off 10→500 ms, `GetAsyncKeyState` button check (D-06) | Before button-down: read the cursor; if it is not within 1 px, re-send the move with back-off 10, 20, 40… ms up to 500 ms total; otherwise throw `pointer_not_at_target`. After button-up, poll `GetAsyncKeyState` (≤ 300 ms) and report `button_stuck` if still down. | integration desktop: click lands; a forced offset is corrected or reported |
+| GB-02 | P1 | CMP-01, SAF-04 | Delivery of SPIDY's own injected events is only watched by a 1.5 s watchdog; an action is reported done without the hook having seen it. | Per-action acknowledgement within 0.5 s (D-04, D-06) | `Input.Send` for own events: after `SendInput`, wait (≤ 500 ms) until the hook has seen it (`SeenOwn` signal via an event). If not seen: reinstall the hooks, throw `not_acknowledged` ("Windows did not confirm the input"). Keep the existing watchdog. | integration: normal action acknowledged; unit for the wait logic |
+| GB-05 | P1 | SCR-05, SAF-03, COL-07 | To verify: after person input (`personInput`) the next action must use a **fresh** observation, not the pre-takeover frame/tree. | "Waiting for a fresh picture after user input" (D-10) | Orchestrator: record `lastPerson`; an action planned from an observation older than `lastPerson` is refused and the turn re-observes. | unit orchestrator |
+| GB-06 | P2 | CTRL-04, CMP-04 | Held-key protection covers modifiers only (`NoPersonModifiers`), and only for `press`. | Snapshot of all held keys 1…0xFE at hook start (D-11) | Before `type`/`press`, refuse if the person holds any non-SPIDY key (scan 0x08…0xFE except mouse buttons); at session start release any key SPIDY still holds. | unit + integration `holdKey` |
+| GB-07 | P2 | CMP-02, COL-07 | SPIDY leaves the real cursor where the last action put it. | Pointer returned to its prior position after the task (L01) | Record the cursor at task start; at the end of a successful task, if the person has not moved the mouse since, glide back. Setting: on by default. | integration |
+| GB-03 | P3 | SAF-04 | Constant tag `0x534C5053` could be forged by other software to hide input from takeover detection. | Random per-event tags (D-03) | Random 32-bit tag per helper start (high byte fixed so it is recognisable in logs). | unit |
+| GB-08 | Stage 4 | VOI-08 | "Dey Spidy" fixed in recorded-audio replay (2/2), but **not** retested on the live microphone. The previous live FAIL stays open until the owner's real-mic retest. | — | Owner live retest (one step at a time) | owner physical |
+| GB-09 | Doc only | SCR-02 | Skydive streams continuous video to a remote model; SPIDY may not (no video model). | S-05 | No code. Record the difference by design in the parity matrix. | — |
+| GB-10 | Stage 4 | all | 32-case planner benchmark rerun (baseline 11/32; last report 30/32) | — | Rerun after Stage 3 | benchmark |
+
+Not adopted, by owner constraint or privacy: continuous cloud streaming, idle connected sessions, a remote model, a hidden real cursor (Magnification API), automatic reconnect.
+
+Status 2026-12-30: GB-04, GB-01, GB-02, GB-06, GB-07, GB-03 implemented; GB-05 already present (no change). See IMPLEMENTATION_REPORT.md.
+
+## Found in Stage 4
+| ID | Gap | Evidence | Priority |
+|---|---|---|---|
+| GB-13 | "Open Chrome"/"Open Edge" fails on this PC: no Start-menu entry, and SPIDY looks only there | E-R18; qwen-agent test 6, 30 Dec; App Paths registry has chrome.exe and msedge.exe | P2, **implemented** 30 Dec (helper lists Chrome/Edge from App Paths; qwen test 6 not re-run: PowerShell start-up hang) |
+| GB-14 | No drawing: no drag in the command menu, canvas not listed, no in-control points | L05b vs SPIDY Paint run 30 Dec (failed after 54 s) | P1, **fixed** 30 Dec (round 4) |
+| GB-15 | Swapped mouse buttons turn SPIDY's left click into a right click; no button-state check | D-06; SendInput semantics | P1, **fixed** 30 Dec (M1, M2) |
+| GB-12 | No check for target windows running above SPIDY (Skydive SKD-EXT-009) | Skydive strings "elevated window"; UIPI drops input silently | P1, **fixed** 30 Dec |
+| GB-11 | SPIDY started elevated cannot capture the screen (WGC access denied) and has no warning about it | supported-applications run 30 Dec 11:50 elevated 0/10 vs 12:04 normal 10/10 | P1, **fixed** 30 Dec: `src/main/windows/elevation.ts` checks the integrity level at startup and shows a warning |
