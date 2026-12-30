@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, screen, session as webSession, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, session as webSession, shell, Tray } from 'electron';
 import { electronScaler } from './agent/video-scale';
 import { ELEVATED_MESSAGE, isElevated } from './windows/elevation';
 import { join } from 'node:path';
@@ -59,6 +59,8 @@ async function start() {
   const panelHome = (d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())) => { const a = d.workArea, p = store.settings.panelPosition; return { x: Math.round(p === 'left' ? a.x + 12 : p === 'right' ? a.x + a.width - PANEL.width - 12 : a.x + (a.width - PANEL.width) / 2), y: a.y }; };
   panel = make('panel', { ...float, ...PANEL, title: `${NAME} panel` }); panel.setAlwaysOnTop(true, 'screen-saver'); panel.setContentProtection(true); panel.setIgnoreMouseEvents(true, { forward: true });
   panel.on('close', (e) => { if (!quitting) { e.preventDefault(); panel.hide(); } });
+  // The panel stepped aside for a step it covered: to the other side of the display it is on. It goes home when shown again.
+  const avoidPanel = async () => { if (!panel.isVisible()) return false; const b = panel.getBounds(), a = screen.getDisplayMatching(b).workArea; const right = a.x + a.width - b.width - 12, left = a.x + 12; panel.setPosition(b.x >= right - 4 ? left : right, b.y); return true; };
   const showPanel = () => { if (!panel.isVisible()) panel.setPosition(panelHome().x, panelHome().y); panel.show(); panel.focus(); send('focusInput', null, panel); };
   const togglePanel = () => { if (panel.isVisible()) hidePanel(); else showPanel(); };
   const hidePanel = () => { panel.hide(); };
@@ -111,6 +113,7 @@ async function start() {
   const observer = new VisualObserver(live.observerSource());
   live.drawingsNow = () => drawings;
   const agent: Orchestrator = new Orchestrator(live, {
+    avoid: () => avoidPanel(),
     planner: requirePlanner,
     options: async () => {
       const s = store.settings; let appHwnd: number | null = null;
@@ -316,6 +319,14 @@ async function start() {
   // ---- start
   nativeTheme.themeSource = store.settings.theme; await helper.start(); await captureReady; layoutOverlays(); refreshReady(); void isElevated().then((up) => { if (up) push({ error: ELEVATED_MESSAGE }); }); // GB-11
   screen.on('display-added', layoutOverlays); screen.on('display-removed', layoutOverlays); screen.on('display-metrics-changed', layoutOverlays);
+  // Window understanding (Skydive parity, REA 30 Dec: session-lock, sleep and display-layout checks). A running task pauses
+  // and sends nothing while the PC is locked or asleep, and looks again after the screen layout changes.
+  powerMonitor.on('lock-screen', () => agent.hold('the PC was locked.')); powerMonitor.on('unlock-screen', () => agent.release());
+  powerMonitor.on('suspend', () => agent.hold('the PC went to sleep.')); powerMonitor.on('resume', () => agent.release());
+  let layoutTimer: ReturnType<typeof setTimeout> | null = null;
+  const layoutChanged = () => { if (!agent.active) return; agent.hold('the screen layout changed.'); if (layoutTimer) clearTimeout(layoutTimer); layoutTimer = setTimeout(() => { layoutTimer = null; agent.release(); }, 2000); };
+  screen.on('display-added', layoutChanged); screen.on('display-removed', layoutChanged);
+  screen.on('display-metrics-changed', (_e, _d, changed) => { if (changed.some((c) => c === 'bounds' || c === 'scaleFactor' || c === 'rotation')) layoutChanged(); });
   if (!registerShortcut(store.settings.shortcut)) push({ error: `${store.settings.shortcut.replace('Control', 'Ctrl')} is already used by another app. Pick another shortcut in Settings.` });
   registerStop(store.settings.stopShortcut);
   setTimeout(() => void checkMainModel(), 2500);

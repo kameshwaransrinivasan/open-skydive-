@@ -132,3 +132,25 @@ test('Keep Focus: typing into SPIDY\'s own window is not a takeover; typing anyw
 });
 test('a held mouse button is let go on stop', async () => { const [x, y] = win.rect; await h.act('move', h.epoch, { x: x + 300, y: y + 300, speed: 4 }); await act('hold', { key: 'mouse' }); const r = await h.call('cancel', { reason: 'test' }); expect(r.released).toContain('mouse left'); await until((s) => expect(s.mouseDown).toBeFalsy()); });
 test('Esc twice is noticed; once is not', async () => { const esc = vi.fn(); h.on('esc_esc', esc); await h.call('test.person', { kind: 'keys', keys: 'esc' }); await new Promise((r) => setTimeout(r, 1200)); expect(esc).not.toHaveBeenCalled(); await h.call('test.person', { kind: 'holdKey', keys: 'esc' }); await new Promise((r) => setTimeout(r, 1200)); expect(esc).not.toHaveBeenCalled(); await h.call('test.person', { kind: 'keys', keys: 'esc' }); await new Promise((r) => setTimeout(r, 150)); await h.call('test.person', { kind: 'keys', keys: 'esc' }); await vi.waitFor(() => expect(esc).toHaveBeenCalledTimes(1), { timeout: 1000 }); });
+
+// Window understanding, Skydive parity (REA 30 Dec: GetGUIThreadInfo focus check while typing; "Input desktop unavailable").
+test('W2: typing stops when the cursor moves to another field mid-text; nothing spills into that field', async () => {
+  const name = find('Name', 'Edit'); await act('setValue', { element: name.id, text: '' }); await act('click', mid(name.rect));
+  await expect(act('type', { text: 'abhopXYZ', delayMs: 40 })).rejects.toMatchObject({ code: 'focus_changed', message: expect.stringMatching(/another field/) });
+  await until((s) => expect(s.name).toBe('abhop'));
+  expect(String(state().notes ?? '')).not.toContain('XYZ');
+});
+test('W1: on the lock screen or a UAC prompt no input is sent; a release still goes', async () => {
+  const before = state().applied ?? 0;
+  expect(await h.call('test.desktop', { name: 'Winlogon' })).toBe('Winlogon');
+  try {
+    await expect(act('click', mid(find('Apply').rect))).rejects.toMatchObject({ code: 'desktop_unavailable' });
+    await expect(act('press', { keys: 'ctrl+shift+k' })).rejects.toMatchObject({ code: 'desktop_unavailable' });
+    await expect(act('release')).resolves.toBeDefined();
+  } finally { expect(await h.call('test.desktop', { name: '' })).toBe('Default'); }
+  await new Promise((r) => setTimeout(r, 300)); expect(state().applied ?? 0).toBe(before);
+  expect(await h.call('desktop')).toBe('Default');
+});
+test('W5: every window says whether it hides itself from screen capture', async () => {
+  const w = (await h.call<WindowInfo[]>('windows')).find((x) => x.hwnd === win.hwnd)!; expect(w.captureHidden).toBe(false);
+});

@@ -142,3 +142,27 @@ Compared with Skydive's mouse (D-04…D-08 and L05b). SPIDY already had the move
   - planner benchmark **32/32 cases, 95/96 runs**. The one wrong run: "YouTube open pannu" on the Google page, where the resolver offered the right step `go "youtube.com"`, but the model answered "option 0" and typed instead. This is sampling variation, on a path this round did not change;
   - unit **493 passed**, 1 skipped; tsc 0.
 - **Still open:** undo after a drawing mistake; GB-08 "Dey Spidy" live retest and the rest of the microphone round (left for last, as agreed); SCR-02; the live helper-crash test; the unreproduced stop-latency failure.
+
+## Round 7 — window understanding, Skydive parity (30 Dec evening)
+
+Full comparison: `docs/WINDOW_UNDERSTANDING_COMPARISON.md`.
+- **What REA shows about Skydive:**
+  - it works from screen pictures only. There is no UI Automation or MSAA import, and no GUID or name for either anywhere in the file;
+  - capture uses Windows.Graphics.Capture, with the cursor left out of the picture;
+  - its window and focus checks use USER32 (`GetGUIThreadInfo`, `WindowFromPoint`, `GetCapture`, `SetWinEventHook`…);
+  - it pauses on the lock screen or a UAC prompt, on session lock, on sleep and on display changes;
+  - it knows which windows hide themselves from capture.
+- **Added to SPIDY:**
+  - W1: no input on the lock screen or a UAC prompt; the task waits for the normal desktop;
+  - W2: typing stops when the focused field changes;
+  - W3: a lock or sleep pauses the task;
+  - W4: a display change makes SPIDY pause and look again;
+  - W5: windows hidden from capture are reported, and the model is pointed to the control list;
+  - W6: SPIDY's panel steps aside when it covers a step;
+  - a politely reworded open ("could you bring up the Notepad app?") opens the app.
+- **Results:**
+  - real input **35/35**; qwen-agent **6/6**; apps **10/10**; Paint **2/2**;
+  - planner **32/32 cases, 95/96 runs**;
+  - unit **498**; tsc 0.
+  - The first run of the end-to-end suites failed 3 tests: Excel's cell editor, SPIDY's panel over a Paint fill point, and a model slip. All three were fixed and re-run.
+- **Not tested yet, needs you:** a real lock and unlock (Win+L) during a task; a real change of display scale or monitor.

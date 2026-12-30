@@ -33,6 +33,8 @@ class Fixture : Form
         var list = new ListBox { Name = "items", AccessibleName = "Items", Location = new Point(280, 135), Size = new Size(250, 110) }; for (int i = 1; i <= 80; i++) list.Items.Add("Item " + i);
         var poll = new Timer { Interval = 60 }; int top = 0; poll.Tick += (s, e) => { if (list.TopIndex != top) { top = list.TopIndex; Save("scrollTop", top); } }; poll.Start();
         var notes = new TextBox { Name = "notes", AccessibleName = "Notes", Location = new Point(20, 260), Size = new Size(510, 150), Multiline = true, AcceptsReturn = true }; notes.TextChanged += (s, e) => Save("notes", notes.Text);
+        // Auto-advance, as some forms do: "hop" in Name moves the cursor to Notes (the focused-control check while typing).
+        name.TextChanged += (s, e) => { if (name.Text.Contains("hop")) notes.Focus(); };
         KeyPreview = true; KeyDown += (s, e) => { if (e.Control && e.Shift && e.KeyCode == Keys.K) Save("shortcut", true); };
         Controls.AddRange(new Control[] { nameLabel, name, passLabel, pass, apply, send, check, pad, list, notes });
         Shown += (s, e) => { Activate(); Save("ready", true); };

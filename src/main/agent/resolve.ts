@@ -111,6 +111,9 @@ export function parseIntent(raw: string): Intent {
   m = /^(?:click|press|tap|select)\s+(?:on\s+)?(.+)$/i.exec(base) ?? /^(.+?)\s*(?:-?(?:a|ai|ah|ya|va))?\s+(?:click|press|tap|select|amukku|thattu)$/i.exec(base);
   if (m) { const role = kindRole(m[1]); return { kind: 'click', target: strip(m[1]), ...(role ? { role } : {}) }; }
   // "Chrome open pannu", "YouTube open pannu", "open Notepad", "<video title> play pannu"
+  // "I want to jot something down, could you bring up the Notepad app?": a known app asked for politely, after other words.
+  const polite = /(?:^|[,.;!?]\s*|\b(?:please|could you|can you|would you)\s+)(?:bring up|pull up|fire up|open|launch|start)\s+(?:the\s+|my\s+)?([\w .+-]{2,40}?)(?:\s+app)?\s*[?.!]*$/i.exec(base);
+  if (polite) { const a = named(strip(polite[1])); if (a.kind === 'open_app') return a; }
   m = new RegExp(`^(?:${OPEN_VERB}|go\\s+to)\\s+(?:the\\s+)?(.+?)(?:\\s+(?:app|website|site|page))?$`, 'iu').exec(base) ?? new RegExp(`^(.+?)(?:-?(?:a|ah|ai|ku|kku))?\\s*(?:${OPEN_VERB}|po|poo|ku\\s+po)$`, 'iu').exec(base);
   if (m) {
     // The Tanglish object ending ("YouTube-a open") is optional, so "Wikipedia open" also reads as "Wikipedi" + "-a": the

@@ -78,6 +78,8 @@ export interface Hooks {
   /** Qwen3.5-2B, the only model. There is no second model and no fallback. */
   planner(): Promise<Adapter>;
   options(): Promise<RunOptions>;
+  /** Move SPIDY's own panel out of the way of a step it covered (true when it moved). */
+  avoid?(): Promise<boolean>;
   state(s: RunState, status: string): void; answer(text: string): void; saved(s: Session): void;
   confirm(c: Confirmation, signal: AbortSignal): Promise<boolean>;
   /** Keep Focus: called before keys are sent, with the window they must reach; may wait while the person is typing to SPIDY. */
@@ -207,7 +209,7 @@ export class Orchestrator {
     if (!this.task || !this.session) return this.instruct(t, { ...meta, segment }, attachments);
     const m = { raw: meta.raw ?? (segment.raw !== t ? segment.raw : undefined), via: meta.via ?? (segment.source as TaskEvent['via']), ...(attachments.length ? { pictures: attachments.length } : {}) };
     this.keep(segment); this.fresh++; this.log('user', t, undefined, m); if (attachments.length) this.attached = [...this.attached, ...attachments].slice(-3);
-    if (this.guide && !isGuide(t)) this.guide = false; this.asked = false; this.takeover = false;
+    if (this.guide && !isGuide(t)) this.guide = false; this.asked = false; this.takeover = false; this.held = null; this.avoided = 0;
     let cut = false;
     if (mode === 'correct' && segment.cancels?.length) {
       for (const s of this.segs) if (segment.cancels.includes(s.id)) s.state = 'cancelled';
@@ -274,6 +276,24 @@ export class Orchestrator {
   personInput() { this.lastPerson = Date.now(); if (this.active && (['acting', 'thinking', 'observing'].includes(this.state) || this.takeover)) { this.takeover = true; this.turn?.abort(); } }
 
   private resumed = false; private pictureOnly = false;
+  /**
+   * A pause the person did not cause (Skydive's "Input desktop unavailable", session lock, sleep and display checks; REA,
+   * 30 Dec): the lock screen or a UAC prompt, the PC going to sleep, or the screen layout changing. The task waits, sends
+   * nothing, and goes on only when Windows' own input desktop is back; then it looks at the screen again.
+   */
+  private held: { why: string; event: boolean } | null = null; private avoided = 0;
+  hold(why: string, waitForEvent = true) { if (!this.active) return; this.held = { why, event: waitForEvent }; if (['acting', 'thinking', 'observing'].includes(this.state)) { this.takeover = true; this.turn?.abort(); } this.wake?.(); }
+  release() { if (this.held) { this.held.event = false; this.wake?.(); } }
+  private async pauseForHold(signal: AbortSignal) {
+    const why = this.held!.why; this.set('paused', `Paused: ${why} I’ll carry on when it is back.`); this.log('state', `Paused: ${why}`);
+    while (!signal.aborted && this.held) {
+      if (!this.held.event) { const d = await (this.desk.inputDesktop?.() ?? Promise.resolve('Default')); if (d === 'Default') this.held = null; }
+      if (this.held) await this.sleep(500, signal);
+    }
+    if (signal.aborted) return;
+    await this.sleep(800, signal); this.takeover = false; this.lastPerson = Date.now();
+    this.results.push(`The task was paused because ${why.replace(/\.$/, '')}. The screen may have changed: look at it again before acting.`);
+  }
   /** Manual resume, used when automatic resume is turned off (and by "continue"). Never overrides Stop. */
   resume() { if (this.active && this.takeover) { this.resumed = true; this.wake?.(); } }
   private async pauseForPerson(signal: AbortSignal, quiet: number, auto = true) {
@@ -293,7 +313,8 @@ export class Orchestrator {
       if (run.aborted) return;
       const o = await this.hooks.options(); if (run.aborted) return; // nothing is looked at after Stop
       if (n > (o.maxTurns ?? 40)) return this.finish('failed', 'This took more steps than allowed, so I stopped. Tell me how to go on.');
-      if (this.takeover) { await this.pauseForPerson(run, o.resumeAfterMs ?? 1500, o.autoResume !== false); if (run.aborted) return; }
+      if (this.held) { await this.pauseForHold(run); if (run.aborted) return; }
+      else if (this.takeover) { await this.pauseForPerson(run, o.resumeAfterMs ?? 1500, o.autoResume !== false); if (run.aborted) return; }
       this.turn = new AbortController(); this.replan = false; this.turnNo = n; const sig = AbortSignal.any([run, this.turn.signal]), epoch = this.desk.epoch, seen = this.fresh;
       try {
         this.set('observing', 'Looking at your screen');
@@ -783,6 +804,10 @@ export class Orchestrator {
     } catch (e) {
       if (sig.aborted || this.takeover || e instanceof Interrupted) throw new Interrupted();
       if ((e as { code?: string }).code === 'cancelled') { this.takeover = true; this.lastPerson ||= Date.now(); throw new Interrupted(); }
+      // SPIDY's own panel covers the spot (Skydive keeps its controls out of the picture): it moves aside and the step is
+      // tried again on the next look, at most 3 times a task.
+      if ((e as { code?: string }).code === 'own_window' && this.hooks.avoid && this.avoided < 3 && (c.op === 'click' || c.op === 'drag' || c.op === 'scroll')) { this.avoided++; await this.hooks.avoid().catch(() => false); fail('not done yet: SPIDY\'s panel was in the way, so it moved aside. Do this step again', true); return { stale: true, stopTurn: true }; }
+      if ((e as { code?: string }).code === 'desktop_unavailable') { this.repeats.set(key, tried); this.held = { why: 'Windows is showing the lock screen or a secure prompt.', event: false }; this.takeover = true; fail('not sent: Windows is showing the lock screen or a secure prompt; the task waits until it is gone'); throw new Interrupted(); }
       // Windows did not answer in time: the step may or may not have happened. Never report it as done; look again first.
       if ((e as { code?: string }).code === 'timeout') { this.repeats.set(key, tried + 1); fail('the outcome is unknown: Windows did not answer in time. Look at the screen before doing anything else'); return { stale: true, stopTurn: true }; }
       this.repeats.set(key, tried + 1); return fail((e as Error).message);

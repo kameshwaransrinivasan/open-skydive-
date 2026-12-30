@@ -420,3 +420,17 @@ test('"Open Notepad and type Hello World.": open Notepad first, then type exactl
   const np = win('spidy-test.txt - Notepad', 'notepad'), doc = e('Document', 'Text editor', { focused: true });
   expect(resolve({ instruction: 'Open Notepad and type Hello World.', elements: [doc], active: np }).candidates[0].line).toBe('type "Hello World"');
 });
+
+// Skydive imports GetWindowDisplayAffinity (REA, 30 Dec): a window hidden from capture shows black in every picture.
+test('a window that hides itself from screen pictures is named so; the model is sent to its control list', () => {
+  const hidden = { ...win('Vault - Password Safe', 'safe'), captureHidden: true };
+  const frame = { at: Date.now(), jpeg: null, width: 1366, height: 768, region: [0, 0, 1366, 768] as [number, number, number, number], signature: [], marked: [] };
+  const p = turnPrompt({ task: 'x', updates: [], turn: 1, frame, windows: [], active: hidden, elements: [e('Button', 'OK')], truncated: false, results: [], notes: [], history: [], compact: true });
+  expect(p).toMatch(/hides itself from screen pictures/);
+  expect(turnPrompt({ task: 'x', updates: [], turn: 1, frame, windows: [], active: win('A'), elements: [e('Button', 'OK')], truncated: false, results: [], notes: [], history: [], compact: true })).not.toMatch(/hides itself/);
+});
+
+test('a known app asked for politely after other words opens it ("could you bring up the Notepad app?")', () => {
+  expect(parseIntent('I want to jot something down, could you bring up the Notepad app?')).toMatchObject({ kind: 'open_app', app: 'Notepad' });
+  expect(parseIntent('could you please open the settings page for my account?').kind).not.toBe('open_app');
+});
