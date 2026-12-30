@@ -80,6 +80,7 @@ export function listed(elements: UiElement[], max: number): number[] {
     // Named links and list items (video titles, channels, search results) are what web tasks act on: rank them with the
     // buttons. Controls with no name can only be told apart by position, so they come after every named one.
     if (!named) return e.role === 'Edit' || e.role === 'Document' ? 1 : 6;
+    if (/\bcanvas\b/i.test(e.name)) return 1; // a drawing surface: drags land on it (#N@x,y)
     return PRIORITY[e.role] ?? 4;
   };
   return elements.map((e, i) => ({ e, i, r: rank(e) })).sort((a, b) => (a.e.focused ? -1 : 0) - (b.e.focused ? -1 : 0) || a.r - b.r || a.i - b.i).slice(0, max).map(({ i }) => i).sort((a, b) => a - b);

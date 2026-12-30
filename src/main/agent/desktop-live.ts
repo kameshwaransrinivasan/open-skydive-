@@ -94,6 +94,7 @@ export class LiveDesktop implements Desktop {
     } finally { this.following = false; }
   }
   focused() { return this.helper.call('focused'); }
+  async cursor() { const r = await this.helper.call<number[]>('cursor').catch(() => null); return Array.isArray(r) && r.length === 2 ? { x: r[0], y: r[1] } : null; }
   /** One window by handle, listed or not (windows/locate.ts checkWindow): null when the handle no longer names a window. */
   window(hwnd: number): Promise<WindowInfo | null> { return this.helper.call<WindowInfo | null>('window', { hwnd }).catch(() => null); }
   async windows(): Promise<WindowInfo[]> { const own = new Set(this.ownPids()); return (await this.helper.call<WindowInfo[]>('windows')).filter((w) => !(own.has(w.pid) && OWN_TITLE.test(w.title))); }

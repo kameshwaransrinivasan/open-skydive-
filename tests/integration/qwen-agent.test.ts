@@ -38,7 +38,7 @@ const tempInFront = () => new RegExp(`^\\*?${TMP.replace('.', '\\.')}\\b`, 'i').
 const openTemp = async () => {
   writeFileSync(tmpTxt, ''); await vi.waitFor(() => { if (notepadPids().some((p) => !before.includes(p))) throw new Error('an earlier test Notepad is still closing'); }, { timeout: 10_000 }).catch(() => {});
   for (let attempt = 0; attempt < 2; attempt++) {
-    execFileSync('cmd', ['/c', 'start', '', 'notepad.exe', tmpTxt]);
+    execFileSync('cmd', ['/c', 'start', '', 'notepad.exe', tmpTxt], { stdio: 'ignore', timeout: 15_000 }); // ignore: Notepad's stub inherits pipes and would block
     if (await vi.waitFor(() => { if (!tempInFront()) throw new Error(`front tab: ${notepadTitle()}`); }, { timeout: 8000, interval: 400 }).then(() => true, () => false)) { await new Promise((r) => setTimeout(r, 800)); return; }
   }
   throw new Error(`Notepad did not show the test file in front (front tab: "${notepadTitle()}"), so nothing is typed`);

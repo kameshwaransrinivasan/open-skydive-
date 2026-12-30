@@ -309,3 +309,75 @@ test('the kind of control named ("Shorts tab") is preferred over links of the sa
   expect(resolve({ instruction: 'Shorts click pannu', elements: els, active: win('AI with Thiru - YouTube - Google Chrome') }).candidates.length).toBe(3); // no kind named: all three
   expect(resolve({ instruction: 'click the Sign in button', elements: els, active: win('YouTube - Google Chrome') }).candidates.map((c) => c.line)).toEqual(['click #3']);
 });
+
+// Skydive L05 (30 Dec): told "draw a home", Skydive drew it in Paint with one straight drag per shape. SPIDY's resolver now
+// offers the same: the shape tool, then drags at points inside the canvas (#N@x,y, percent of the canvas).
+test('draw intent: shapes in English and Tanglish, inside a longer task', () => {
+  expect(parseIntent('Open Paint and draw a rectangle')).toMatchObject({ kind: 'draw', target: 'rectangle' });
+  expect(parseIntent('draw a home')).toMatchObject({ kind: 'draw', target: 'house' });
+  expect(parseIntent('draw a big circle')).toMatchObject({ kind: 'draw', target: 'circle' });
+  expect(parseIntent('oru veedu varai')).toMatchObject({ kind: 'draw', target: 'house' });
+  expect(parseIntent('square draw pannu')).toMatchObject({ kind: 'draw', target: 'rectangle' });
+  expect(parseIntent('open the drawing folder')).not.toMatchObject({ kind: 'draw' });
+});
+test('#N@x,y targets a point inside a control', () => {
+  expect(parseLine('drag #5@30,25 #5@70,75')).toEqual({ op: 'drag', from: { el: 5, rel: [30, 25] }, to: { el: 5, rel: [70, 75] } });
+  expect(parseLine('click #5@10,90')).toMatchObject({ op: 'click', at: { el: 5, rel: [10, 90] } });
+  expect(parseLine('click #5')).toMatchObject({ op: 'click', at: { el: 5 } });
+  expect(parseLine('drag #5@130,25 #5@70,75')).toMatchObject({ from: { el: 5, rel: [100, 25] } });
+});
+test('draw in Paint: tool click, drags on the canvas, done; nothing without a canvas', () => {
+  const paint = win('Untitled - Paint', 'mspaint'), canvas = e('Group', 'Using Brush tool on Canvas', { rect: [270, 313, 900, 450] });
+  const els = [e('Button', 'Brushes'), e('ListItem', 'Line'), e('ListItem', 'Oval'), e('ListItem', 'Rectangle'), e('ListItem', 'Triangle'), e('ListItem', 'Right triangle'), canvas];
+  const c = els.indexOf(canvas);
+  const r = resolve({ instruction: 'draw a rectangle', elements: els, active: paint });
+  expect(r.candidates[0].line).toBe(`click #3\ndrag #${c}@30,25 #${c}@70,75\ndone "Drew a rectangle"`);
+  const h = resolve({ instruction: 'Open Paint and draw a home', elements: els, active: paint }).candidates[0].line.split('\n');
+  expect(h[0]).toBe('click #3'); expect(h[3]).toBe('click #4'); expect(h.filter((l) => l.startsWith('drag')).length).toBe(3); expect(h.at(-1)).toMatch(/^done/);
+  expect(h.filter((l) => !l.startsWith('done')).length).toBeLessThanOrEqual(5); // fits in one turn (at most 6 actions)
+  expect(resolve({ instruction: 'draw a circle', elements: els, active: paint }).candidates[0].line).toMatch(/^click #2\n/);
+  expect(resolve({ instruction: 'draw a rectangle', elements: els.slice(0, -1), active: paint }).candidates).toEqual([]);
+});
+test('"Open Paint and draw …" offers opening Paint while no canvas is on screen', () => {
+  expect(parseIntent('Open Paint and draw a rectangle')).toMatchObject({ kind: 'draw', target: 'rectangle', app: 'Paint' });
+  const r = resolve({ instruction: 'Open Paint and draw a rectangle', elements: [e('Button', 'Start')], active: win('Desktop', 'explorer') });
+  expect(r.candidates[0].line).toBe('open "Paint"');
+  expect(resolve({ instruction: 'Open Paint and draw a rectangle', elements: [e('Button', 'File')], active: win('Untitled - Paint', 'mspaint') }).candidates).toEqual([]);
+});
+test('house strokes: no stroke starts inside a shape drawn before it (Paint would move that shape)', () => {
+  const canvas = e('Group', 'Using Brush tool on Canvas', { rect: [270, 313, 900, 450] }), els = [e('ListItem', 'Rectangle'), e('ListItem', 'Triangle'), canvas];
+  const drags = resolve({ instruction: 'draw a home', elements: els, active: win('Untitled - Paint', 'mspaint') }).candidates[0].line.split('\n').filter((l) => l.startsWith('drag'))
+    .map((l) => [...l.matchAll(/@(\d+),(\d+)/g)].map((m) => [+m[1], +m[2]]));
+  drags.forEach(([[x, y]], i) => drags.slice(0, i).forEach(([[a, b], [c, d]]) => expect(x >= Math.min(a, c) && x <= Math.max(a, c) && y >= Math.min(b, d) && y <= Math.max(b, d)).toBe(false)));
+});
+
+// The full house (drawing.ts): outline and palette fills, continued across turns from what is already drawn.
+test('house scene: Paint rules hold, each turn ≤16 actions, it continues from the drawn strokes and ends with done', () => {
+  const colours = ['Black', 'Light yellow', 'Dark red', 'Blue-grey', 'Brown', 'Gold', 'Yellow', 'Green', 'Lime', 'Light turquoise'];
+  const tools = ['Rectangle', 'Triangle', 'Line', 'Oval', 'Fill'];
+  const canvas = e('Group', 'Using Brush tool on Canvas', { rect: [510, 383, 900, 450] });
+  const els = [...tools.map((t) => e('Button', t)), e('Button', 'Shape fill'), e('RadioButton', 'Colour 1: Black'), ...colours.map((c) => e('ListItem', c)), canvas];
+  const c = els.indexOf(canvas), name = (l: string) => els[+/#(\d+)/.exec(l)![1]].name;
+  const drawn: string[] = []; let turns = 0, all: string[] = [];
+  for (; turns < 12; turns++) {
+    const lines = resolve({ instruction: 'draw a home', elements: els, active: win('Untitled - Paint', 'mspaint'), drawn }).candidates[0].line.split('\n');
+    const acts = lines.filter((l) => !l.startsWith('done')); expect(acts.length).toBeLessThanOrEqual(16);
+    all.push(...acts);
+    for (const l of acts) { const m = [...l.matchAll(new RegExp(`#${c}@([\\d.]+),([\\d.]+)`, 'g'))].map((x) => `${x[1]},${x[2]}`); if (m.length === 2) drawn.push(`drag:${m[0]}:${m[1]}`); else if (m.length === 1) drawn.push(`point:${m[0]}`); }
+    if (lines.at(-1)!.startsWith('done')) break;
+  }
+  expect(turns).toBeLessThanOrEqual(6);
+  expect(all.filter((l) => l.startsWith('drag')).length).toBe(21); expect(all.filter((l) => /@/.test(l) && l.startsWith('click')).length).toBe(14);
+  // a colour click right after a shape was drawn would recolour it: every colour click follows a tool click, a fill, or nothing
+  all.forEach((l, i) => { if (l.startsWith('click') && !l.includes('@') && colours.includes(name(l)) && name(l) !== 'Black') expect(name(all[i - 1] ?? 'click #0') === 'Fill' || /@/.test(all[i - 1]) && all[i - 1].startsWith('click')).toBe(true); });
+  // no stroke starts inside the selection box of the stroke just before it (no Fill click in between)
+  let prev: number[] | null = null;
+  for (const l of all) {
+    if (l.startsWith('click') && !l.includes('@') && name(l) === 'Fill') prev = null;
+    if (!l.startsWith('drag')) continue;
+    const [x1, y1, x2, y2] = [...l.matchAll(/@([\d.]+),([\d.]+)/g)].flatMap((m) => [+m[1], +m[2]]);
+    if (prev) { const [a, b, cc, d] = prev; expect(x1 >= Math.min(a, cc) - 1 && x1 <= Math.max(a, cc) + 1 && y1 >= Math.min(b, d) - 1 && y1 <= Math.max(b, d) + 1).toBe(false); }
+    prev = [x1, y1, x2, y2];
+  }
+  expect(resolve({ instruction: 'draw a home', elements: els, active: win('Untitled - Paint', 'mspaint'), drawn }).candidates[0].line).toMatch(/^done/);
+});

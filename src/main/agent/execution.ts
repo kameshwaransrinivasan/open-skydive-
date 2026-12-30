@@ -38,6 +38,12 @@ export const keys = {
   open: (app: string) => `open:app:${appName(app)}`,
   nav: (address: string) => { const k = addressKey(address); return k ? `nav:${k}` : undefined; },
   focus: (hwnd: number) => `focus:${hwnd}`,
+  /** Text typed (or filled) into one window. Skydive-like progress tracking (L04): the same text is not typed twice. */
+  text: (hwnd: number, text: string) => `text:${hwnd}:${text.trim().replace(/\s+/g, ' ').toLowerCase().slice(0, 200)}`,
+  /** One stroke on a canvas, by its two points in percent of the canvas (L05): a drawn shape is not drawn again. */
+  drag: (hwnd: number, from: [number, number], to: [number, number]) => `drag:${hwnd}:${from.join(',')}:${to.join(',')}`,
+  /** One click at a point of a canvas (a fill), by percent of the canvas: not clicked twice. */
+  point: (hwnd: number, at: [number, number]) => `point:${hwnd}:${at.join(',')}`,
 };
 
 export class ClosedError extends Error { code = 'closed'; constructor() { super('Dispatch is closed after Stop. A new instruction opens it again.'); } }

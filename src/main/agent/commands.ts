@@ -5,7 +5,8 @@
 import type { Drawing } from '../../shared/types';
 import { clearMarks } from '../../shared/marks';
 
-export type Target = { el: number } | { x: number; y: number };
+/** `rel`: a point inside the control in percent of its width and height (`#12@25,30`), for canvases, sliders and maps. */
+export type Target = { el: number; rel?: [number, number] } | { x: number; y: number };
 /** What `clear` removes: pointers (kind 'pointer'), notes (kind 'label'), drawings (every other kind) or all of them. */
 export type ClearWhat = 'all' | 'drawings' | 'pointers' | 'notes';
 export type Command =
@@ -36,13 +37,13 @@ function colours(words: string[]): Colours {
   return out;
 }
 const PLACEHOLDERS = new Set(['window title', 'new text', 'text', 'label', 'note', 'status', 'question', 'sentence', 'summary', 'reason', 'preference', 'your answer']);
-type Tok = { s: string } | { n: number; raw: string } | { id: number } | { w: string };
+type Tok = { s: string } | { n: number; raw: string } | { id: number; rel?: [number, number] } | { w: string };
 function lex(line: string): Tok[] | null {
-  const out: Tok[] = []; const re = /\s*(?:"((?:[^"\\]|\\.)*)"|#(\d+)|(-?\d+(?:\.\d+)?)(?=[\s,]|$)|([^\s",]+))[\s,]*/y; let i = 0;
+  const out: Tok[] = []; const re = /\s*(?:"((?:[^"\\]|\\.)*)"|#(\d+)(?:@(\d{1,3}(?:\.\d+)?)[,/](\d{1,3}(?:\.\d+)?))?|(-?\d+(?:\.\d+)?)(?=[\s,]|$)|([^\s",]+))[\s,]*/y; let i = 0;
   while (i < line.length) {
     re.lastIndex = i; const m = re.exec(line); if (!m) return null; i = re.lastIndex;
     if (m[1] !== undefined) out.push({ s: m[1].replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : c)) });
-    else if (m[2]) out.push({ id: +m[2] }); else if (m[3]) out.push({ n: +m[3], raw: m[3] }); else out.push({ w: m[4] });
+    else if (m[2]) out.push(m[3] !== undefined ? { id: +m[2], rel: [Math.min(100, +m[3]), Math.min(100, +m[4])] } : { id: +m[2] }); else if (m[5]) out.push({ n: +m[5], raw: m[5] }); else out.push({ w: m[6] });
   }
   return out;
 }
@@ -55,8 +56,8 @@ export function parseLine(raw: string): Command | null {
   const t = lex(rest); if (!t) return null;
   // On a drawing, six digits (`123456`) are a hex colour, not a coordinate: no screen is 100,000 pixels wide.
   const hexDigits = (x: Tok) => DRAW_OPS.has(op) && 'raw' in x && /^\d{6}$/.test(x.raw);
-  const strs = t.flatMap((x) => ('s' in x ? [x.s] : [])), nums = t.flatMap((x) => ('n' in x && !hexDigits(x) ? [x.n] : [])), ids = t.flatMap((x) => ('id' in x ? [x.id] : [])), words = t.flatMap((x) => ('w' in x ? [x.w] : 'raw' in x && hexDigits(x) ? [x.raw] : []));
-  const pt = (i = 0): Target | null => (ids.length > i ? { el: ids[i] } : nums.length >= i * 2 + 2 ? { x: nums[i * 2], y: nums[i * 2 + 1] } : null);
+  const strs = t.flatMap((x) => ('s' in x ? [x.s] : [])), nums = t.flatMap((x) => ('n' in x && !hexDigits(x) ? [x.n] : [])), ids = t.flatMap((x) => ('id' in x ? [x.id] : [])), rels = t.flatMap((x) => ('id' in x ? [x.rel] : [])), words = t.flatMap((x) => ('w' in x ? [x.w] : 'raw' in x && hexDigits(x) ? [x.raw] : []));
+  const pt = (i = 0): Target | null => (ids.length > i ? (rels[i] ? { el: ids[i], rel: rels[i]! } : { el: ids[i] }) : nums.length >= i * 2 + 2 ? { x: nums[i * 2], y: nums[i * 2 + 1] } : null);
   const text = strs[0] ?? (rest.startsWith('"') ? rest.slice(1) : rest), label = strs[0];
   // A small model can copy the command menu itself ("focus \"Window title\"", "done \"summary\""). Such a line is not a command.
   if (strs.some((x) => PLACEHOLDERS.has(x.trim().toLowerCase())) || /^(?:x y|#n|n)$/i.test(rest.trim())) return null;
@@ -180,7 +181,7 @@ export const DRAWS = new Set(['box', 'circle', 'arrow', 'label', 'step', 'pointe
 export const TALKS = new Set(['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail']);
 export const isAction = (c: Command) => !DRAWS.has(c.op) && !TALKS.has(c.op) && c.op !== 'wait';
 export function describe(c: Command, name?: (el: number) => string): string {
-  const at = (t: Target | null) => (!t ? '' : 'el' in t ? `“${name?.(t.el) || `#${t.el}`}”` : `(${Math.round(t.x)}, ${Math.round(t.y)})`), short = (s: string) => (s.length > 60 ? s.slice(0, 60) + '…' : s).replace(/\n/g, ' ⏎ ');
+  const at = (t: Target | null) => (!t ? '' : 'el' in t ? `“${name?.(t.el) || `#${t.el}`}”${t.rel ? ` at ${t.rel[0]}%,${t.rel[1]}%` : ''}` : `(${Math.round(t.x)}, ${Math.round(t.y)})`), short = (s: string) => (s.length > 60 ? s.slice(0, 60) + '…' : s).replace(/\n/g, ' ⏎ ');
   switch (c.op) {
     case 'open': return `Open ${c.name}`; case 'focus': return `Switch to ${c.title}`; case 'go': return `Go to ${c.url.replace(/^https:\/\//, '').replace(/\/$/, '')}`;
     case 'click': return `${c.count > 1 ? 'Double-click' : c.button === 'right' ? 'Right-click' : 'Click'} ${at(c.at)}`;

@@ -24,8 +24,9 @@ import type { UiElement, WindowInfo } from '../../shared/types';
 import { parseLine } from './commands';
 import { stripWake } from '../spidy/language';
 import { EARLY_APPS, EARLY_SITES } from '../voice/intent';
+import { HOUSE, sceneCommands } from './drawing';
 
-export type IntentKind = 'open_app' | 'go_site' | 'channel' | 'latest_video' | 'another_video' | 'nth_result' | 'play_named' | 'search' | 'click' | 'type' | 'cell' | 'scroll' | 'save' | 'question' | 'unknown';
+export type IntentKind = 'open_app' | 'go_site' | 'channel' | 'latest_video' | 'another_video' | 'nth_result' | 'play_named' | 'search' | 'click' | 'type' | 'cell' | 'scroll' | 'save' | 'question' | 'draw' | 'unknown';
 export interface Intent { kind: IntentKind; target?: string; text?: string; dir?: 'up' | 'down'; site?: string; app?: string;
   /** nth_result: 1-based position, and what kind of result is counted. */ n?: number; of?: 'video' | 'channel' | 'any';
   /** click: the person said "open" (a file or folder in a list opens with a double click). */ open?: boolean;
@@ -45,6 +46,8 @@ export interface ResolveInput {
   active: WindowInfo | null;
   /** The page address when known (TaskContext.app.url). */
   url?: string;
+  /** Canvas strokes and fill clicks already done in this window in this task (ledger keys without the window). */
+  drawn?: string[];
   /** Video titles already played in this task (TaskContext.played()). */
   played?: string[];
   /** The channel named earlier in this task, for "last video" and "vera video" on its pages. */
@@ -67,9 +70,14 @@ const ORDINAL: Record<string, number> = { first: 1, '1st': 1, mudhal: 1, modhal:
 const NTH = new RegExp(`(?:^|\\s)(${Object.keys(ORDINAL).join('|')}|[1-9](?:st|nd|rd|th)?)\\s+(?:search\\s+)?(result|video|channel|link)s?\\b`, 'i');
 const strip = (s: string) => s.replace(/^(?:the|a|an|my|on|that|this|andha|indha)\s+/i, '').replace(/\s+(?:button|link|tab|option|menu|icon|section|heading|file|folder|item|entry|la|le|il|mela|mel)$/i, '').replace(/^["“']|["”']$/g, '').trim();
 
+const DRAW = /\b(?:draw|paint|sketch|make|varai|varaiyu|varainthu)\s+(?:me\s+)?(?:a|an|one|oru)?\s*(?:simple\s+|small\s+|big\s+|chinna\s+|periya\s+)?(rectangle|square|box|circle|oval|ellipse|line|triangle|house|home|veedu)\b|\b(?:oru\s+)?(rectangle|square|circle|oval|triangle|line|house|veedu)\s+(?:varai|varaiyu|draw\s+pannu)\b/i;
+const SHAPE: Record<string, string> = { square: 'rectangle', box: 'rectangle', oval: 'circle', ellipse: 'circle', home: 'house', veedu: 'house' };
 export function parseIntent(raw: string): Intent {
   const t = clean(raw), low = t.toLowerCase(), base = t.replace(POLITE, '').trim();
   if (!t) return { kind: 'unknown' };
+  // "draw a rectangle", "Open Paint and draw a house", "oru circle varai": a shape on a drawing canvas (Skydive L05 parity).
+  const dr = DRAW.exec(low), shape = dr && (dr[1] ?? dr[2]);
+  if (shape) { const o = /^(?:open|start|launch)\s+(.+?)\s*(?:,|\band\b|\bthen\b)/i.exec(base), app = o ? named(strip(o[1])).app : undefined; return { kind: 'draw', target: SHAPE[shape] ?? shape, ...(app ? { app } : {}) }; }
   // "first result open pannu", "open the second video", "rendavathu video play pannu", "3rd result click pannu"
   const nth = NTH.exec(low);
   if (nth) { const n = ORDINAL[nth[1]] ?? (Number.parseInt(nth[1], 10) || 1); return { kind: 'nth_result', n, of: /channel/.test(nth[2]) ? 'channel' : /video/.test(nth[2]) ? 'video' : 'any' }; }
@@ -425,6 +433,36 @@ export function resolve(x: ResolveInput): Resolution {
     }
     case 'scroll': add(`scroll ${intent.dir ?? 'down'} 5`, 'scroll the page', 0.9); break;
     case 'save': add('press ctrl+s', 'Ctrl+S saves in this app', 0.9); break;
+    case 'draw': {
+      // A drawing app's canvas (Paint: Group "Using Brush tool on Canvas") and its shape tools. Points are percent of the
+      // canvas (#N@x,y), so the drawing lands inside it whatever the window size. Each shape is one drag, as Skydive draws.
+      const canvas = els.map((e, i) => ({ e, i })).filter(({ e, i }) => offer.has(i) && usable(e) && /\bcanvas\b/i.test(e.name)).sort((a, b) => b.e.rect[2] * b.e.rect[3] - a.e.rect[2] * a.e.rect[3])[0]?.i;
+      if (canvas === undefined) {
+        // "Open Paint and draw …" before Paint is in front: open it first (the drawing is offered on the next look).
+        const app = intent.app, front = !!app && !!x.active && (new RegExp(`\\b${app.split(' ')[0]}\\b`, 'i').test(x.active.title) || x.active.process.toLowerCase().includes(app.toLowerCase().split(' ')[0]));
+        if (app && !front) add(`open "${app}"`, `${app} is an app; the drawing comes after it opens`, 0.95);
+        break;
+      }
+      const tool = (name: string) => best(name, /^(?:Button|ListItem|RadioButton|MenuItem|CheckBox)$/, 0.95)[0]?.i;
+      const T: Record<string, string> = { rectangle: 'Rectangle', circle: 'Oval', line: 'Line', triangle: 'Triangle' };
+      const c = `#${canvas}`, d = (x1: number, y1: number, x2: number, y2: number) => `drag ${c}@${x1},${y1} ${c}@${x2},${y2}`;
+      if (intent.target === 'house') {
+        // The full scene (outline, then palette fills), continued across turns from what is already drawn (drawing.ts).
+        const exact = (name: string, kind: 'tool' | 'colour') => { const roles = kind === 'colour' ? /^ListItem$/ : /^(?:Button|ListItem|RadioButton)$/;
+          const hits = els.map((e, i) => ({ e, i })).filter(({ e, i }) => offer.has(i) && usable(e) && roles.test(e.role) && e.name.trim().toLowerCase() === name.toLowerCase());
+          return (hits.find((h) => h.e.role === 'Button') ?? hits[0])?.i; };
+        const plan = sceneCommands(HOUSE, new Set(x.drawn ?? []), canvas, exact, 16, 'Drew a house: walls, roof, windows, door, chimney, sun, tree, path and grass, coloured');
+        if (plan) { add(plan.lines.join('\n'), `${label(canvas)} is the canvas; ${plan.finished ? 'the last strokes and fills of the house' : 'the next strokes and fills of the house'}`, 0.9, canvas); break; }
+        const r = tool('Rectangle'), t = tool('Triangle'); if (r === undefined || t === undefined) break;
+        // Paint keeps the last shape selected, and a drag that starts inside it MOVES it (seen in the first live run: the
+        // door stroke dragged the walls away). So the door goes first and every later stroke starts outside earlier shapes.
+        add([`click #${r}`, d(45, 64, 55, 88), d(32, 48, 68, 88), `click #${t}`, d(28, 14, 72, 48), 'done "Drew a house: a door, walls and a roof"'].join('\n'), `${label(canvas)} is the canvas; ${label(r)} and ${label(t)} draw the house`, 0.9, canvas);
+      } else {
+        const k = intent.target ?? 'rectangle', i = T[k] ? tool(T[k]) : undefined; if (i === undefined) break;
+        add([`click #${i}`, k === 'line' ? d(25, 50, 75, 50) : d(30, 25, 70, 75), `done "Drew a ${k}"`].join('\n'), `${label(canvas)} is the canvas and ${label(i)} draws a ${k}`, 0.9, canvas);
+      }
+      break;
+    }
     case 'question': {
       if (/\btitle\b|\bper(u)?\b|\bpeyar\b|\bname of (?:this|the) (?:window|video|page|tab)/i.test(intent.text ?? '') && winTitle) { const t = winTitle.replace(/\s+-\s+YouTube$/i, ''); add(`answer ${q(`The title is ${t}`)}\ndone "Answered"`, 'from the window title', 0.9); }
       break;
