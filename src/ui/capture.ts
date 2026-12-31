@@ -1,4 +1,4 @@
-// Hidden window: holds the live screen stream. The microphone belongs to the SPIDY speech engine. Nothing here is written to disk.
+// Hidden window: holds the live screen stream. The microphone belongs to the SPIDY speech engine. Nothing here is written to disk, except a screen recording the person asked for (main writes it).
 declare const cap: { on(n: string, cb: (id: string, p: any) => void): void; reply(id: string, r: unknown): void; lost(w: string): void };
 export function startCapture() {
   let stream: MediaStream | null = null; const video = document.createElement('video'); video.muted = true;
@@ -21,6 +21,24 @@ export function startCapture() {
     c.fillStyle = '#000'; for (const [x, y, w, h] of mask) c.fillRect(x * width - 2, y * height - 2, w * width + 4, h * height + 4); // password fields never leave this window
     const blob = await new Promise<Blob>((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error('No picture'))), 'image/jpeg', 0.82)); const b = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
     return { jpeg: btoa(s), width, height, at, signature: sig };
+  });
+  // Round 11: screen recording, only when the person asked for it (src/main/recorder.ts). Its own stream, never the agent's;
+  // no audio. Encoded chunks wait here until the main process drains them to the file every 2 seconds.
+  let rec: MediaRecorder | null = null, recStream: MediaStream | null = null, chunks: Blob[] = [];
+  const b64 = async (parts: Blob[]) => { const b = new Uint8Array(await new Blob(parts).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
+  const recEnd = () => { recStream?.getTracks().forEach((t) => t.stop()); recStream = null; rec = null; };
+  handle('recStart', async ({ sourceId }: { sourceId: string }) => {
+    if (rec) throw new Error('A recording is already running.');
+    const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+    if (!mime) return { width: 0, height: 0, mime: '' };
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxWidth: 3840, maxHeight: 2160, minFrameRate: 5, maxFrameRate: 15 } } as unknown as MediaTrackConstraints });
+    chunks = []; rec = new MediaRecorder(recStream, { mimeType: mime, videoBitsPerSecond: 4_000_000 }); rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); }; rec.start(1000);
+    const s = recStream.getVideoTracks()[0].getSettings(); return { width: s.width ?? 0, height: s.height ?? 0, mime };
+  });
+  handle('recDrain', async () => { const parts = chunks; chunks = []; return parts.length ? b64(parts) : ''; });
+  handle('recStop', async () => {
+    if (!rec) return '';
+    const r = rec; await new Promise<void>((ok) => { r.onstop = () => ok(); r.stop(); }); recEnd(); const parts = chunks; chunks = []; return parts.length ? b64(parts) : '';
   });
   cap.reply('ready', { ok: true });
 }

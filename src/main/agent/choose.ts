@@ -56,6 +56,19 @@ Which option? Reply {"option": N}.`;
 
 export interface Choice { option: number; commands: Command[]; line: string }
 /** The commands of the option Qwen chose, or null (0, unreadable, or an option whose lines do not parse). */
+/**
+ * Head-to-head 31 Dec (GB-29): SPIDY asked Qwen to pick even when resolve.ts had one certain step, 1–3 s each time, so
+ * Notepad took 11.1 s against Skydive's 5.3 s. A sure step runs without asking: the screen already shows the result, or a
+ * deterministic intent (open an app, type, a sum, a folder, a browser key, a site, a search, a drawing plan, save) has one
+ * option scoring 0.9 or more, clearly ahead of any other. decide.ts still checks every command before it runs.
+ */
+const SURE_KINDS = new Set(['open_app', 'go_site', 'type', 'calc', 'folder', 'browser', 'draw', 'search', 'save']);
+export function sureChoice(r: Resolution | null | undefined): Choice | null {
+  if (!r?.candidates.length || r.clarify) return null;
+  const [top, next] = r.candidates;
+  if (!(r.satisfied && top.line.startsWith('done ')) && !(SURE_KINDS.has(r.intent.kind) && top.score >= 0.9 && (!next || next.score <= top.score - 0.15))) return null;
+  return readChoice('{"option": 1}', r);
+}
 export function readChoice(reply: string, r: Resolution): Choice | null {
   const m = /"option"\s*:\s*(\d+)/.exec(reply) ?? /^\s*(\d+)\s*$/.exec(reply);
   const n = m ? Number(m[1]) : 0;

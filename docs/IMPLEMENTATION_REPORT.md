@@ -166,3 +166,107 @@ Full comparison: `docs/WINDOW_UNDERSTANDING_COMPARISON.md`.
   - unit **498**; tsc 0.
   - The first run of the end-to-end suites failed 3 tests: Excel's cell editor, SPIDY's panel over a Paint fill point, and a model slip. All three were fixed and re-run.
 - **Not tested yet, needs you:** a real lock and unlock (Win+L) during a task; a real change of display scale or monitor.
+
+## Round 8 — browsers, from finding one to working a web page (30 Dec evening)
+
+Full comparison: `docs/BROWSER_COMPARISON.md`.
+- **What REA shows about Skydive:**
+  - it has no browser commands at all: no tab, URL, address-bar, link or back text in its grammar;
+  - "msedge" and "firefox" occur 0 times in the file;
+  - its model presses keys it chooses ("Use ctrl for application shortcuts"), and judges every result from the next picture;
+  - only its own sign-in uses the browser.
+- **Added to SPIDY:**
+  - B1: the person's default browser (the Windows https choice) is used when none is open; "open my browser" opens it;
+  - B2: tab and page words become the browser's own keys, offered only while a browser is in front: new, close, reopen, next and previous tab; back, forward, reload; Tanglish "pudhu tab", "pinnadi po";
+  - B3: a site in a new tab;
+  - B4: switching to a tab by its name, and done when that tab is already in front;
+  - B5: find on the page;
+  - B6: closing a tab needs the person's own "close"; closing the whole window always asks;
+  - B7: tab actions are confirmed from the tab strip and the title, not by the model; a reload is reported honestly as not confirmable.
+- **New suite:** `tests/integration/browser-agent.test.ts` (SPIDY_BROWSER=1). It uses a real Chrome with a throw-away profile and refuses to run while any browser window is open.
+- **Results:**
+  - browser **8/8 in 53.5 s**; the first run took 77.6 s, with 1 failure and 3 unconfirmed answers;
+  - real input **35/35**; qwen-agent **6/6**; Paint **2/2**; apps **10/10**;
+  - planner **32/32 cases, 95/96 runs**;
+  - unit **504 passed, 1 skipped**; tsc 0.
+- **Not tested yet:** Edge or Firefox as the default browser; spoken browser commands (microphone round).
+
+## Round 9: head-to-head with the real Skydive, in real time (30–31 Dec night)
+
+Full report: `docs/HEAD_TO_HEAD_COMPARISON.md`. Both agents got the same typed tasks, and the same independent checker read the results.
+- **Seven everyday tasks:**
+  - Skydive: 330.6 s, 4 clean results and 3 with problems (an extra empty tab, a stray tab left in front, and a 147 s stall before Calculator);
+  - SPIDY, after this round's fixes: **142.5 s, 7/7**, each confirmed by Windows.
+- **Hard painting** (a sunset over mountains with a lake and a tree):
+  - Skydive: 126.8 s, a polished illustration;
+  - SPIDY: first run failed (opened sunset.com unasked); after the fixes **61.2 s**, every part drawn, but plainer.
+- **Fixed:** GB-24 to GB-27 (site-naming safety, typing/Notepad/Calculator/folder plans, refocus and task-app guard, landscape composer).
+- **Open:** GB-28 (picture quality: custom colours, no outlines, zoom) and GB-29 (speed on simple tasks).
+- **Regression:**
+  - real input 35/35; browser 8/8; qwen 6/6 (first run 5/6); Paint 2/2; apps 10/10;
+  - planner 32/32 (one earlier run 31/32);
+  - unit 513 passed, 1 skipped.
+
+## Round 10: set 2 against the real Skydive, REA architecture report, general fixes (31 Dec)
+
+Reports:
+- `docs/SKYDIVE_ARCHITECTURE_REPORT.md`: Skydive's architecture and full feature inventory from REA, each feature mapped to SPIDY with a status;
+- `docs/HEAD_TO_HEAD_COMPARISON.md` sections 6–8: set 2, how each agent finds and corrects mistakes, the final runs.
+
+**Set 2, final full run (Skydive / SPIDY):**
+- YouTube latest video of a typo-named channel: 41.3 s / **39.1 s**, the same video, both correct;
+- house with a car and people: 184.6 s / **67.6 s**; Skydive's picture is more polished;
+- a 230-character paragraph: 25.0 s / **9.3 s**;
+- five spelling mistakes: 32.4 s / **13.4 s**, all fixed and saved.
+
+**Fixed:** GB-30 to GB-35, all general, not built for one task:
+- refocus and resend keys;
+- named-window focus;
+- checked edits with a retry and a plain failure;
+- closing gated in every app;
+- browser save/print/open shortcuts refused unless asked;
+- the page address read on every look;
+- channel name matching;
+- browser suggestion filtering;
+- waiting while pages load;
+- step-aware "done", with the task's own result checked first;
+- full-length typing.
+
+Also: the house drawing has larger people (faces, shirts) and a car with a cabin. **Open:** GB-28 (picture quality), GB-36 (features SPIDY lacks).
+
+**Regression on this build:**
+- unit 528 passed, 1 skipped;
+- real input 35/35; qwen 6/6; apps 10/10; browser 8/8;
+- head-to-head 7/7 (77.1 s total vs Skydive 330.6 s); set 2 4/4;
+- planner 32/32 (96/96 runs);
+- Paint 2/2, after its colour measure was changed from the whole window to the canvas (section 8 of the comparison report).
+
+## Round 11 (31 Dec): the last Skydive features, as shared modules
+
+Report: `docs/ROUND11_UNIVERSAL_PARITY.md`.
+
+**New REA evidence, read only:**
+- Skydive auto-pauses a task when the app crashes or the user quits, and resumes it only on request (`ev_d107cf52…`);
+- its store tracks the writing process (`writer_pid`, `writer_epoch`; `ev_3167f980…`);
+- it checks the display layout before resuming (offset 11459424).
+
+How it detects a crash is UNKNOWN (REA `unk_94add3f8…`).
+
+**Built (universal, any app or task):**
+- `agent/progress.ts`: a task cut off by a crash or quit is marked interrupted at startup, and Continue resumes it. The progress notes come from the event log and go to the model's notes, never to the person's words. Resume is refused when the display layout changed.
+- `ink`, `underline` and `erase` annotations (`shared/marks.ts`).
+- `recorder.ts`: screen recordings on request only, with no audio, the panel left out, written every 2 s, 30 min at most.
+- Session search by words, date and state (`shared/session-search.ts`, Sessions page).
+
+**Tests:**
+- tsc clean; unit 554 passed, 1 skipped (+26); native and app built; line endings identical.
+- **Owner-approved live runs:**
+  - new `round11-live.test.ts` 3/3: real recording, ink and erase on the overlay, crash then Continue (8.2 s, Calculator 408);
+  - browser 8/8, qwen 6/6 (after the GB-39 fix), Paint 2/2, apps 10/10;
+  - real input 33/35 (unelevated: the Task Manager test left an elevated window, GB-41; the elevated rerun is pending the owner).
+- Real bug fixed: GB-39, keys refused by `own_window` are now refocused and resent.
+
+**Open:**
+- GB-40: recordings have no WebM duration;
+- GB-28: picture quality;
+- canvas files and selection copy/paste.

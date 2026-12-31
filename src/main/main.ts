@@ -8,6 +8,8 @@ import { LOCAL_DEFAULTS, type Attachment, type Confirmation, type Drawing, type 
 import { LiveDesktop } from './agent/desktop-live';
 import { isStop } from './agent/decide';
 import { clearMarks, countMarks } from '../shared/marks';
+import { displayLayout, markInterrupted, isInterrupted, QUIT_REASON, resumeBlocked, wasCutOff } from './agent/progress';
+import { recordingIntent, ScreenRecorder } from './recorder';
 import { Orchestrator } from './agent/orchestrator';
 import { frontWindow, otherWindows, pick } from './windows/locate';
 import { VisualObserver } from './agent/observer';
@@ -112,6 +114,9 @@ async function start() {
   // Continuous observation while a task runs: timestamped frames in memory only (24 frames, 60 s), never written to disk.
   const observer = new VisualObserver(live.observerSource());
   live.drawingsNow = () => drawings;
+  // Round 11: a task that was running when SPIDY last closed (crash, quit, restart) is marked as interrupted, so Sessions
+  // shows it and Continue resumes it from its progress notes (agent/progress.ts). Nothing is redone without the person.
+  const cutOff = store.sessions().filter(wasCutOff); for (const s of cutOff) store.saveSession(markInterrupted(s));
   const agent: Orchestrator = new Orchestrator(live, {
     avoid: () => avoidPanel(),
     planner: requirePlanner,
@@ -123,7 +128,7 @@ async function start() {
       return { cursorSpeed: s.cursorSpeed, pauseMs: s.pace === 'deliberate' ? 600 : s.pace === 'fast' ? 0 : 120, sendScreenshots: s.sendScreenshots, custom: s.customInstructions, appHwnd, displayId: s.displayId, autoResume: s.autoResume, resumeAfterMs: s.resumeAfterMs, memory: s.memory.enabled ? memory.forPrompt() : '' };
     },
     state: (run, status) => { if (run === 'thinking' && coldModel && /^Thinking|^Working out/.test(status)) status = `${status} (loading ${QWEN_LABEL} into memory first${lowRam ? `; only ${lowRam} MB of RAM is free, so this can take a few minutes. Closing other programs helps` : ''})`; push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); voice?.activity(); if (['done', 'failed', 'stopped', 'idle'].includes(run)) observer.setMode('idle'); else if (observer.state === 'idle') observer.setMode('waiting'); if (run === 'done' || run === 'failed') voice?.ended(run); },
-    answer: (text) => { push({ answer: text }); if (panelAnswerTimer) clearTimeout(panelAnswerTimer); if (!panel.isVisible()) panel.showInactive(); }, saved: (s) => { store.saveSession(s); send('session', s); }, confirm,
+    answer: (text) => { push({ answer: text }); if (panelAnswerTimer) clearTimeout(panelAnswerTimer); if (!panel.isVisible()) panel.showInactive(); }, saved: (s) => { s.screens ??= displayLayout(screen.getAllDisplays()); store.saveSession(s); send('session', s); }, confirm,
     beforeKeyboard: async (hwnd, signal) => {
       if (!store.settings.keepFocus) return; // without Keep Focus, typing to SPIDY pauses the task as any other typing does
       while (drafting && !signal.aborted) { push({ status: 'Waiting for you to finish typing to SPIDY' }); await new Promise((r) => setTimeout(r, 150)); }
@@ -143,8 +148,18 @@ async function start() {
     if (!agent.active) { const own = app.getAppMetrics().map((m) => m.pid), top = frontWindow(await live.windows(), own); if (top && panel.isFocused()) { panel.blur(); await helper.act('focusWindow', helper.epoch, { hwnd: top.hwnd }).catch(() => {}); } }
     return true;
   };
+  const recorder = new ScreenRecorder(live, () => env('RECORDINGS') ?? join(app.getPath('documents'), NAME, 'Recordings'), (f, why) => push({ answer: `The screen recording stopped because ${why}. It is saved as ${f}.` }));
+  const recordCommand = async (what: 'start' | 'stop') => {
+    try {
+      if (what === 'stop') { const f = await recorder.stop(); push({ answer: f ? `Screen recording saved: ${f}` : 'No screen recording is running.', error: '' }); return; }
+      if (!store.settings.consent.screen) { push({ error: 'Allow SPIDY COMPUTER to see the screen first (Settings \u203a Privacy), then ask again.' }); return; }
+      const f = await recorder.start(); push({ answer: `Recording the screen (no sound; SPIDY's panel is left out). Say "stop recording" to finish. File: ${f}`, error: '' });
+    } catch (e) { push({ error: (e as Error).message }); }
+  };
   /** Typed (panel) and SPIDY-link words: classified like spoken ones (follow-up, correction, new task) by the voice session. */
   const instruct = async (text: string, from: { raw?: string; via?: 'voice' | 'text' | 'spidy' } = {}, attachments: Attachment[] = []) => {
+    // Round 11: "record the screen" / "stop recording" go to the recorder, never to the agent, and need screen consent.
+    const rec = recordingIntent(text); if (rec) { await recordCommand(rec); return; }
     if (isStop(text) || (from.raw && isStop(from.raw))) { await stopAll('You said stop'); return; }
     if (!agent.active && !(await prepare())) return;
     void voice.typed(text, attachments, from.via === 'spidy' ? 'spidy' : 'text').catch(showError);
@@ -305,7 +320,7 @@ async function start() {
     hidePanel, panelHit: (over) => panel.setIgnoreMouseEvents(!over, { forward: true }),
     dragPanel: (phase) => { const c = screen.getCursorScreenPoint(); if (phase === 'start') drag = { x: c.x, y: c.y, wx: panel.getPosition()[0] }; else if (drag && phase === 'move') panel.setPosition(drag.wx + c.x - drag.x, panel.getPosition()[1]); else if (drag) { drag = null; const a = screen.getDisplayNearestPoint(c).workArea, r = (c.x - a.x) / a.width; saved(store.update({ panelPosition: r < 0.33 ? 'left' : r > 0.67 ? 'right' : 'center' })); const h = panelHome(screen.getDisplayNearestPoint(c)); panel.setPosition(h.x, h.y); } },
     openWorkspace: (t) => openWorkspace(String(t)), openPanel: showPanel, dismissAnswer: () => push({ answer: '', error: '' }),
-    sessions: () => store.sessions(), deleteSession: (id) => { if (agent.session?.id === id) { if (agent.active) throw new Error('Stop this session first.'); agent.newSession(); } store.deleteSession(id); return store.sessions(); }, continueSession: (id) => { const s = store.session(id); if (s) { if (agent.active) throw new Error('Stop the current task first.'); agent.resumeSession(s); push({ sessionId: s.id, answer: '', error: '' }); showPanel(); } },
+    sessions: () => store.sessions(), deleteSession: (id) => { if (agent.session?.id === id) { if (agent.active) throw new Error('Stop this session first.'); agent.newSession(); } store.deleteSession(id); return store.sessions(); }, continueSession: (id) => { const s = store.session(id); if (s) { if (agent.active) throw new Error('Stop the current task first.'); if (isInterrupted(s)) { const no = resumeBlocked(s, displayLayout(screen.getAllDisplays())); if (no) throw new Error(no); agent.resumeInterrupted(s); } else agent.resumeSession(s); push({ sessionId: s.id, answer: '', error: '' }); showPanel(); } },
     openApps: async () => otherWindows(await live.windows(), app.getAppMetrics().map((m) => m.pid)),
     removeDrawing: (id) => paint({ drawings: drawings.filter((d) => d.id !== id) }), overlayHit: () => {},
   };
@@ -321,6 +336,7 @@ async function start() {
   screen.on('display-added', layoutOverlays); screen.on('display-removed', layoutOverlays); screen.on('display-metrics-changed', layoutOverlays);
   // Window understanding (Skydive parity, REA 30 Dec: session-lock, sleep and display-layout checks). A running task pauses
   // and sends nothing while the PC is locked or asleep, and looks again after the screen layout changes.
+  if (cutOff.length) push({ answer: `${cutOff.length === 1 ? `The task "${cutOff[0].title}" was` : `${cutOff.length} tasks were`} still running when SPIDY COMPUTER closed. Open Sessions and press Continue to resume.` });
   powerMonitor.on('lock-screen', () => agent.hold('the PC was locked.')); powerMonitor.on('unlock-screen', () => agent.release());
   powerMonitor.on('suspend', () => agent.hold('the PC went to sleep.')); powerMonitor.on('resume', () => agent.release());
   let layoutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -337,6 +353,6 @@ async function start() {
   syncKeepFocus(); wakeSync(); if (store.settings.spidy.bridge && (!TEST || env('TEST_BRIDGE') === '1')) void bridge.start().catch((e) => push({ error: `SPIDY link: ${(e as Error).message}` }));
   const route = (argv: string[]) => (argv.includes('--settings') ? openWorkspace('settings') : showPanel()); app.on('second-instance', (_e, argv) => route(argv));
   if (!store.settings.consent.screen || !store.settings.models.length) openWorkspace('settings:privacy'); else route(process.argv);
-  app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(`${NAME} closed`); void stt.close(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
-  if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, stt, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, api, setMute };
+  app.on('window-all-closed', () => {}); app.on('before-quit', () => { quitting = true; void agent.stop(QUIT_REASON); void recorder.stop().catch(() => {}); void stt.close(); void bridge.stop(); helper.stop(); }); app.on('will-quit', () => globalShortcut.unregisterAll());
+  if (TEST) (globalThis as any).slipstreamTest = (globalThis as any).spidyTest = { helper, live, agent, stt, store, memory, bridge, showPanel, openWorkspace, paint, state, instruct, stopAll, api, setMute, recorder };
 }

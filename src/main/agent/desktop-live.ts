@@ -48,7 +48,7 @@ export class LiveDesktop implements Desktop {
   /** How long a cached read may be reused when nothing on screen changed. Every action clears it. */
   snapCacheMs = 3000;
   /** Last observation timings (ms), for reports: UI Automation read, picture grab, and whether the read came from the cache. */
-  lastTimings: { uiaMs: number; grabMs: number; cached: boolean; elements: number; truncated: boolean; timedOut: boolean } | null = null;
+  lastTimings: { windowsMs?: number; streamWaitMs?: number; retried?: boolean; uiaMs: number; grabMs: number; cached: boolean; elements: number; truncated: boolean; timedOut: boolean } | null = null;
   /** The captured region and password rects of the last full observation, for the observer's pictures. */
   private region: Rect | null = null; private mask: { hwnd: number; secure: Rect[]; signature: number[] } | null = null;
   constructor(private helper: Helper, private capture: () => BrowserWindow | null, private paint: (u: OverlayUpdate) => void, private ownPids: () => number[]) {}
@@ -121,6 +121,16 @@ export class LiveDesktop implements Desktop {
       await this.ask('capture:start', { sourceId: src.id }, 12_000); this.streamFor = key; this.onCapture(true);
     }));
   }
+  /** Round 11 screen recording (src/main/recorder.ts): the display under the pointer, on a stream of its own. */
+  async recStart() {
+    const at = screen.getCursorScreenPoint(), d = screen.getDisplayNearestPoint(at);
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    const src = sources.find((s) => s.display_id === String(d.id)) ?? (screen.getAllDisplays().length === 1 ? sources[0] : undefined);
+    if (!src) throw new Error('That display cannot be recorded.');
+    return this.ask<{ width: number; height: number; mime: string }>('capture:recStart', { sourceId: src.id }, 12_000);
+  }
+  recDrain() { return this.ask<string>('capture:recDrain', null, 10_000); }
+  recStop() { return this.ask<string>('capture:recStop', null, 15_000); }
   async endCapture() { this.streamFor = ''; await this.ask('capture:stop', null).catch(() => {}); this.onCapture(false); }
   captureLost() { this.streamFor = ''; this.onCapture(false); }
 
@@ -155,7 +165,7 @@ export class LiveDesktop implements Desktop {
   }
   private appWindow: WindowHandle | null = null;
   async observe(o: { image: boolean; appHwnd: number | null; displayId?: number | null; mark?: (elements: UiElement[]) => number[] }, retried = false): Promise<Observation> {
-    const [windows] = await Promise.all([this.windows(), this.refreshMonitors()]), own = new Set(this.ownPids());
+    const tw = performance.now(); const [windows] = await Promise.all([this.windows(), this.refreshMonitors()]), own = new Set(this.ownPids()); const windowsMs = performance.now() - tw;
     // When our own panel has the focus, the window the person means is the topmost one that is not ours.
     let active = o.appHwnd ? windows.find((w) => w.hwnd === o.appHwnd) ?? null : frontWindow(windows, own);
     if (o.appHwnd) {
@@ -165,6 +175,12 @@ export class LiveDesktop implements Desktop {
       const v = this.appWindow.follow(active); if (!v.ok) { this.appWindow = null; throw new Error(v.state === 'reused' ? 'The app you limited me to has closed (its window now belongs to another app). Open it, or change this in Settings.' : 'The app you limited me to is closed. Open it, or change this in Settings.'); }
       active = v.window;
     } else this.appWindow = null;
+    const chosen = o.appHwnd || o.displayId == null ? undefined : screen.getAllDisplays().find((d) => d.id === o.displayId);
+    if (!o.appHwnd && o.displayId != null && !chosen) throw new Error('The display chosen for SPIDY is not connected. Choose another in Settings.');
+    const display = chosen ?? this.displayOf(active?.minimized ? null : active?.rect ?? null), region = o.appHwnd ? active!.rect : this.physical(display);
+    // The live stream starts (or moves) while the controls are read: starting it took about 2 s of each task's first look
+    // (head-to-head 31 Dec, GB-29). Awaited below, before the picture is grabbed; a failure surfaces there as before.
+    const streaming = this.ensure(o.appHwnd ? { hwnd: o.appHwnd } : { display }); streaming.catch(() => {});
     const read = () => this.helper.call<Snap>('elements', { hwnd: active!.hwnd }).catch(() => null);
     const t0 = performance.now(); let cached = false;
     // A browser lists its own controls (tabs, address bar) before the page: Chromium exposes a tab's web content (its Document)
@@ -180,12 +196,9 @@ export class LiveDesktop implements Desktop {
       for (let i = 0; i < 3 && snap && (snap.elements.length < 3 || pagePending(snap)); i++) { await new Promise((r) => setTimeout(r, 300)); snap = await read(); }
     }
     const uiaMs = performance.now() - t0;
-    const chosen = o.appHwnd || o.displayId == null ? undefined : screen.getAllDisplays().find((d) => d.id === o.displayId);
-    if (!o.appHwnd && o.displayId != null && !chosen) throw new Error('The display chosen for SPIDY is not connected. Choose another in Settings.');
-    const display = chosen ?? this.displayOf(active?.minimized ? null : active?.rect ?? null), region = o.appHwnd ? active!.rect : this.physical(display);
     // If the controls could not be read we cannot tell where password fields are, so no picture of that window is sent.
     const blind = !!active && !active.minimized && !snap, image = o.image && !blind;
-    await this.ensure(o.appHwnd ? { hwnd: o.appHwnd } : { display });
+    const te = performance.now(); await streaming; const streamWaitMs = performance.now() - te;
     const elements = snap?.elements ?? [], [rx, ry, rw, rh] = region;
     const norm = ([x, y, w, h]: Rect) => [(x - rx) / rw, (y - ry) / rh, w / rw, h / rh];
     const mask = (snap?.secure ?? []).map(norm);
@@ -211,7 +224,7 @@ export class LiveDesktop implements Desktop {
     }
     const frame: Frame = { ...g, region, marked: g.jpeg ? marks.map((m) => m.n) : [] };
     this.region = region; this.mask = active && snap ? { hwnd: active.hwnd, secure: snap.secure, signature: g.signature } : null;
-    this.lastTimings = { uiaMs: Math.round(uiaMs), grabMs: Math.round(performance.now() - t1), cached, elements: snap?.elements.length ?? 0, truncated: !!snap?.truncated, timedOut: !!snap?.timedOut };
+    this.lastTimings = { windowsMs: Math.round(windowsMs), streamWaitMs: Math.round(streamWaitMs), retried, uiaMs: Math.round(uiaMs), grabMs: Math.round(performance.now() - t1), cached, elements: snap?.elements.length ?? 0, truncated: !!snap?.truncated, timedOut: !!snap?.timedOut };
     // A complete read is kept for reuse while the window and the screen stay as they are.
     if (active && snap && !cached && !snap.timedOut && snap.elements.length >= 3) this.snapCache = { hwnd: active.hwnd, title: active.title, rect: active.rect, stream: this.streamFor, signature: g.signature, at: Date.now(), snap };
     const others = otherWindows(windows, own), life = this.life.update(others), popup = await this.popupOf(others, active, snap?.elements ?? null);
@@ -275,10 +288,12 @@ export class LiveDesktop implements Desktop {
     let w = choose(all);
     let started = '';
     if (!w) {
-      const r = await this.open('chrome', epoch, signal); if (signal.aborted) return { ok: false, detail: 'stopped' };
-      if (!r.ok) return { ok: false, detail: `no browser was open and Chrome did not start: ${r.detail}` };
-      all = await this.windows(); w = choose(all, [{ where: (x) => x.foreground }, { process: /^chrome$/i }]);
-      if (!w) return { ok: false, detail: 'Chrome started, but its window could not be found' }; started = 'Chrome was started; ';
+      // No browser open: the person's default browser (Windows' https choice), else Chrome.
+      const def = await this.defaultBrowser(), name = def?.name ?? 'Google Chrome', proc = new RegExp(`^${(def?.exe ?? 'chrome.exe').replace(/\.exe$/i, '')}$`, 'i');
+      const r = await this.open(name, epoch, signal); if (signal.aborted) return { ok: false, detail: 'stopped' };
+      if (!r.ok) return { ok: false, detail: `no browser was open and ${name} did not start: ${r.detail}` };
+      all = await this.windows(); w = choose(all, [{ where: (x) => x.foreground }, { process: proc }]);
+      if (!w) return { ok: false, detail: `${name} started, but its window could not be found` }; started = `${name} was started; `;
     }
     const hwnd = w.hwnd, before = w.title, wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     // Same window still (handle not closed or reused by another process) before anything is typed into it.
@@ -312,8 +327,12 @@ export class LiveDesktop implements Desktop {
     const names = [q, ...(alias[q] ?? [])], bad = /uninstall|readme|help|website|documentation|release notes/i;
     return this.apps!.find((a) => names.includes(a.name.toLowerCase())) ?? (exact ? undefined : this.apps!.filter((a) => !bad.test(a.name)).sort((a, b) => a.name.length - b.name.length).find((a) => { const n = a.name.toLowerCase(); return n.startsWith(q) || (q.length > 2 && words.every((w) => n.includes(w))); }));
   }
+  /** The browser Windows opens links with: { exe: 'chrome.exe', name: 'Google Chrome' }, or null when it is not a known one. */
+  defaultBrowser(): Promise<{ exe: string; name: string } | null> { return this.helper.call<{ exe: string; name: string } | null>('defaultBrowser', {}, 1500).catch(() => null); }
   async open(name: string, epoch: number, signal: AbortSignal, exact = false) {
     this.snapCache = null;
+    // "the browser", "my browser", "web browser": the person's default browser.
+    if (/^(?:the\s+|my\s+|a\s+)?(?:web\s+|internet\s+)?browser$/i.test(name.trim())) { const def = await this.defaultBrowser(); name = def?.name ?? 'Google Chrome'; exact = true; }
     const url = /^(?:https?:\/\/|mailto:|ms-settings:)/i.test(name) ? name : /^(?:www\.)?[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|gov|edu|co|in|uk|app|ai)(?:\/\S*)?$/i.test(name) ? `https://${name}` : null;
     const before = await this.windows(), fg = before.find((w) => w.foreground)?.hwnd;
     let app: { name: string; id: string } | undefined;

@@ -93,7 +93,7 @@ namespace Slipstream
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
-        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint thread);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
@@ -798,6 +798,15 @@ namespace Slipstream
                 if (!names.Contains(kv.Value.ToLowerInvariant()) && AppPath(kv.Key) != null) res.Add(new Dictionary<string, object> { { "name", kv.Value }, { "id", "apppath:" + kv.Key } });
             return res;
         }
+        /** The browser Windows opens web links with (the https UserChoice ProgId), as an App Paths exe name; "" when unknown. */
+        public static string DefaultBrowser()
+        {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"))
+            {
+                string id = k == null ? "" : (k.GetValue("ProgId") as string ?? "");
+                return id.StartsWith("ChromeHTML") ? "chrome.exe" : id.StartsWith("MSEdgeHTM") ? "msedge.exe" : id.StartsWith("FirefoxURL") ? "firefox.exe" : id.StartsWith("BraveHTML") ? "brave.exe" : "";
+            }
+        }
         public static readonly Dictionary<string, string> AppPathBrowsers = new Dictionary<string, string> {
             { "chrome.exe", "Google Chrome" }, { "msedge.exe", "Microsoft Edge" }, { "firefox.exe", "Mozilla Firefox" }, { "brave.exe", "Brave" } };
         /** The executable Windows registered for `exe` under App Paths, only if it exists in Program Files or the user's local app folder. */
@@ -1108,7 +1117,7 @@ namespace Slipstream
                 try
                 {
                     var e = AutomationElement.FocusedElement; if (e == null) return; var c = e.Current; var r = c.BoundingRectangle; object p; string v = null;
-                    if (!c.IsPassword && e.TryGetCurrentPattern(ValuePattern.Pattern, out p)) v = ((ValuePattern)p).Current.Value;
+                    if (!c.IsPassword && e.TryGetCurrentPattern(ValuePattern.Pattern, out p)) v = ((ValuePattern)p).Current.Value; if (v == null && !c.IsPassword && e.TryGetCurrentPattern(TextPattern.Pattern, out p)) v = ((TextPattern)p).DocumentRange.GetText(2001);
                     res = new Dictionary<string, object> { { "role", c.ControlType.ProgrammaticName.Replace("ControlType.", "") }, { "name", Cut(c.Name, 120) }, { "password", c.IsPassword }, { "value", v == null ? null : Cut(v, 2000) },
                         { "rect", r.IsEmpty ? null : new int[] { (int)r.X, (int)r.Y, (int)r.Width, (int)r.Height } } };
                 }
@@ -1437,6 +1446,7 @@ namespace Slipstream
                 // The handle of the window in front, at once (one user32 call; never queued behind a slow read).
                 case "foreground": return Native.GetForegroundWindow().ToInt64();
                 case "desktop": return InputDesktop();
+                case "defaultBrowser": { string exe = Windows.DefaultBrowser(); return exe == "" ? null : new Dictionary<string, object> { { "exe", exe }, { "name", Windows.AppPathBrowsers[exe] } }; }
                 case "passwords": return Bounded("passwords", Int(p, "timeoutMs", 1500), 0, () => Uia.Passwords(new IntPtr(Long(p, "hwnd"))));
                 case "elementRect": return Bounded("elementRect", Int(p, "timeoutMs", 1500), 0, () => Uia.Rect(Str(p, "element")));
                 case "focused": return Bounded("focused", Int(p, "timeoutMs", 1500), 0, () => Uia.Focused());
@@ -1527,8 +1537,8 @@ namespace Slipstream
                         IntPtr front = Windows.Root(Native.GetForegroundWindow());
                         // The field must stay the same. In the first 3 characters a change only moves the baseline: Excel and data
                         // grids open their editor on the first key (seen in the apps suite, 30 Dec).
-                        IntPtr field = FocusOf(Native.GetForegroundWindow()); int checks = 0;
-                        int n = Input.Type(epoch, Str(p, "text"), Int(p, "delayMs", 14), () => { if (Windows.Root(Native.GetForegroundWindow()) != front) return "Another window came to the front"; IntPtr now = FocusOf(Native.GetForegroundWindow()); if (++checks <= 4) { if (now != IntPtr.Zero) field = now; return null; } return field != IntPtr.Zero && now != field ? "The cursor moved to another field" : null; });
+                        IntPtr field = FocusOf(Native.GetForegroundWindow()); int checks = 0; uint fgPid; IntPtr layout = Native.GetKeyboardLayout(Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out fgPid));
+                        int n = Input.Type(epoch, Str(p, "text"), Int(p, "delayMs", 14), () => { if (Windows.Root(Native.GetForegroundWindow()) != front) return "Another window came to the front"; uint lp; if (Native.GetKeyboardLayout(Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out lp)) != layout) return "The keyboard layout changed (characters would come out wrong)"; IntPtr now = FocusOf(Native.GetForegroundWindow()); if (++checks <= 4) { if (now != IntPtr.Zero) field = now; return null; } return field != IntPtr.Zero && now != field ? "The cursor moved to another field" : null; });
                         return new Dictionary<string, object> { { "typed", n } };
                     }
                 case "press":
