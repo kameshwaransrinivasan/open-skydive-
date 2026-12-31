@@ -62,7 +62,14 @@ async function start() {
   panel = make('panel', { ...float, ...PANEL, title: `${NAME} panel` }); panel.setAlwaysOnTop(true, 'screen-saver'); panel.setContentProtection(true); panel.setIgnoreMouseEvents(true, { forward: true });
   panel.on('close', (e) => { if (!quitting) { e.preventDefault(); panel.hide(); } });
   // The panel stepped aside for a step it covered: to the other side of the display it is on. It goes home when shown again.
-  const avoidPanel = async () => { if (!panel.isVisible()) return false; const b = panel.getBounds(), a = screen.getDisplayMatching(b).workArea; const right = a.x + a.width - b.width - 12, left = a.x + 12; panel.setPosition(b.x >= right - 4 ? left : right, b.y); return true; };
+  // Round 11 (head-to-head, 31 Dec): with a canvas fitted to the whole window the panel covered strokes on both sides and
+  // the drawing stalled. The first time it is in the way it steps to the other side; the second time in the same task no
+  // side is free, so it tucks away until the task ends and then comes back (Skydive keeps its controls out of the picture).
+  let avoidsThisTask = 0, tucked = false;
+  const avoidPanel = async () => { if (!panel.isVisible()) return false; avoidsThisTask++;
+    if (avoidsThisTask >= 2) { tucked = true; panel.hide(); return true; }
+    const b = panel.getBounds(), a = screen.getDisplayMatching(b).workArea; const right = a.x + a.width - b.width - 12, left = a.x + 12; panel.setPosition(b.x >= right - 4 ? left : right, b.y); return true; };
+  const untuck = () => { avoidsThisTask = 0; if (tucked) { tucked = false; panel.showInactive(); } };
   const showPanel = () => { if (!panel.isVisible()) panel.setPosition(panelHome().x, panelHome().y); panel.show(); panel.focus(); send('focusInput', null, panel); };
   const togglePanel = () => { if (panel.isVisible()) hidePanel(); else showPanel(); };
   const hidePanel = () => { panel.hide(); };
@@ -127,7 +134,7 @@ async function start() {
       live.maxEdge = speedProfile(s.models.find((x) => x.id === s.plannerId)?.local?.speed).imageEdge;
       return { cursorSpeed: s.cursorSpeed, pauseMs: s.pace === 'deliberate' ? 600 : s.pace === 'fast' ? 0 : 120, sendScreenshots: s.sendScreenshots, custom: s.customInstructions, appHwnd, displayId: s.displayId, autoResume: s.autoResume, resumeAfterMs: s.resumeAfterMs, memory: s.memory.enabled ? memory.forPrompt() : '' };
     },
-    state: (run, status) => { if (run === 'thinking' && coldModel && /^Thinking|^Working out/.test(status)) status = `${status} (loading ${QWEN_LABEL} into memory first${lowRam ? `; only ${lowRam} MB of RAM is free, so this can take a few minutes. Closing other programs helps` : ''})`; push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); voice?.activity(); if (['done', 'failed', 'stopped', 'idle'].includes(run)) observer.setMode('idle'); else if (observer.state === 'idle') observer.setMode('waiting'); if (run === 'done' || run === 'failed') voice?.ended(run); },
+    state: (run, status) => { if (run === 'done' || run === 'failed' || run === 'stopped') untuck(); if (run === 'thinking' && coldModel && /^Thinking|^Working out/.test(status)) status = `${status} (loading ${QWEN_LABEL} into memory first${lowRam ? `; only ${lowRam} MB of RAM is free, so this can take a few minutes. Closing other programs helps` : ''})`; push({ run, status, sessionId: agent.session?.id ?? null, ...(run === 'observing' ? { error: '' } : {}) }); if (['done', 'failed', 'stopped'].includes(run)) releaseCapture(); voice?.activity(); if (['done', 'failed', 'stopped', 'idle'].includes(run)) observer.setMode('idle'); else if (observer.state === 'idle') observer.setMode('waiting'); if (run === 'done' || run === 'failed') voice?.ended(run); },
     answer: (text) => { push({ answer: text }); if (panelAnswerTimer) clearTimeout(panelAnswerTimer); if (!panel.isVisible()) panel.showInactive(); }, saved: (s) => { s.screens ??= displayLayout(screen.getAllDisplays()); store.saveSession(s); send('session', s); }, confirm,
     beforeKeyboard: async (hwnd, signal) => {
       if (!store.settings.keepFocus) return; // without Keep Focus, typing to SPIDY pauses the task as any other typing does

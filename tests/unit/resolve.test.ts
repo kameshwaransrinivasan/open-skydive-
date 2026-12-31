@@ -351,6 +351,21 @@ test('house strokes: no stroke starts inside a shape drawn before it (Paint woul
   drags.forEach(([[x, y]], i) => drags.slice(0, i).forEach(([[a, b], [c, d]]) => expect(x >= Math.min(a, c) && x <= Math.max(a, c) && y >= Math.min(b, d) && y <= Math.max(b, d)).toBe(false)));
 });
 
+// Round 11 head-to-head (31 Dec): Skydive's picture filled the window; SPIDY's sat small at 100% zoom.
+test('a small canvas is fitted to the window before the first stroke, and only then', () => {
+  const big: WindowInfo = { ...win('Untitled - Paint', 'mspaint'), rect: [0, 0, 1920, 1032] };
+  const small = e('Group', 'Using Brush tool on Canvas', { rect: [609, 432, 701, 352] }), fit = e('Button', 'Fit to window');
+  const els = [...['Rectangle', 'Triangle', 'Line', 'Oval', 'Fill'].map((t) => e('Button', t)), ...['Black', 'Light yellow', 'Dark red', 'Blue-grey', 'Brown', 'Gold', 'Yellow', 'Green', 'Lime', 'Light turquoise'].map((c) => e('ListItem', c)), fit, small];
+  const first = resolve({ instruction: 'draw a home', elements: els, active: big }).candidates[0];
+  expect(first.line).toBe(`click #${els.indexOf(fit)}\nwait 400`);
+  // once fitted (the canvas covers most of the window) the drawing starts
+  const fitted = els.map((x) => (x === small ? e('Group', 'Using Brush tool on Canvas', { rect: [130, 180, 1660, 834] }) : x));
+  expect(resolve({ instruction: 'draw a home', elements: fitted, active: big }).candidates[0].line).toMatch(/drag #/);
+  // after the first strokes the zoom is never touched again, and without the button nothing changes
+  expect(resolve({ instruction: 'draw a home', elements: els, active: big, drawn: ['drag:10,10:20,20'] }).candidates[0].line).not.toMatch(new RegExp(`click #${els.indexOf(fit)}\\b`));
+  expect(resolve({ instruction: 'draw a home', elements: els.filter((x) => x !== fit), active: big }).candidates[0].line).toMatch(/drag #/);
+});
+
 // The full house (drawing.ts): outline and palette fills, continued across turns from what is already drawn.
 test('house scene: Paint rules hold, each turn ≤16 actions, it continues from the drawn strokes and ends with done', () => {
   const colours = ['Black', 'Light yellow', 'Dark red', 'Blue-grey', 'Brown', 'Gold', 'Yellow', 'Green', 'Lime', 'Light turquoise'];

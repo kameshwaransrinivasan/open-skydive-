@@ -10,6 +10,7 @@
  */
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { setWebmDuration } from './webm-duration';
 
 export const MAX_RECORDING_MS = 30 * 60_000;
 export const DRAIN_MS = 2_000;
@@ -59,7 +60,10 @@ export class ScreenRecorder {
     const file = this.file; if (!file) return null;
     if (this.timer) clearInterval(this.timer); if (this.cap) clearTimeout(this.cap); this.timer = this.cap = null;
     await this.busy.catch(() => {});
+    const ms = Date.now() - this.started;
     try { this.write(await this.src.recStop()); } finally { this.file = null; }
+    // GB-40: MediaRecorder leaves the length out of the file; write it in, so players show it and can seek.
+    await setWebmDuration(file, ms).catch(() => false);
     return file;
   }
   /** How long and how big the current recording is, for the person. */

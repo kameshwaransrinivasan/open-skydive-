@@ -263,7 +263,7 @@ How it detects a crash is UNKNOWN (REA `unk_94add3f8…`).
 - **Owner-approved live runs:**
   - new `round11-live.test.ts` 3/3: real recording, ink and erase on the overlay, crash then Continue (8.2 s, Calculator 408);
   - browser 8/8, qwen 6/6 (after the GB-39 fix), Paint 2/2, apps 10/10;
-  - real input 33/35 (unelevated: the Task Manager test left an elevated window, GB-41; the elevated rerun is pending the owner).
+  - real input 33/35 unelevated (the Task Manager test left an elevated window, GB-41); rerun elevated **35/35**.
 - Real bug fixed: GB-39, keys refused by `own_window` are now refocused and resent.
 
 **Open:**

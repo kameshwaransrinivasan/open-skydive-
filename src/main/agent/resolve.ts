@@ -637,6 +637,13 @@ export function resolve(x: ResolveInput): Resolution {
           // off the palette (live run 30 Dec). The plan is checked here, so its ids need not be in the model's list.
           const hits = els.map((e, i) => ({ e, i })).filter(({ e }) => usable(e) && roles.test(e.role) && e.name.trim().toLowerCase() === name.toLowerCase());
           return (hits.find((h) => h.e.role === 'Button') ?? hits[0])?.i; };
+        // Round 11 (head-to-head, 31 Dec): Skydive zoomed the canvas to fill the window before drawing, so the person saw a
+        // large picture; SPIDY drew on a small canvas at 100%. Before the first stroke, a canvas covering under 30% of the
+        // window is fitted first (its own turn: the points are percent of the canvas, so the next look follows the new size).
+        if (!(x.drawn ?? []).length && x.active) {
+          const fit = els.findIndex((e) => usable(e) && e.role === 'Button' && /^(?:fit to window|zoom to fit)$/i.test(e.name.trim())), cr = els[canvas].rect, wr = x.active.rect;
+          if (fit >= 0 && cr[2] * cr[3] < 0.3 * wr[2] * wr[3]) { add(`click #${fit}\nwait 400`, `the canvas is small on screen; ${label(fit)} makes the picture fill the window before drawing`, 0.9, fit); break; }
+        }
         const scene = intent.target === 'scene' ? composeScene(intent.text ?? '') : houseScene(intent.text ?? '');
         const plan = scene ? sceneCommands(scene.acts, new Set(x.drawn ?? []), canvas, exact, 16, scene.summary) : null;
         const what = intent.target === 'scene' ? 'picture' : 'house';

@@ -62,7 +62,7 @@ The exact detection path is **UNKNOWN**. It is recorded as REA unknown `unk_94ad
 | qwen agent | first run 5/6 (test 2: the model wrote only `done "Answered"`, a known model flake); rerun 5/6 (test 5, a **real bug**, see below); after the fix **6/6** |
 | Paint | **2/2** (twice) |
 | apps | first run 9/10 (one typed letter lost in Notepad: "typed b spidy"); rerun **10/10** |
-| real input (desktop + safety + stop) | **33/35**. The 2 failures are the environment: Claude Code was **not elevated** this time. The Task Manager test starts Task Manager, which Windows always runs elevated, and then could not close it. GB-12 then correctly refused input into it, failing the next two tests. Rerun elevated: **pending the owner** |
+| real input (desktop + safety + stop) | **33/35**. The 2 failures are the environment: Claude Code was **not elevated** this time. The Task Manager test starts Task Manager, which Windows always runs elevated, and then could not close it. GB-12 then correctly refused input into it, failing the next two tests. **Rerun elevated (owner closed Task Manager and approved the prompt): 35/35** CONFIRMED BY TEST |
 
 **Real bug found and fixed (GB-39).** When SPIDY's own window held the keyboard, a `type` or `press` failed with `own_window` three times, and the task stopped ("SPIDY's own window is in front, so nothing was typed"). The refocus-and-resend logic covered only mouse steps and `focus_changed`. Now, in any app, key steps refused with `own_window` bring the work window forward and send the keys once more (`orchestrator.ts`). Unit test added; qwen agent 6/6 after the fix.
 
@@ -76,7 +76,17 @@ The exact detection path is **UNKNOWN**. It is recorded as REA unknown `unk_94ad
   1. flexibility on unknown tasks (a 2B local model against a remote model with live video, by the owner's rule);
   2. picture polish in Paint (GB-28).
 - **Still needs the owner:**
-  1. the elevated rerun of the real-input suite;
-  2. the head-to-head sets against Skydive again on this build;
-  3. the planner trials;
-  4. the voice tests, last.
+  1. the head-to-head sets against Skydive again on this build;
+  2. the planner trials;
+  3. the voice tests, last.
+
+## Round 11 head-to-head and the gaps it found (31 Dec, afternoon)
+
+The full table is in `docs/HEAD_TO_HEAD_COMPARISON.md`, section 9. In short, taking Skydive's best run of each task, Skydive took ≈ 821 s for 11 of 12 correct; SPIDY took ≈ 268 s for 12 of 12.
+
+Gaps closed from it (CONFIRMED BY TEST):
+- GB-42: the canvas is fitted to the window before drawing;
+- GB-43: the panel hides for the rest of the task when no side is free;
+- GB-40: recordings carry their duration.
+
+GB-44: Skydive paused itself on its free-trial limit, so the three tasks our driver spoiled use Skydive's earlier runs.

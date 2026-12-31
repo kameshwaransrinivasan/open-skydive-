@@ -148,3 +148,63 @@ Skydive's picture is still clearly better: larger, more detail. SPIDY is 2.4× f
 - flexibility on tasks with no checked plan;
 - Notepad typing (by 1.3 s) and Chrome search (by 1.2 s);
 - the missing features listed in `docs/SKYDIVE_ARCHITECTURE_REPORT.md` section 3: recordings, resume after a crash, notes and VFS patch, ink and selection annotations.
+
+## 9. Round 11 (31 Dec, afternoon): the same twelve tasks on this build
+
+Skydive ran first, elevated (it has UIAccess, so its controls are readable only from an elevated process), 12:17–12:38.
+SPIDY ran afterwards, unelevated. Both were checked by the same checker.
+
+**How to read the Skydive column:**
+- Three of Skydive's twelve runs were spoiled by our driver, not by Skydive:
+  - it took a short gap in Skydive's Stop button as the end of the task;
+  - it then sent the next task while Skydive was still busy.
+- The driver is fixed: `scripts/qa/skydive-task.ps1` now waits until Stop has been gone for 4 s in a row, and waits for Skydive to be idle before sending a task.
+- A rerun of those three tasks started at 12:58. It stopped at once: Skydive's window showed "Usage, Paused · 50% of your free trial left" (OBSERVED IN LIVE APPLICATION).
+- So, at the owner's request, those rows use Skydive's **earlier runs of the same tasks** (sections 2 and 6, same machine, 30–31 Dec), marked "earlier".
+
+| # | Task | Skydive (OBSERVED) | SPIDY, this build (CONFIRMED BY TEST) |
+|---|---|---|---|
+| 1 | Notepad, type | ✅ 6.7 s | ✅ 7.34 s |
+| 2 | Calculator 125 × 8 | ✅ 61.0 s | ✅ 3.82 s |
+| 3 | Explorer, Downloads | ✅ 65.1 s | ✅ 8.61 s |
+| 4 | Chrome search | ✅ 71.8 s | ✅ 9.41 s |
+| 5 | Wikipedia, new tab | ✅ 26.9 s | ✅ 4.88 s |
+| 6 | Close this tab | ❌ 53.3 s: Wikipedia was still open (2 tabs) | ✅ 1.28 s |
+| 7 | Paint, home | ✅ 120.7 s | ✅ 46.36 s (before the canvas fit) |
+| 8 | Sunset over mountains, lake and tree | ✅ 126.8 s (earlier; this run 148.6 s, unverified) | ✅ **44.6 s**, fitted canvas, 21 strokes and 9 fills |
+| 9 | YouTube channel, latest video | ✅ 46.6 s, the right video; also opened a stray Edge window | ✅ 44.85 s, the same video |
+| 10 | Home with a car and people | ✅ 184.6 s (earlier; this run spoiled by the driver) | ✅ **78.8 s** alone, fitted canvas, 40 strokes and 23 fills |
+| 11 | Type a 230-character paragraph | ✅ 25.0 s (earlier; this run spoiled by the driver) | ✅ 10.42 s, every character |
+| 12 | Fix the spelling in spelling.txt | ✅ 32.4 s (earlier). This run took 376.8 s, and the result is unclear: one Notepad tab was corrected and saved, but neither of the two copies of the file on disk was | ✅ 8.19 s, the file corrected **on disk** |
+| | **Total** (Skydive's best of each) | **≈ 821 s, 11 ✅** | **≈ 268 s, 12 ✅** |
+
+**What changed in SPIDY from this comparison (all CONFIRMED BY TEST):**
+1. **The picture fills the window.**
+   - *What Skydive did:* zoomed Paint's canvas to fill the window before drawing.
+   - *What SPIDY did:* drew on a 701 × 352 canvas at 100%.
+   - *Change:* when the canvas covers less than 30% of the window, SPIDY now clicks Paint's "Fit to window" before the first stroke, as a turn of its own. It never touches the zoom again during the drawing. The drawing points are percent of the canvas, so the strokes follow the new size.
+   - Code: `resolve.ts`, draw branch; unit test "a small canvas is fitted…".
+2. **The panel gets out of the way of a full-window picture.**
+   - *Problem:* on the fitted canvas, SPIDY's panel covered strokes on both sides. Its old answer was to jump to the other side, which did not help, and the drawing stalled ("That spot is on SPIDY's own window" ×5).
+   - *Change:* the first time the panel is in the way, it moves to the other side. The second time in the same task, it hides until the task ends, then comes back without taking focus.
+   - Code: `main.ts` `avoidPanel` / `untuck`.
+3. **Recordings have a duration (GB-40).** When recording stops, SPIDY writes the length into the WebM header. ffprobe now reads `duration=10.008` for a 10 s recording; before, it read `N/A`.
+4. **The Skydive driver** waits for 4 quiet seconds (above).
+
+**The pictures** (`docs/rea/live/h2h/`):
+- **Skydive:** `skydive-r11-home.png`, `skydive-home-car-people.png`, `skydive-sunset.png`.
+- **SPIDY:** `spidy-r11-home-car-people.png`, `spidy-r11-sunset.png`.
+- **Size:** SPIDY's pictures now fill the window, as Skydive's do.
+- **Where Skydive still wins:** its pictures are richer. It uses soft custom colours, snowy peaks, a reflection on the lake, and more detailed people and car. SPIDY draws with Paint's palette colours and simple shapes. SPIDY is 2.3–2.8× faster on the paintings.
+- **One finding:** when SPIDY drew the house on the canvas the sunset had left (the test order), its outlines went yellow. Each test now starts from a clean canvas. On a fresh canvas the house is correct, as the picture shows.
+
+**Regression on this build (CONFIRMED BY TEST):**
+- unit: 560 passed, 1 skipped; tsc 0; line endings unchanged;
+- Paint agent: 2/2;
+- round 11 live (recording, ink, crash and resume): 3/3;
+- paintings (head-to-head subset): 2/2.
+
+**Where Skydive is still ahead:**
+- picture richness;
+- flexibility on tasks with no checked plan (a local 2B model, by the owner's rule);
+- Notepad typing, by 0.6 s.

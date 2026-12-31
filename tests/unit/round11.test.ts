@@ -8,6 +8,7 @@ import { parseLine, describe as describeCmd } from '../../src/main/agent/command
 import { eraseMark, underline } from '../../src/shared/marks';
 import { recordingIntent, recordingName, ScreenRecorder, type RecordingSource } from '../../src/main/recorder';
 import { dayOf, searchSessions } from '../../src/shared/session-search';
+import { encodeSize } from '../../src/main/webm-duration';
 
 const ev = (kind: TaskEvent['kind'], text: string, ok?: boolean, at = 1): TaskEvent => ({ at, kind, text, ...(ok === undefined ? {} : { ok }) });
 const sess = (events: TaskEvent[], state: Session['state'] = 'acting', extra: Partial<Session> = {}): Session => ({ id: 'a', title: 't', createdAt: 0, updatedAt: 0, state, events, usage: { input: 0, output: 0, costUsd: 0 }, ...extra });
@@ -150,5 +151,41 @@ describe('round 11: display check before resuming (Skydive REA offset 11459424)'
     expect(resumeBlocked({ screens: displayLayout(one) }, displayLayout(one))).toBeNull();
     expect(resumeBlocked({ screens: displayLayout(one) }, displayLayout(two))).toMatch(/screens changed/);
     expect(resumeBlocked({}, displayLayout(two))).toBeNull();
+  });
+});
+
+describe('GB-40: the recording length is written into the WebM file', () => {
+  const el = (id: number[], data: Buffer, sizeLen = 1) => Buffer.concat([Buffer.from(id), encodeSize(data.length, sizeLen), data]);
+  // A Chromium-like head: EBML header, Segment of unknown size, Info (TimecodeScale 1 ms, MuxingApp), Tracks, one Cluster.
+  const make = (withDur = false) => {
+    const scale = el([0x2a, 0xd7, 0xb1], Buffer.from([0x0f, 0x42, 0x40])), app = el([0x4d, 0x80], Buffer.from('Chrome'));
+    const dur = withDur ? el([0x44, 0x89], Buffer.alloc(8)) : Buffer.alloc(0);
+    const info = el([0x15, 0x49, 0xa9, 0x66], Buffer.concat([scale, app, dur]), 8);
+    const tracks = el([0x16, 0x54, 0xae, 0x6b], Buffer.from([1, 2, 3])), cluster = el([0x1f, 0x43, 0xb6, 0x75], Buffer.from('frames'));
+    return Buffer.concat([el([0x1a, 0x45, 0xdf, 0xa3], Buffer.from([0x42, 0x86, 0x81, 0x01])), Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), info, tracks, cluster]);
+  };
+  const durationOf = (b: Buffer) => { const i = b.indexOf(Buffer.from([0x44, 0x89, 0x88])); return i < 0 ? null : b.readDoubleBE(i + 3); };
+  it('adds a Duration in TimecodeScale units and keeps the rest byte for byte', async () => {
+    const { withDuration } = await import('../../src/main/webm-duration');
+    const src = make(), r = withDuration(src, 10_250)!;
+    const out = Buffer.concat([r.head, src.subarray(r.replaced)]);
+    expect(durationOf(out)).toBe(10_250);
+    expect(out.length).toBe(src.length + 11);
+    expect(out.subarray(out.length - 19).equals(src.subarray(src.length - 19))).toBe(true); // tracks (8 bytes) and cluster (11) unchanged
+  });
+  it('replaces an existing Duration instead of adding a second', async () => {
+    const { withDuration } = await import('../../src/main/webm-duration');
+    const src = make(true), r = withDuration(src, 5000)!, out = Buffer.concat([r.head, src.subarray(r.replaced)]);
+    expect(durationOf(out)).toBe(5000); expect(out.length).toBe(src.length);
+  });
+  it('leaves files it cannot read alone', async () => {
+    const { withDuration } = await import('../../src/main/webm-duration');
+    expect(withDuration(Buffer.from('not a webm file at all'), 1000)).toBeNull();
+  });
+  it('rewrites a real file on disk', async () => {
+    const { setWebmDuration } = await import('../../src/main/webm-duration');
+    const { writeFileSync: w, readFileSync: r, mkdtempSync: m } = await import('node:fs');
+    const f = join(m(join(tmpdir(), 'webm-')), 'a.webm'); w(f, make());
+    expect(await setWebmDuration(f, 1234)).toBe(true); expect(durationOf(r(f))).toBe(1234);
   });
 });

@@ -31,12 +31,20 @@ function Submit { $script:box = Open-Composer; $h = [IntPtr]([int](Sky-Windows |
   $r = $box.Current.BoundingRectangle; [void][Sk.F]::SetCursorPos([int]($r.X + $r.Width - 6), [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 60
   [Sk.F]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 35; [Sk.F]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 250
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
+# Round 11 (31 Dec): Skydive must be idle before a new task is typed. In the first round-11 run the Stop button flickered
+# off for a moment mid-drawing; the task counted as ended at 1.7 s and the next task text went into a busy Skydive. So:
+# wait until Stop has been gone for 4 s in a row before submitting, and count a task as ended only after the same 4 s.
+$QUIET = 4
+$w0 = Get-Date; $offSince = $null
+while (((Get-Date) - $w0).TotalSeconds -lt 600) { if (Stop-Shown) { $offSince = $null } elseif ($null -eq $offSince) { $offSince = Get-Date } elseif (((Get-Date) - $offSince).TotalSeconds -ge $QUIET) { break }; Start-Sleep -Milliseconds 200 }
+$waitedIdle = [math]::Round(((Get-Date) - $w0).TotalSeconds - $QUIET, 1)
 Submit
-$t0 = Get-Date; $started = $null; $ended = $null; $retried = $false
+$t0 = Get-Date; $started = $null; $ended = $null; $retried = $false; $offAt = $null; $flickers = 0
 while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutS) {
   $on = Stop-Shown; $s = ((Get-Date) - $t0).TotalSeconds
   if ($on -and $null -eq $started) { $started = [math]::Round($s, 2) }
-  if (-not $on -and $null -ne $started) { $ended = [math]::Round($s, 2); break }
+  if ($on -and $null -ne $offAt) { $offAt = $null; $flickers++ }
+  if (-not $on -and $null -ne $started) { if ($null -eq $offAt) { $offAt = $s } elseif ($s - $offAt -ge $QUIET) { $ended = [math]::Round($offAt, 2); break } }
   # Only while the task text is still unsent in the composer: a second Enter must never reach the app Skydive works in.
   if ($null -eq $started -and $s -gt 4 -and -not $retried -and $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $Task) { $retried = $true; Submit }
   if ($null -eq $started -and $s -gt 20) { break }
@@ -44,4 +52,4 @@ while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutS) {
 }
 # Skydive's own visible text afterwards (its reply or a question), control names only.
 $texts = @(foreach ($w in Sky-Windows) { foreach ($e in $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) { $c = $e.Current; if ($c.ControlType -eq [Windows.Automation.ControlType]::Text -and $c.Name) { $c.Name } } }) | Select-Object -First 12
-@{ task = $Task; submitted = $t0.ToString('HH:mm:ss.fff'); started = $started; ended = $ended; timedOut = ($null -eq $ended); retried = $retried; texts = $texts } | ConvertTo-Json -Compress
+@{ task = $Task; submitted = $t0.ToString('HH:mm:ss.fff'); started = $started; ended = $ended; timedOut = ($null -eq $ended); retried = $retried; flickers = $flickers; waitedIdle = $waitedIdle; texts = $texts } | ConvertTo-Json -Compress
