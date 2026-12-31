@@ -24,6 +24,8 @@ box #N "label"
 arrow #N "label"
 point #N "label"
 label #N "note"
+underline #N
+erase "label"
 ask "question"
 answer "sentence"
 done "summary"

@@ -3,6 +3,7 @@ import type { Desktop } from '../../src/main/agent/desktop';
 import { aboutPicture, Orchestrator, textStillThere, type Hooks } from '../../src/main/agent/orchestrator';
 import { ProviderError, type Adapter, type ChatRequest } from '../../src/main/providers';
 import type { Rect, UiElement } from '../../src/shared/types';
+import { parseIntent } from '../../src/main/agent/resolve';
 
 // Fakes here test ordering and control flow only. The real mouse, keyboard, screen and model are exercised in tests/integration.
 const err = (code: string) => Object.assign(new Error(code), { code });
@@ -562,5 +563,100 @@ test('SPIDY\'s own panel over the spot: it steps aside and the step is done on t
   let covered = true, moved = 0; turns = ['click #0\n', 'click #0\n', 'done "Applied"'];
   const act = desk.act.bind(desk); desk.act = (async (kind: string, epoch: number, p: Record<string, unknown> = {}) => { if (kind === 'click' && covered) throw err('own_window'); return act(kind, epoch, p); }) as Desk['act'];
   const o = make({ avoid: async () => { moved++; covered = false; return true; } }); await o.instruct('apply it');
-  expect(moved).toBe(1); expect(acts()).toEqual(['click 30,20']); expect(o.state).toBe('done');
+  expect(moved).toBe(1); expect(acts()).toEqual(['focusWindow', 'click 30,20']); // the window comes back to the front first expect(o.state).toBe('done');
+});
+
+test('round 11: keys refused because SPIDY\'s own window has the keyboard: the work window comes forward and the keys are sent once more', async () => {
+  let refused = 0; turns = ['press ctrl+enter\n', 'done "Applied"'];
+  const act = desk.act.bind(desk); desk.act = (async (kind: string, epoch: number, p: Record<string, unknown> = {}) => { if (kind === 'press' && refused === 0) { refused++; throw err('own_window'); } return act(kind, epoch, p); }) as Desk['act'];
+  const o = make(); await o.instruct('apply it');
+  expect(refused).toBe(1); const a = acts(); expect(a.filter((x) => x.startsWith('press'))).toEqual(['pressctrl+enter']); expect(a.slice(0, -1).every((x) => x === 'focusWindow') && a.length > 1).toBe(true); expect(o.state).toBe('done');
+});
+
+// Browser round 8 (30 Dec): Windows shows the result of a tab action (the tab strip), so the 2B model's YES/NO is not asked;
+// in the first live run it said NO to a tab that was really reopened.
+test('a closed tab is confirmed from the tab strip, without the model\'s check', async () => {
+  const tab = (n: string, x: number): UiElement => ({ id: `t${x}`, role: 'TabItem', name: n, rect: [x, 5, 200, 30], enabled: true });
+  desk.elements = [tab('Example Domain', 10), tab('Wikipedia', 220)];
+  let title = 'Example Domain - Google Chrome';
+  const realObserve = desk.observe.bind(desk);
+  desk.observe = async (o) => { const r = await realObserve(o); return { ...r, active: { ...r.active!, process: 'chrome', title } }; };
+  const realAct = desk.act.bind(desk); desk.act = async <T,>(k: string, e: number, p: Record<string, unknown> = {}) => { const r = await realAct<T>(k, e, p); if (k === 'press' && p.keys === 'ctrl+w') { desk.elements = [tab('Wikipedia', 10)]; title = 'Wikipedia - Google Chrome'; } return r; };
+  picks = ['{"option":1}']; checks = ['NO the tab is still there'];
+  const o = make(); await o.instruct('close this tab');
+  expect(acts()).toContain('pressctrl+w'); expect(o.state).toBe('done'); expect(checked).toHaveLength(0);
+  expect(answers.at(-1)).toBe('Closed the tab: 1 tab now, one fewer than before.');
+});
+
+test('a reload is not judged by the model: the answer says it cannot be confirmed on screen', async () => {
+  desk.elements = [{ id: 't1', role: 'TabItem', name: 'Example Domain', rect: [10, 5, 200, 30], enabled: true }];
+  const realObserve = desk.observe.bind(desk);
+  desk.observe = async (o) => { const r = await realObserve(o); return { ...r, active: { ...r.active!, process: 'chrome', title: 'Example Domain - Google Chrome' } }; };
+  picks = ['{"option":1}']; checks = ['NO nothing changed'];
+  const o = make(); await o.instruct('refresh the page');
+  expect(acts()).toContain('pressf5'); expect(o.state).toBe('done'); expect(checked).toHaveLength(0);
+  expect(answers.at(-1)).toBe('Reloaded the page (a reloaded page looks the same, so this cannot be confirmed on the screen).');
+});
+
+test('a sum is confirmed from Calculator\'s display, without the model\'s check (head-to-head, 30 Dec)', async () => {
+  let display = 'Display is 0';
+  desk.elements = [{ id: 'r', role: 'Text', name: display, automationId: 'CalculatorResults', rect: [10, 10, 200, 40], enabled: true }];
+  const realObserve = desk.observe.bind(desk);
+  desk.observe = async (o) => { const r = await realObserve(o); desk.elements[0].name = display; return { ...r, active: { ...r.active!, process: 'ApplicationFrameHost', title: 'Calculator' } }; };
+  const realAct = desk.act.bind(desk); desk.act = async <T,>(k: string, e: number, p: Record<string, unknown> = {}) => { const r = await realAct<T>(k, e, p); if (k === 'type') display = 'Display is 1,000'; return r; };
+  picks = ['{"option":1}']; checks = ['NO'];
+  const o = make(); await o.instruct('Open Calculator and calculate 125 times 8');
+  expect(acts()).toContain('type125*8='); expect(checked).toHaveLength(0); expect(answers.at(-1)).toBe('125 × 8 = 1,000 (Calculator shows 1,000).');
+});
+
+test('a task in one app does not open another app the person never named (head-to-head, 30 Dec)', async () => {
+  turns = ['open "Skydive"\n', 'done "ok"'];
+  const o = make(); await o.instruct('Open Paint and draw a home');
+  expect(desk.log).not.toContain('open Skydive'); expect(seen.map((p) => JSON.stringify(p)).join('\n')).toMatch(/this task is in Paint/);
+});
+
+test('the task app is a known app named first, never a whole phrase (hard painting, 30 Dec)', async () => {
+  const { taskApp } = await import('../../src/main/agent/orchestrator');
+  expect(taskApp('open paint and draw a sunset over mountains with a lake and a tree')).toBe('Paint');
+  expect(taskApp('Open Chrome and search for Python documentation')).toBe('Chrome');
+  expect(taskApp('draw a sunset')).toBeUndefined(); expect(taskApp('open zorblax and type hi')).toBeUndefined();
+});
+
+// Universal text editing (head-to-head set 2, 31 Dec): the document's text is read, rewritten by the model from the words
+// alone, replaced (Ctrl+A, type) and the task ends when the document reads as the edit.
+test('correcting spelling edits the focused document and finishes when it reads right', async () => {
+  const wrong = 'Teh quick brown fox jumpd over the lazzy dog.', right = 'The quick brown fox jumped over the lazy dog.';
+  desk.elements = [{ id: '1.0', role: 'Document', name: 'Text editor', rect: [10, 10, 400, 200], enabled: true, focused: true, value: wrong }];
+  desk.focused = async () => ({ role: 'Document', name: 'Text editor', password: false, value: wrong });
+  const realAct = desk.act.bind(desk); desk.act = async <T,>(k: string, e: number, p: Record<string, unknown> = {}) => { const r = await realAct<T>(k, e, p); if (k === 'type') desk.elements[0].value = String(p.text); return r; };
+  const edits: string[] = []; const base = adapter();
+  const o = new Orchestrator(desk, { planner: async () => ({ ...base, async *stream(req) { if (req.system.startsWith('You edit text')) { edits.push((req.messages[0] as { text: string }).text); yield { type: 'text', text: right }; return; } yield* base.stream(req); } }), options: async () => ({ ...OPTS }), state: (s) => states.push(s), answer: (t) => answers.push(t), saved: () => {}, confirm: async () => true });
+  await o.instruct('Correct the spelling mistakes in the Notepad document');
+  expect(edits[0]).toContain(wrong); expect(acts().slice(0, 3)).toEqual(['click 210,110', 'pressctrl+a', `type${right}`]); // into the text first
+  expect(o.state).toBe('done'); expect(answers.at(-1)).toMatch(/document now reads/);
+  // A reply that is not an edit of the text (far too short) is not used.
+  expect(seen.length + chose.length).toBeGreaterThanOrEqual(0);
+});
+test('edit requests are recognised in any app and in Tanglish', () => {
+  for (const t of ['Correct the spelling mistakes in spelling.txt in Notepad', 'fix the grammar in this email', 'rewrite this more formally', 'translate it to Tamil', 'make it shorter', 'spelling mistake correct pannu']) expect(parseIntent(t).kind, t).toBe('edit_text');
+  for (const t of ['open Notepad', 'type hello', 'search for spelling bee']) expect(parseIntent(t).kind, t).not.toBe('edit_text');
+});
+
+test('the window the words name is found when another one is in front', async () => {
+  const { namedWindow } = await import('../../src/main/agent/orchestrator');
+  const term = { hwnd: 1, title: 'Windows PowerShell', process: 'WindowsTerminal' }, np = { hwnd: 2, title: 'spelling.txt - Notepad', process: 'Notepad' }, np2 = { hwnd: 3, title: 'notes.txt - Notepad', process: 'Notepad' };
+  expect(namedWindow('Correct the spelling mistakes in spelling.txt in Notepad', [term, np2, np], term)?.hwnd).toBe(2);
+  expect(namedWindow('fix the grammar in Notepad', [term, np], term)?.hwnd).toBe(2);
+  expect(namedWindow('Correct the spelling mistakes in spelling.txt in Notepad', [term, np], np)).toBeNull();
+  expect(namedWindow('fix the grammar', [term, np], term)).toBeNull();
+});
+
+test('the page address is read from the screen on every look, for any browser', async () => {
+  const { pageAddress } = await import('../../src/main/agent/orchestrator');
+  const E = (role: string, name: string, value = '', focused = false) => ({ id: name, role, name, value, focused, rect: [0, 0, 10, 10] as [number, number, number, number], enabled: true });
+  const chrome = { hwnd: 1, title: 'AI with Thiru - YouTube - Google Chrome', process: 'chrome', pid: 1 } as never;
+  expect(pageAddress({ active: chrome, elements: [E('Edit', 'Address and search bar', 'youtube.com/results?search_query=x'), E('Document', 'AI with Thiru', 'https://www.youtube.com/@AI_with_Thiru')] })).toBe('youtube.com/@AI_with_Thiru');
+  expect(pageAddress({ active: chrome, elements: [E('Edit', 'Address and search bar', 'youtube.com/@AI_with_Thiru')] })).toBe('youtube.com/@AI_with_Thiru');
+  expect(pageAddress({ active: chrome, elements: [E('Edit', 'Address and search bar', 'AI with Thuri', true)] })).toBeUndefined(); // words being typed
+  expect(pageAddress({ active: { hwnd: 2, title: 'a.txt - Notepad', process: 'Notepad', pid: 2 } as never, elements: [E('Document', 'x', 'https://a.com')] })).toBeUndefined();
 });

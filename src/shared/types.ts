@@ -51,7 +51,9 @@ export interface Settings {
 
 export type RunState = 'idle' | 'observing' | 'thinking' | 'acting' | 'paused' | 'confirming' | 'stopped' | 'done' | 'failed';
 export interface TaskEvent { at: number; kind: 'user' | 'say' | 'answer' | 'action' | 'result' | 'error' | 'state' | 'note'; text: string; ok?: boolean; raw?: string; via?: 'voice' | 'text' | 'spidy'; pictures?: number }
-export interface Session { id: string; title: string; createdAt: number; updatedAt: number; state: RunState; events: TaskEvent[]; usage: { input: number; output: number; costUsd: number | null } }
+export interface Session { id: string; title: string; createdAt: number; updatedAt: number; state: RunState; events: TaskEvent[]; usage: { input: number; output: number; costUsd: number | null };
+  /** Round 11: the display layout the task ran on (`displayLayout`), so an interrupted task is not resumed on another layout. */
+  screens?: string }
 
 export interface Confirmation { id: string; title: string; detail: string }
 export interface PanelState {

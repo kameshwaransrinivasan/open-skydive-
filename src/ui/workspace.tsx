@@ -3,6 +3,7 @@ import type { PanelState, Session, Settings } from '../shared/types';
 import { slip, useBoot, useEvent } from './bridge';
 import { SettingsView } from './settings';
 import { Problem, useAction } from './common';
+import { searchSessions } from '../shared/session-search';
 
 // The Skydive-style product has one place to work: Work, Sessions and Settings.
 const TABS = [['work', 'Work'], ['sessions', 'Sessions'], ['settings', 'Settings']] as const;
@@ -38,9 +39,12 @@ function Work({ panel, settings, go }: { panel: PanelState; settings: Settings; 
 }
 
 function Sessions() {
-  const [list, set] = useState<Session[] | null>(null), [open, setOpen] = useState<string | null>(null), a = useAction(); useEffect(() => { void slip.call('sessions').then(set); }, []); const s = list?.find((x) => x.id === open);
+  const [list, set] = useState<Session[] | null>(null), [open, setOpen] = useState<string | null>(null), [q, setQ] = useState(''), a = useAction(); useEffect(() => { void slip.call('sessions').then(set); }, []); const s = list?.find((x) => x.id === open);
+  const shown = list ? searchSessions(list, q) : null;
   return <section><h1>Sessions</h1><Problem text={a.error} />{list && !list.length && <p className="empty">Tasks you give SPIDY COMPUTER are kept here, on this computer only.</p>}
-    <div className="split"><ul className="list">{list?.map((x) => <li key={x.id}><button aria-current={open === x.id} onClick={() => setOpen(x.id)}><b>{x.title}</b><small>{when(x.updatedAt)} · {x.state}</small></button></li>)}</ul>
+    {!!list?.length && <input className="search" type="search" aria-label="Search tasks" placeholder="Search: words, a date (2026-12-31, 31 dec, today) or done, failed, interrupted" value={q} onChange={(e) => setQ(e.target.value)} />}
+    {!!list?.length && shown && !shown.length && <p className="empty">No task matches “{q}”.</p>}
+    <div className="split"><ul className="list">{shown?.map((x) => <li key={x.id}><button aria-current={open === x.id} onClick={() => setOpen(x.id)}><b>{x.title}</b><small>{when(x.updatedAt)} · {x.state}</small></button></li>)}</ul>
       {s && <article><div className="head"><h2>{s.title}</h2><Usage s={s} /><button onClick={() => a.act(slip.call('continueSession', s.id))}>Continue</button><button className="danger" onClick={() => a.act(slip.call('deleteSession', s.id)).then((l) => { if (l) { set(l); setOpen(null); } })}>Delete</button></div><Events s={s} /></article>}</div></section>;
 }
 

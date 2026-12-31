@@ -21,6 +21,9 @@ export type Command =
   | ({ op: 'arrow'; from: { x: number; y: number } | null; at: Target; label?: string } & Colours)
   | ({ op: 'label'; at: Target; text: string } & Colours) | ({ op: 'step'; n: number; at: Target; label?: string } & Colours)
   | ({ op: 'pointer'; at: Target; label?: string } & Colours) | { op: 'clear'; what: ClearWhat }
+  /** Round 11: freehand ink through points on numbered controls (one control: a hand-drawn underline), and erasing one
+   *  mark by its label, by the control it marks, or the last one (Skydive's annotation ink and erase). */
+  | ({ op: 'ink'; at: Target[] } & Colours) | { op: 'erase'; label?: string; el?: number; last?: boolean }
   | { op: 'say' | 'answer' | 'ask' | 'note' | 'remember' | 'done' | 'fail'; text: string };
 
  /** Optional colours on a drawing: `circle #3 "File" red`, `label #3 "Here" text white bg black`. */
@@ -95,6 +98,8 @@ export function parseLine(raw: string): Command | null {
     case 'arrow': { const k = colours(words); if (ids.length) return { op: 'arrow', from: null, at: { el: ids[0] }, label, ...k }; if (nums.length >= 4) return { op: 'arrow', from: { x: nums[0], y: nums[1] }, at: { x: nums[2], y: nums[3] }, label, ...k }; const at = pt(); return at && { op: 'arrow', from: null, at, label, ...k }; }
     case 'label': case 'note_on': { const at = pt(); return at && strs.length ? { op: 'label', at, text: strs[0], ...colours(words) } : null; }
     case 'step': { const at = ids.length ? { el: ids[0] } : nums.length >= 3 ? { x: nums[1], y: nums[2] } : null; return at ? { op, n: nums[0] ?? 1, at, label, ...colours(words) } : null; }
+    case 'ink': case 'underline': case 'scribble': { const at = ids.map((id, i) => (rels[i] ? { el: id, rel: rels[i]! } : { el: id })); return at.length ? { op: 'ink', at: at.slice(0, 12), ...colours(words) } : null; }
+    case 'erase': case 'remove': case 'unmark': { if (strs.length) return { op: 'erase', label: strs[0] }; if (ids.length) return { op: 'erase', el: ids[0] }; return /^(?:last|that|it)?$/i.test(words[0] ?? '') ? { op: 'erase', last: true } : null; }
     case 'clear': { const w = (words[0] ?? strs[0] ?? 'all').toLowerCase(); const what = CLEAR[w]; return what ? { op, what } : null; }
     case 'say': case 'answer': case 'ask': case 'note': case 'remember': case 'done': case 'fail': return { op, text };
   }
@@ -158,7 +163,7 @@ export class PlanHistory {
   reset() { this.last = ''; this.n = 0; }
 }
 
-const DRAW_OPS = new Set(['box', 'circle', 'highlight', 'arrow', 'point', 'pointer', 'label', 'note_on', 'step']);
+const DRAW_OPS = new Set(['box', 'circle', 'highlight', 'arrow', 'point', 'pointer', 'label', 'note_on', 'step', 'ink', 'underline', 'scribble']);
 const CLEAR: Record<string, ClearWhat> = { all: 'all', everything: 'all', screen: 'all', drawings: 'drawings', drawing: 'drawings', marks: 'drawings', pointers: 'pointers', pointer: 'pointers', notes: 'notes', note: 'notes', labels: 'notes' };
 
 /**
@@ -177,7 +182,7 @@ export function webAddress(raw: string): string | null {
  *  (drawings = box, circle, line; pointers = arrow, pointer; notes = label, step). */
 export function afterClear(drawings: Drawing[], what: ClearWhat): Drawing[] { return clearMarks(drawings, what); }
 
-export const DRAWS = new Set(['box', 'circle', 'arrow', 'label', 'step', 'pointer', 'clear']);
+export const DRAWS = new Set(['box', 'circle', 'arrow', 'label', 'step', 'pointer', 'clear', 'ink', 'erase']);
 export const TALKS = new Set(['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail']);
 export const isAction = (c: Command) => !DRAWS.has(c.op) && !TALKS.has(c.op) && c.op !== 'wait';
 export function describe(c: Command, name?: (el: number) => string): string {
@@ -191,7 +196,8 @@ export function describe(c: Command, name?: (el: number) => string): string {
     case 'press': return `Press ${c.keys.split('+').map((k) => k[0].toUpperCase() + k.slice(1)).join('+')}`; case 'wait': return 'Wait';
     case 'hold': return `Hold ${c.key}`; case 'release': return 'Release';
     case 'box': case 'circle': case 'arrow': return `Point at ${at(('w' in c.at ? { x: c.at.x, y: c.at.y } : c.at) as Target)}`; case 'pointer': return `Point at ${at(c.at)}`;
-    case 'label': case 'step': return `Mark ${at(c.at)}`; case 'clear': return c.what === 'all' ? 'Clear drawings' : `Clear ${c.what}`;
+    case 'label': case 'step': return `Mark ${at(c.at)}`; case 'ink': return `Draw on ${c.at.map((t) => at(t)).join(', ')}`;
+    case 'erase': return c.label ? `Erase “${c.label}”` : c.el !== undefined ? `Erase the mark on ${at({ el: c.el })}` : 'Erase the last mark'; case 'clear': return c.what === 'all' ? 'Clear drawings' : `Clear ${c.what}`;
     default: return c.text;
   }
 }

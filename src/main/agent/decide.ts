@@ -1,6 +1,7 @@
 import type { UiElement } from '../../shared/types';
 import type { Command } from './commands';
 import { isGuidePhrase, isStopPhrase, riskMulti } from '../spidy/language';
+import { EARLY_SITES } from '../voice/intent';
 
 /** Fast local decisions. No network, no model: these must answer before the next injected event. */
 
@@ -39,6 +40,8 @@ const PRESSABLE = new Set(['Button', 'SplitButton', 'Hyperlink', 'MenuItem', 'Li
 /** Dialog buttons that only close, go back or show more. Every other dialog button answers the dialog. */
 const DIALOG_HARMLESS = /^(?:cancel|close|help|back|<\s*back|minimi[sz]e|maximi[sz]e|restore|more (?:info|information|details)|(?:show|hide) details|details)$/i;
 const isDialog = (x: GateContext) => x.windowClass === '#32770';
+/** A control that closes a tab, document or window, and the person's words that ask for closing (English, Tanglish, Tamil). */
+const CLOSE_CONTROL = /^close(?:\s+(?:tab|tabs|window|document|file|this tab|all tabs|other tabs))?$/i, CLOSE_SAID = /\bclose\b|\bshut\b|moodu|மூடு/i;
 const BROWSER = /^(?:chrome|msedge|firefox|brave|opera|vivaldi|arc|iexplore)$/i;
 /** Card numbers, Aadhaar-style 12-digit ids, IBAN-like strings: typed private data deserves a look first. */
 const PRIVATE_NUMBER = /\b(?:\d[ -]?){13,19}\b|\b\d{4}\s?\d{4}\s?\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/;
@@ -73,6 +76,7 @@ export function gate(c: Command, x: GateContext): Verdict {
         const r = riskOf(e.name) ?? (e.role === 'Button' && /^(?:ok|yes|confirm|continue|replace|overwrite)$/i.test(e.name.trim()) ? dialogRisk() : null);
         if (c.op === 'click' && r && ['Button', 'Hyperlink', 'MenuItem', 'ListItem', 'SplitButton', 'CheckBox', 'Custom', 'Group', 'Image'].includes(e.role)) return confirm(`Click “${e.name}” in ${x.windowTitle || 'this window'}.`, r);
         // Fail closed: a control with no accessible name could be Send, Delete or Pay. Finding the element is not knowing it.
+        if (c.op === 'click' && !isDialog(x) && CLOSE_CONTROL.test(e.name.trim()) && PRESSABLE.has(e.role) && !CLOSE_SAID.test(x.words ?? x.task)) return confirm(`Click “${e.name.trim()}” in ${x.windowTitle || 'this window'}.`, 'closes a tab, document or window you did not ask to close; unsaved work there could be lost');
         if (c.op === 'click' && !e.name.trim() && PRESSABLE.has(e.role)) return confirm(`Click an unnamed ${e.role} in ${x.windowTitle || 'this window'}.`, 'has no name to check first, so it could be a Send, Delete or Buy button');
         // A dialog box: only buttons that close it or show more are pressed unasked; any other button answers it.
         if (c.op === 'click' && isDialog(x) && ['Button', 'SplitButton', 'Hyperlink', 'CheckBox', 'RadioButton'].includes(e.role) && !DIALOG_HARMLESS.test(e.name.trim())) return confirm(`Click “${e.name.trim()}” in the dialog “${x.windowTitle || 'dialog'}”.`, 'answers a dialog box, and what it agrees to cannot be checked by name');
@@ -104,6 +108,15 @@ export function gate(c: Command, x: GateContext): Verdict {
       if (has('del') && (/^explorer$/i.test(x.processName) || MESSAGING.test(x.processName))) return confirm(`Press Delete in ${x.windowTitle}.`, 'may remove the selected items');
       if (has('ctrl', 'enter') || has('alt', 's') || has('ctrl', 'shift', 'enter')) return confirm(`Press ${c.keys} in ${x.windowTitle || 'this window'}.`, 'is a common send or submit shortcut');
       if ((has('ctrl', 'd') || has('ctrl', 'del') || has('ctrl', 'shift', 'del')) && (MESSAGING.test(`${x.processName} ${x.windowTitle}`) || BROWSER.test(x.processName))) return confirm(`Press ${c.keys} in ${x.windowTitle || 'this window'}.`, 'may delete or discard something');
+      // Closing a tab or the whole browser window only on the person's own word (Skydive has no such check; SPIDY does).
+      if (BROWSER.test(x.processName) && (has('ctrl', 'w') || has('ctrl', 'f4')) && !/\bclose\b|moodu|மூடு/i.test(x.words ?? x.task)) return confirm(`Close the tab “${x.windowTitle || 'this tab'}”.`, 'closes a browser tab you did not ask to close');
+      // A browser shortcut that opens a save, print or open-file window nobody asked for (set 2, 31 Dec: the model pressed
+      // Ctrl+S on a YouTube page and Chrome's Save As opened) is refused: nothing is lost, and the model is told why.
+      if (BROWSER.test(x.processName) && (has('ctrl', 's') || has('ctrl', 'p') || has('ctrl', 'o') || has('ctrl', 'shift', 's')) && !/\b(?:save|print|download|open (?:a |the )?file|sav|சேவ்)\b/i.test(x.words ?? x.task)) return { kind: 'refuse', why: 'That shortcut opens a save, print or open-file window the person did not ask for. Do the step on the page instead.' };
+      // Any app (head-to-head set 2, 31 Dec: in Notepad the model closed tabs nobody asked to close): a tab or window closed
+      // only when the person said so.
+      if (!BROWSER.test(x.processName) && (has('ctrl', 'w') || has('ctrl', 'f4') || has('alt', 'f4')) && !CLOSE_SAID.test(x.words ?? x.task)) return confirm(`Close “${x.windowTitle || 'this window'}”.`, 'closes a tab or window you did not ask to close; unsaved work there could be lost');
+      if (BROWSER.test(x.processName) && (has('ctrl', 'shift', 'w') || has('alt', 'f4'))) return confirm(`Close the browser window “${x.windowTitle || 'browser'}”.`, 'closes every tab in this browser window');
       if (x.private && (k.includes('win') || has('alt', 'tab') || has('alt', 'shift', 'tab') || has('alt', 'esc') || has('ctrl', 'esc') || has('ctrl', 'shift', 'esc'))) return { kind: 'refuse', why: ONE_APP };
       if (has('win', 'r') || has('win', 'x') || has('win', 'l') || has('ctrl', 'alt', 'del')) return { kind: 'refuse', why: 'That shortcut is not allowed. Use open "Name" for apps and settings.' };
       const activates = k.includes('enter') || has('space');
@@ -137,7 +150,7 @@ export function gate(c: Command, x: GateContext): Verdict {
         if (/^mailto:/i.test(c.name)) return confirm(`Start an email to ${c.name.slice(7, 80)}.`, 'prepares a message to someone');
         // A search on a known search engine whose query is only the person's own words carries nothing off the screen
         // ("Open Chrome and search for Python documentation": google.com/search?q=Python+documentation).
-        if (!ownSearch(c.name, said) && (!h || !(said.includes(h) || (site.length > 2 && said.includes(site))))) return confirm(`Open ${c.name.slice(0, 120)}.`, 'is a web address you did not name, so it may have come from the screen');
+        if (!ownSearch(c.name, said) && (!h || !(said.includes(h) || siteSaid(site, h, said)))) return confirm(`Open ${c.name.slice(0, 120)}.`, 'is a web address you did not name, so it may have come from the screen');
       }
       return allow;
     case 'focus': case 'scroll': case 'hold': return allow;
@@ -178,4 +191,16 @@ export function ownSearch(address: string, said: string): boolean {
   if (!engine || u.hash || [...u.searchParams.keys()].some((k) => k !== 'q')) return false;
   const words = (u.searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean), heard = new Set(said.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
   return words.length > 0 && words.every((w) => heard.has(w.replace(/[^\p{L}\p{N}]/gu, '')) && /^[\p{L}\p{N}'-]+$/u.test(w));
+}
+
+/**
+ * The person named this site: a well-known site ("YouTube", "Wikipedia"), or the word used as a site: "open X", "go to X",
+ * "visit X", "X website/site/page", Tanglish "X open pannu", "X-ku po". A word that only appears in the task is not enough
+ * (head-to-head, 30 Dec: "draw a sunset" let Qwen open sunset.com without asking).
+ */
+export function siteSaid(site: string, host: string, said: string): boolean {
+  if (site.length < 3) return false;
+  const known = Object.entries(EARLY_SITES).some(([k, v]) => v.replace(/^www\./, '') === host.replace(/^www\./, '') && said.includes(k));
+  const w = site.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return known || new RegExp(`\\b(?:go\\s+to|open|visit|launch|start)\\s+(?:the\\s+|my\\s+)?${w}\\b|\\b${w}(?:-?(?:a|ai|ah))?\\s+(?:website|site|page|open|po\\b|ku\\s+po)|\\b${w}-?(?:ku|kku)\\s+po`, 'i').test(said);
 }

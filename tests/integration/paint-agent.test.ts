@@ -40,8 +40,14 @@ public static class L { public static string Run(string fa, string fb) {
   int mr = 0, mc = 0;
   for (int j = 0; j < h; j++) { int run = 0; for (int i = 0; i < w; i++) { run = d[i, j] ? run + 1 : 0; if (run > mr) mr = run; } }
   for (int i = 0; i < w; i++) { int run = 0; for (int j = 0; j < h; j++) { run = d[i, j] ? run + 1 : 0; if (run > mc) mc = run; } }
-  int col = 0; for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) { Color q = b.GetPixel(i, j); int mx = Math.Max(q.R, Math.Max(q.G, q.B)), mn = Math.Min(q.R, Math.Min(q.G, q.B)); if (mx - mn > 40) col++; }
-  return mr + "," + mc + "," + (1000L * col / (w * h)); } }
+  // Coloured share of the canvas itself (the box around the light or coloured pixels), not of the window: Paint remembers its
+  // window size, and a large window around the same picture must not score lower (31 Dec: 150 for a fully coloured house).
+  // On this measure the fully coloured house scored 493 and an outline-only drawing scores near 0: the test asks for 300.
+  int x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) { Color q = b.GetPixel(i, j); int mx = Math.Max(q.R, Math.Max(q.G, q.B)), mn = Math.Min(q.R, Math.Min(q.G, q.B)); if (q.R + q.G + q.B > 450 || mx - mn > 40) { if (i < x0) x0 = i; if (i > x1) x1 = i; if (j < y0) y0 = j; if (j > y1) y1 = j; } }
+  long col = 0, area = x1 >= x0 && y1 >= y0 ? (long)(x1 - x0 + 1) * (y1 - y0 + 1) : 1;
+  for (int j = Math.Max(0, y0); j <= y1; j++) for (int i = Math.Max(0, x0); i <= x1; i++) { Color q = b.GetPixel(i, j); int mx = Math.Max(q.R, Math.Max(q.G, q.B)), mn = Math.Min(q.R, Math.Min(q.G, q.B)); if (mx - mn > 40) col++; }
+  return mr + "," + mc + "," + (1000L * col / area); } }
 '@
 [L]::Run('${beforeFile}', '${afterFile}')`);
   const [row, col, colour] = r.split(',').map(Number); return { row: row || 0, col: col || 0, colourPermille: colour || 0, raw: r.slice(0, 120) };
@@ -63,7 +69,7 @@ afterAll(async () => { if (!RUN) return; closePaint(paintPids()); writeFileSync(
 
 // The same task as Skydive's L05 ("draw a home") and a plain rectangle; each in its own new Paint, closed with "Don't save".
 // The home is the full coloured scene (drawing.ts): at least a fifth of the canvas picture must be coloured (sky, grass, walls…).
-test.skipIf(!RUN).each([['Open Paint and draw a rectangle', 60, 40, 0], ['Open Paint and draw a home', 60, 40, 200]])('mouse: "%s" — new lines really on the canvas', async (task, minRow, minCol, minColour) => {
+test.skipIf(!RUN).each([['Open Paint and draw a rectangle', 60, 40, 0], ['Open Paint and draw a home', 60, 40, 300]])('mouse: "%s" — new lines really on the canvas', async (task, minRow, minCol, minColour) => {
   spawn('cmd.exe', ['/c', 'start', '""', 'mspaint.exe'], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).on('error', () => {}).unref();
   const pid = await vi.waitFor(() => { const p = paintPids()[0]; if (!p || ps(`(Get-Process -Id ${p}).MainWindowHandle`) === '0') throw new Error('no Paint yet'); return p; }, { timeout: 20_000, interval: 500 });
   await new Promise((r) => setTimeout(r, 2500));

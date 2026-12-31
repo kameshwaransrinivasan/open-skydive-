@@ -80,7 +80,7 @@ test('apps, sites, search, typing, cells, questions; every suggestion parses and
   expect(resolve({ instruction: 'Chrome open pannu', elements: [], active: win('New Tab - Google Chrome') }).satisfied).toBeTruthy();
   expect(resolve({ instruction: 'YouTube open pannu', elements: [], active: win('Google - Google Chrome') }).candidates[0].line).toBe('go "youtube.com"');
   expect(resolve({ instruction: 'YouTube open pannu', elements: [], active: win('YouTube - Google Chrome') }).satisfied).toBeTruthy();
-  expect(resolve({ instruction: 'Chennai weather search pannu', elements: [e('Edit', 'Address and search bar'), e('ComboBox', 'Search')], active: win('Google - Google Chrome') }).candidates[0].line).toBe('set #1 "Chennai weather"\npress enter');
+  expect(resolve({ instruction: 'Chennai weather search pannu', elements: [e('Edit', 'Address and search bar'), e('ComboBox', 'Search')], active: win('Google - Google Chrome') }).candidates[0].line).toBe('go "google.com/search?q=Chennai+weather"');
   expect(resolve({ instruction: 'Hello nu type pannu', elements: [e('Document', 'Text editor', { focused: true })], active: win('Untitled - Notepad', 'Notepad') }).candidates[0].line).toBe('type "Hello"');
   expect(resolve({ instruction: 'B5 la 2000 type pannu', elements: [e('Edit', 'Name Box'), e('DataItem', 'B5')], active: win('Sales - Excel', 'EXCEL') }).candidates[0].line).toBe('click #1\ntype "2000"\npress enter');
   expect(resolve({ instruction: 'Indha page title enna?', elements: [], active: win('Chennai - Wikipedia - Google Chrome') }).candidates[0].line).toBe('answer "The title is Chennai - Wikipedia"\ndone "Answered"');
@@ -351,6 +351,21 @@ test('house strokes: no stroke starts inside a shape drawn before it (Paint woul
   drags.forEach(([[x, y]], i) => drags.slice(0, i).forEach(([[a, b], [c, d]]) => expect(x >= Math.min(a, c) && x <= Math.max(a, c) && y >= Math.min(b, d) && y <= Math.max(b, d)).toBe(false)));
 });
 
+// Round 11 head-to-head (31 Dec): Skydive's picture filled the window; SPIDY's sat small at 100% zoom.
+test('a small canvas is fitted to the window before the first stroke, and only then', () => {
+  const big: WindowInfo = { ...win('Untitled - Paint', 'mspaint'), rect: [0, 0, 1920, 1032] };
+  const small = e('Group', 'Using Brush tool on Canvas', { rect: [609, 432, 701, 352] }), fit = e('Button', 'Fit to window');
+  const els = [...['Rectangle', 'Triangle', 'Line', 'Oval', 'Fill'].map((t) => e('Button', t)), ...['Black', 'Light yellow', 'Dark red', 'Blue-grey', 'Brown', 'Gold', 'Yellow', 'Green', 'Lime', 'Light turquoise'].map((c) => e('ListItem', c)), fit, small];
+  const first = resolve({ instruction: 'draw a home', elements: els, active: big }).candidates[0];
+  expect(first.line).toBe(`click #${els.indexOf(fit)}\nwait 400`);
+  // once fitted (the canvas covers most of the window) the drawing starts
+  const fitted = els.map((x) => (x === small ? e('Group', 'Using Brush tool on Canvas', { rect: [130, 180, 1660, 834] }) : x));
+  expect(resolve({ instruction: 'draw a home', elements: fitted, active: big }).candidates[0].line).toMatch(/drag #/);
+  // after the first strokes the zoom is never touched again, and without the button nothing changes
+  expect(resolve({ instruction: 'draw a home', elements: els, active: big, drawn: ['drag:10,10:20,20'] }).candidates[0].line).not.toMatch(new RegExp(`click #${els.indexOf(fit)}\\b`));
+  expect(resolve({ instruction: 'draw a home', elements: els.filter((x) => x !== fit), active: big }).candidates[0].line).toMatch(/drag #/);
+});
+
 // The full house (drawing.ts): outline and palette fills, continued across turns from what is already drawn.
 test('house scene: Paint rules hold, each turn ≤16 actions, it continues from the drawn strokes and ends with done', () => {
   const colours = ['Black', 'Light yellow', 'Dark red', 'Blue-grey', 'Brown', 'Gold', 'Yellow', 'Green', 'Lime', 'Light turquoise'];
@@ -433,4 +448,216 @@ test('a window that hides itself from screen pictures is named so; the model is 
 test('a known app asked for politely after other words opens it ("could you bring up the Notepad app?")', () => {
   expect(parseIntent('I want to jot something down, could you bring up the Notepad app?')).toMatchObject({ kind: 'open_app', app: 'Notepad' });
   expect(parseIntent('could you please open the settings page for my account?').kind).not.toBe('open_app');
+});
+
+// Browsers (Skydive parity round 8): Skydive has no browser commands (REA, 30 Dec); SPIDY turns the person's words into the
+// browser's own keys, checked, and only while a browser is in front.
+test('browser words become the browser\'s keys, only in a browser, and each plan ends the task', () => {
+  const chrome = win('Python documentation - Google Search - Google Chrome', 'chrome'), notepad = win('a.txt - Notepad', 'notepad');
+  const line = (s: string, w = chrome) => resolve({ instruction: s, elements: [e('Button', 'Reload')], active: w }).candidates[0]?.line;
+  expect(line('open a new tab')).toBe('press ctrl+t\ndone "Opened a new tab"');
+  expect(line('close this tab')).toBe('press ctrl+w\ndone "Closed the tab"');
+  expect(line('reopen the closed tab')).toBe('press ctrl+shift+t\ndone "Reopened the last closed tab"');
+  expect(line('go back')).toBe('press alt+left\ndone "Went back a page"');
+  expect(line('go forward')).toBe('press alt+right\ndone "Went forward a page"');
+  expect(line('refresh the page')).toBe('press f5\ndone "Reloaded the page"');
+  expect(line('next tab')).toBe('press ctrl+tab\ndone "Moved to the next tab"');
+  expect(line('pudhu tab open pannu')).toBe('press ctrl+t\ndone "Opened a new tab"');
+  expect(line('find installation on this page')).toBe('press ctrl+f\ntype "installation"\npress enter\ndone "Searched this page for installation"');
+  expect(line('open a new tab', notepad)).toBeUndefined(); // Ctrl+T means something else outside a browser
+  expect(line('go back', win('Downloads - File Explorer', 'explorer'))).toBe('press alt+left\ndone "Went back a page"');
+  expect(line('open youtube in a new tab')).toBe('press ctrl+t\ngo "youtube.com"');
+  expect(line('open my browser', notepad)).toBe('open "browser"');
+});
+test('Ctrl+W in a browser needs the person\'s own "close"; Ctrl+Shift+W always asks', async () => {
+  const { gate } = await import('../../src/main/agent/decide');
+  const base = { guide: false, elements: [], processName: 'chrome', windowTitle: 'Inbox - Google Chrome', private: false };
+  expect(gate({ op: 'press', keys: 'ctrl+w' }, { ...base, task: 'close this tab', words: 'close this tab' }).kind).toBe('allow');
+  expect(gate({ op: 'press', keys: 'ctrl+w' }, { ...base, task: 'search for python', words: 'search for python' }).kind).toBe('confirm');
+  expect(gate({ op: 'press', keys: 'ctrl+shift+w' }, { ...base, task: 'close the window', words: 'close the window' }).kind).toBe('confirm');
+  // Any app since set 2 (31 Dec): the model closed Notepad tabs nobody asked to close.
+  expect(gate({ op: 'press', keys: 'ctrl+w' }, { ...base, processName: 'notepad', windowTitle: 'a.txt - Notepad', task: 'x', words: 'x' }).kind).toBe('confirm');
+  expect(gate({ op: 'press', keys: 'ctrl+w' }, { ...base, processName: 'notepad', windowTitle: 'a.txt - Notepad', task: 'close this tab', words: 'close this tab' }).kind).toBe('allow');
+  const tabs = [{ id: '1', role: 'Button', name: 'Close Tab', rect: [10, 10, 20, 20] as [number, number, number, number], enabled: true }];
+  expect(gate({ op: 'click', at: { el: 0 }, button: 'left', count: 1 }, { ...base, elements: tabs, processName: 'notepad', windowTitle: 'a.txt - Notepad', task: 'fix the spelling', words: 'fix the spelling' }).kind).toBe('confirm');
+});
+
+test('"switch to the YouTube tab" clicks that browser tab', () => {
+  const chrome = win('Google - Google Chrome', 'chrome'), tabs = [e('TabItem', 'Google'), e('TabItem', 'YouTube'), e('Button', 'New Tab')];
+  for (const s of ['switch to the YouTube tab', 'go to the YouTube tab', 'YouTube tab-ku po']) expect(resolve({ instruction: s, elements: tabs, active: chrome }).candidates[0]?.line, s).toBe('click #1');
+});
+
+test('a tab already in front is done, not clicked again (browser e2e, 30 Dec)', () => {
+  const r = resolve({ instruction: 'Switch to the Example Domain tab', elements: [e('TabItem', 'Example Domain - Memory usage - 19.5 MB'), e('TabItem', 'Wikipedia')], active: win('Example Domain - Google Chrome', 'chrome') });
+  expect(r.candidates[0].line).toBe('done "The Example Domain tab is in front"'); expect(r.satisfied).toBeTruthy();
+});
+
+// Head-to-head with Skydive (30 Dec): plans for the tasks where Qwen fumbled or Notepad's old text got in the way.
+test('a sum goes to Calculator by its keys, and its value is known', async () => {
+  const { calcIntent, calcValue } = await import('../../src/main/agent/resolve');
+  expect(calcIntent('Open Calculator and calculate 125 times 8')).toMatchObject({ kind: 'calc', text: '125*8', target: '125 × 8' });
+  expect(calcIntent('what is 12 plus 30')).toMatchObject({ text: '12+30' }); expect(calcIntent('calculate 9 divided by 3')).toMatchObject({ text: '9/3' });
+  expect(calcIntent('open notepad')).toBeNull(); expect(calcValue('125*8')).toBe(1000); expect(calcValue('1/0')).toBeNull();
+  const line = (w: ReturnType<typeof win>) => resolve({ instruction: 'Open Calculator and calculate 125 times 8', elements: [e('Button', 'Equals')], active: w }).candidates[0]?.line;
+  expect(line(win('a.txt - Notepad', 'notepad'))).toBe('open "Calculator"');
+  expect(line(win('Calculator', 'ApplicationFrameHost'))).toBe('press escape\ntype "125*8="\ndone "125 × 8 = 1,000"');
+});
+test('"go to the Downloads folder" opens File Explorer, then the folder by its shell name, and is done when it shows', () => {
+  const line = (w: ReturnType<typeof win>) => resolve({ instruction: 'Open File Explorer and go to the Downloads folder', elements: [e('Edit', 'Address')], active: w }).candidates[0]?.line;
+  expect(line(win('Calculator', 'ApplicationFrameHost'))).toBe('open "File Explorer"');
+  expect(line(win('Home', 'explorer'))).toBe('press ctrl+l\ntype "shell:Downloads"\npress enter');
+  expect(line(win('Downloads', 'explorer'))).toBe('done "Downloads is open"');
+});
+test('Notepad that reopened older text gets a new tab before typing; text SPIDY typed counts as done', () => {
+  const doc = (v: string) => [{ ...e('Document', 'Text editor'), value: v }];
+  const np = win('*head to head one - Notepad', 'notepad'), task = 'Open Notepad and type: head to head one';
+  expect(resolve({ instruction: task, elements: doc('head to head one'), active: np, typed: [] }).candidates[0]?.line).toBe('press ctrl+n\nwait 400\ntype "head to head one"');
+  expect(resolve({ instruction: task, elements: doc('head to head one'), active: np, typed: ['head to head one'] }).candidates[0]?.line).toBe('done "Typed head to head one"');
+  expect(resolve({ instruction: task, elements: doc(''), active: np, typed: [] }).candidates[0]?.line).toBe('type "head to head one"');
+});
+
+test('File Explorer titled "Downloads - File Explorer" counts as the Downloads folder', () => {
+  expect(resolve({ instruction: 'go to the Downloads folder', elements: [], active: win('Downloads - File Explorer', 'explorer') }).candidates[0]?.line).toBe('done "Downloads is open"');
+});
+
+test('a site counts as named only when the person used it as a site (hard painting, 30 Dec: sunset.com opened unasked)', async () => {
+  const { gate, siteSaid } = await import('../../src/main/agent/decide');
+  const x = (said: string) => ({ guide: false, elements: [], processName: 'mspaint', windowTitle: 'Untitled - Paint', private: false, task: said, words: said });
+  expect(gate({ op: 'go', url: 'sunset.com' } as never, x('open paint and draw a sunset over mountains')).kind).toBe('confirm');
+  expect(gate({ op: 'go', url: 'github.com' } as never, x('go to github.com')).kind).toBe('allow');
+  expect(gate({ op: 'go', url: 'wikipedia.org' } as never, x('open wikipedia in a new tab')).kind).toBe('allow');
+  expect(siteSaid('reddit', 'reddit.com', 'open reddit')).toBe(true); expect(siteSaid('reddit', 'reddit.com', 'reddit-a open pannu')).toBe(true);
+  expect(siteSaid('tree', 'tree.com', 'draw a tree')).toBe(false);
+});
+
+// Hard painting (30 Dec): a composed landscape that keeps Paint's rules (drawing.ts).
+test('composed landscapes keep Paint\'s rules and follow the words', async () => {
+  const { composeScene, HOUSE } = await import('../../src/main/agent/drawing');
+  for (const words of ['draw a sunset over mountains with a lake and a tree', 'draw mountains', 'paint a night lake with the moon', 'draw a tree in a meadow with clouds', 'draw a landscape']) {
+    const s = composeScene(words)!; expect(s, words).toBeTruthy();
+    for (let i = 1; i < s.acts.length; i++) {
+      const a = s.acts[i], p = s.acts[i - 1];
+      // A drag right after another drag starts outside the box of that (still selected) shape, with 10 units to spare.
+      if (a.drag && p.drag) { const [x1, y1, x2, y2] = p.drag, [sx, sy] = a.drag; const inside = sx > Math.min(x1, x2) - 10 && sx < Math.max(x1, x2) + 10 && sy > Math.min(y1, y2) - 10 && sy < Math.max(y1, y2) + 10; expect(inside, `${words}: act ${i} starts inside act ${i - 1}`).toBe(false); }
+      // A new colour for a stroke only after a fill (or at the start): a colour click recolours a selected shape.
+      if (a.drag && p.drag && a.colour !== p.colour) throw new Error(`${words}: colour changes between strokes at act ${i}`);
+    }
+  }
+  const s = composeScene('Open Paint and draw a sunset over mountains with a lake and a tree')!;
+  expect(s.summary).toBe('Drew a sunset sky, three mountains, a lake, a pine tree and clouds, coloured');
+  expect(s.acts.filter((a) => a.tool === 'Triangle')).toHaveLength(4); expect(s.acts.some((a) => a.fill && a.colour === 'Orange')).toBe(true);
+  expect(composeScene('draw a rectangle')).toBeNull(); expect(HOUSE.length).toBeGreaterThan(10);
+  expect(parseIntent('Open Paint and draw a sunset over mountains with a lake and a tree')).toMatchObject({ kind: 'draw', target: 'scene', app: 'Paint' });
+  expect(parseIntent('Open Paint and draw a home')).toMatchObject({ kind: 'draw', target: 'house' });
+  const canvasEls = [e('Group', 'Using Brush tool on Canvas'), ...['Line', 'Rectangle', 'Triangle', 'Oval', 'Fill'].map((n) => e('Button', n)), ...['Black', 'Orange', 'Lavender', 'Purple', 'Light yellow', 'Turquoise', 'Green', 'Brown', 'Rose', 'White'].map((n) => e('ListItem', n))];
+  const r = resolve({ instruction: 'Open Paint and draw a sunset over mountains with a lake and a tree', elements: canvasEls, active: win('Untitled - Paint', 'mspaint'), visible: canvasEls.map((_, i) => i) });
+  expect(r.candidates[0]?.line.split('\n')[0]).toMatch(/^click #\d+$/); expect(r.candidates[0]?.line).toMatch(/drag #0@/);
+});
+
+// GB-29 (31 Dec): a sure step runs without asking Qwen; an unsure one is still offered as a choice.
+test('sure steps skip the model choice; ambiguous ones do not', async () => {
+  const { sureChoice } = await import('../../src/main/agent/choose');
+  expect(sureChoice(resolve({ instruction: 'Open Notepad', elements: [], active: win('Downloads - File Explorer', 'explorer') }))?.line).toBe('open "Notepad"');
+  expect(sureChoice(resolve({ instruction: 'Open Calculator and calculate 125 times 8', elements: [], active: win('Calculator', 'CalculatorApp') }))?.line).toMatch(/^press escape\ntype "125\*8="/);
+  expect(sureChoice(resolve({ instruction: 'search for Python documentation', elements: [], active: win('New Tab - Google Chrome') }))?.line).toBe('go "google.com/search?q=Python+documentation"');
+  expect(sureChoice(resolve({ instruction: 'Chrome open pannu', elements: [], active: win('New Tab - Google Chrome') }))?.line).toMatch(/^done /);
+  // A click on a named control is never run without the model: two controls can share a name.
+  expect(sureChoice(resolve({ instruction: 'click Save', elements: [e('Button', 'Save'), e('Button', 'Save as')], active: win('Untitled - Notepad', 'Notepad'), visible: [0, 1] }))).toBeNull();
+});
+
+// Owner, 31 Dec: "a home with a car and people", not only a home.
+test('a house with a car and people keeps Paint\'s rules', async () => {
+  const { houseScene, HOUSE } = await import('../../src/main/agent/drawing');
+  for (const words of ['draw a home with a car and people', 'draw a house with a car', 'draw a house with a family', 'draw a home']) {
+    const s = houseScene(words);
+    for (let i = 1; i < s.acts.length; i++) {
+      const a = s.acts[i], p = s.acts[i - 1];
+      if (a.drag && p.drag) { const [x1, y1, x2, y2] = p.drag, [sx, sy] = a.drag; const inside = sx > Math.min(x1, x2) - 10 && sx < Math.max(x1, x2) + 10 && sy > Math.min(y1, y2) - 10 && sy < Math.max(y1, y2) + 10; expect(inside, `${words}: act ${i} starts inside act ${i - 1}`).toBe(false); }
+      if (a.drag && p.drag && a.colour !== p.colour) throw new Error(`${words}: colour changes between strokes at act ${i}`);
+    }
+  }
+  expect(houseScene('draw a home').acts).toEqual(HOUSE);
+  expect(houseScene('Open Paint and draw a home with a car and people').summary).toMatch(/with a red car and 2 people/);
+  expect(houseScene('draw a house with a family').acts.length).toBe(HOUSE.length + 3 * 6 + 3 * 2); // each person: 6 strokes, face and shirt fills
+  expect(parseIntent('Open Paint and draw a home with a car and people')).toMatchObject({ kind: 'draw', target: 'house', app: 'Paint' });
+});
+
+// Head-to-head set 2 (31 Dec): a long paragraph, typed once, counts as typed; the label "this paragraph:" is not typed.
+test('a long paragraph is typed once, without its label, and then counts as done', () => {
+  const P = 'Spidy Computer is a desktop assistant that looks at the screen and works with the mouse and keyboard. It opens apps, types text, searches the web and draws pictures, and it checks every step before it says that the work is done.';
+  expect(parseIntent(`Open Notepad and type this paragraph: ${P}`)).toMatchObject({ kind: 'type', text: P, app: 'Notepad' }); // several sentences: the last full stop is part of the text
+  expect(parseIntent('Open Notepad and type Hello World.')).toMatchObject({ text: 'Hello World' });
+  expect(parseIntent('type the following text: hello there')).toMatchObject({ kind: 'type', text: 'hello there' });
+  const np = win('*Spidy Computer - Notepad', 'Notepad'), doc = (v: string) => [e('Document', 'Text editor', { focused: true, value: v.slice(0, 300) })];
+  const typed = [P.toLowerCase().slice(0, 200)];
+  expect(resolve({ instruction: `Open Notepad and type this paragraph: ${P}`, elements: doc(P), active: np, typed }).satisfied).toBeTruthy();
+  // Something else in the editor after SPIDY already typed in this task: never another new tab.
+  expect(resolve({ instruction: `Open Notepad and type this paragraph: ${P}`, elements: doc('older text'), active: np, typed }).candidates.some((c) => c.line.startsWith('press ctrl+n'))).toBe(false);
+});
+
+// Several steps in one instruction (head-to-head set 2, 31 Dec): worked through in order, never going back.
+test('multi-step instructions are split before each known step and resolved in order', async () => {
+  const { steps, resolveSteps } = await import('../../src/main/agent/resolve');
+  const T = 'Open YouTube and go to the AI with Thuri channel and play the latest video';
+  expect(steps(T)).toEqual(['Open YouTube', 'go to the AI with Thuri channel', 'play the latest video']);
+  for (const one of ['Open Notepad and type: head to head one', 'Open Chrome and search for Python documentation', 'Open Paint and draw a home with a car and people', 'Open Calculator and calculate 125 times 8', 'type rock and roll', 'Open File Explorer and go to the Downloads folder']) expect(steps(one), one).toEqual([one]);
+  expect(resolveSteps({ instruction: T, elements: [], active: win('New Tab - Google Chrome') }).candidates[0]?.line).toBe('go "youtube.com"');
+  const onYt = resolveSteps({ instruction: T, elements: [], active: win('YouTube - Google Chrome'), url: 'https://www.youtube.com/' });
+  expect(onYt.step).toBe(1); expect(onYt.intent).toMatchObject({ kind: 'channel', target: 'AI with Thuri' });
+  // Once past a step, it is not offered again even if its result is no longer on the screen (a video page is not the channel).
+  expect(resolveSteps({ instruction: T, elements: [], active: win('Some video - YouTube - Google Chrome'), url: 'https://www.youtube.com/watch?v=x' }, 2).step).toBe(2);
+});
+
+test('names with typos still match (Thuri for Thiru), unrelated names do not', () => {
+  expect(nameScore('AI with Thiru', 'AI with Thuri')).toBeGreaterThanOrEqual(0.8);
+  expect(nameScore('@aiwiththiru', 'AI with Thuri')).toBeGreaterThanOrEqual(0.8);
+  expect(nameScore('AI with Thiru 120K subscribers', 'AI with Thuri')).toBeGreaterThanOrEqual(0.5);
+  expect(nameScore('Tech with Tim', 'AI with Thuri')).toBeLessThan(0.5);
+});
+
+test('a channel typed two letters off is still found on the results page (set 2, 31 Dec: "Thuri" for "Thiru")', async () => {
+  const { channelHits } = await import('../../src/main/agent/resolve');
+  const E = (role: string, name: string, value = '') => ({ id: name, role, name, value, rect: [0, 0, 10, 10] as [number, number, number, number], enabled: true });
+  const els = [E('Hyperlink', 'AI with Thiru', 'https://www.youtube.com/results?search_query=AI+with+Thiru'), E('Hyperlink', '', 'https://www.youtube.com/@AI_with_Thiru'),
+    E('Hyperlink', 'AI with Thiru @AI_with_Thiru•61.9k subscribers Master Data Science', 'https://www.youtube.com/@AI_with_Thiru'), E('Hyperlink', 'AI with Thiru', 'https://www.youtube.com/@AI_with_Thiru')];
+  const hits = channelHits(els, 'AI with Thuri');
+  expect(hits.length).toBe(1); expect(hits[0].key).toBe('youtube.com/@ai_with_thiru');
+  expect(channelHits(els, 'Tech with Tim')).toEqual([]);
+});
+
+test('on the channel page: a typed name two letters off counts as arrived; a sidebar button by the handle is not the channel', async () => {
+  const { channelHits, nearlySame } = await import('../../src/main/agent/resolve');
+  expect(nearlySame('AI with Thiru', 'AI with Thuri')).toBe(true);
+  expect(nearlySame('AI with Thiru Clips', 'AI with Thuri')).toBe(false);
+  expect(nearlySame('Tech', 'Tach')).toBe(false); // short names must match exactly
+  const E = (role: string, name: string, value = '') => ({ id: name, role, name, value, rect: [0, 0, 10, 10] as [number, number, number, number], enabled: true });
+  const page = [E('Button', 'You'), E('Hyperlink', 'Subscriptions', 'https://www.youtube.com/feed/subscriptions'), E('Hyperlink', 'More', 'https://www.youtube.com/@AI_with_Thiru#'), E('Text', '@AI_with_Thiru')];
+  expect(channelHits(page, 'AI with Thuri')).toEqual([]);
+});
+
+test('the channel address alone counts as the channel page, while its tabs are still loading', () => {
+  const loading = pageOf([['Hyperlink', 'Home', { value: 'https://www.youtube.com/' }]]);
+  expect(resolve({ instruction: 'go to the AI with Thuri channel', elements: loading, active: chrome('YouTube'), url: `${YT}/@AI_with_Thiru` }).satisfied).toBeTruthy();
+  expect(resolve({ instruction: 'go to the AI with Thuri channel', elements: loading, active: chrome('YouTube'), url: `${YT}/@AI_with_Thiru_Clips` }).satisfied).toBeUndefined();
+});
+
+test('browser toolbar suggestions are never channel results; a loading YouTube page waits', () => {
+  const E = (role: string, name: string, value: string, y: number, h = 20) => ({ id: name, role, name, value, rect: [0, y, 300, h] as [number, number, number, number], enabled: true });
+  const els = [E('ListItem', 'AI with Thuri search, 1 of 3', '', 60), E('Document', 'YouTube', 'https://www.youtube.com/', 120, 800)];
+  const r = resolve({ instruction: 'go to the AI with Thuri channel', elements: els, active: chrome('YouTube'), url: 'youtube.com' });
+  expect(r.candidates.map((c) => c.line)).toEqual(['wait 1500']);
+});
+
+test('a browser save, print or open-file shortcut nobody asked for is refused', async () => {
+  const { gate } = await import('../../src/main/agent/decide');
+  const base = { guide: false, elements: [], processName: 'chrome', windowTitle: 'AI with Thiru - YouTube', private: false };
+  expect(gate({ op: 'press', keys: 'ctrl+s' }, { ...base, task: 'play the latest video', words: 'play the latest video' }).kind).toBe('refuse');
+  expect(gate({ op: 'press', keys: 'ctrl+p' }, { ...base, task: 'play the latest video', words: 'play the latest video' }).kind).toBe('refuse');
+  expect(gate({ op: 'press', keys: 'ctrl+s' }, { ...base, task: 'save this page', words: 'save this page' }).kind).toBe('allow');
+});
+
+test('address bar history suggestions over the page are not channel results', async () => {
+  const { channelHits } = await import('../../src/main/agent/resolve');
+  const E = (role: string, name: string, value = '') => ({ id: name, role, name, value, rect: [0, 300, 300, 20] as [number, number, number, number], enabled: true });
+  expect(channelHits([E('ListItem', '(68) AI with Thuri - YouTube https://youtube.com/results?search_query=AI+with+Thuri location from history, press Tab then Enter to remove')], 'AI with Thuri')).toEqual([]);
 });

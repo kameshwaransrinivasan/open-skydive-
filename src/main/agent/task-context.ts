@@ -96,7 +96,8 @@ export class TaskContext {
     const page = s.replace(/^\(\d+\)\s+/, '').replace(/\s+-\s+YouTube$/i, '').trim(), low = page.toLowerCase();
     const clicked = this.actions.filter((a) => a.kind === 'click' && a.state === 'done').map((a) => /“(.+)”/.exec(a.target)?.[1] ?? '').filter(Boolean);
     const hit = clicked.reverse().find((c) => { const n = c.toLowerCase(); return n === low || (n.length > 12 && (low.startsWith(n.slice(0, 40)) || n.startsWith(low.slice(0, 40)))); });
-    if (!hit || this.selections.at(-1)?.name === page) return;
+    // A bare site or placeholder title is a page still loading, not something opened (set 2, 31 Dec: "YouTube" was taken for a video).
+    if (!hit || this.selections.at(-1)?.name === page || /^(?:youtube|google|new tab|untitled|loading\W*)$/i.test(page)) return;
     const channel = this.channelAsked();
     this.select(channel && channel.toLowerCase() === low ? 'channel' : /youtube/i.test(s) ? 'video' : 'item', page);
   }
