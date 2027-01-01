@@ -32,7 +32,7 @@ namespace Slipstream
     static class Native
     {
         // Marks an INPUT as SPIDY's while it is built. Never sent: Input.Send replaces it with a fresh per-call tag (Tags).
-        public static readonly UIntPtr Tag = new UIntPtr(0x53000000u | (uint)new Random(Guid.NewGuid().GetHashCode()).Next(1, 0x01000000));
+        public static readonly UIntPtr Tag = new UIntPtr(SecureTags.Next()); // the helper's own mark on input it sends (Deep Audit F9: 56 random bits from the OS CSPRNG)
         // Window understanding, as Skydive.exe imports them (REA, 30 Dec): the input desktop (lock screen, UAC), the focused
         // control of the front window's thread, and whether a window hides itself from screen capture.
         [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
@@ -51,13 +51,6 @@ namespace Slipstream
         [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public UIntPtr dwExtraInfo; }
         [StructLayout(LayoutKind.Explicit)] public struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
         [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public UNION u; }
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        public struct CREDENTIAL
-        {
-            public uint Flags, Type; public string TargetName, Comment; public long LastWritten;
-            public uint CredentialBlobSize; public IntPtr CredentialBlob; public uint Persist, AttributeCount;
-            public IntPtr Attributes; public string TargetAlias, UserName;
-        }
         public delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
         public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
 
@@ -107,10 +100,6 @@ namespace Slipstream
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
         [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] public static extern int DwmGetWindowRect(IntPtr h, int attr, out RECT v, int size);
-        [DllImport("advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredWrite(ref CREDENTIAL c, uint flags);
-        [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredRead(string target, uint type, uint flags, out IntPtr cred);
-        [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredDelete(string target, uint type, uint flags);
-        [DllImport("advapi32.dll")] public static extern void CredFree(IntPtr p);
 
         // Monitors: bounds in physical pixels (the helper is Per-Monitor-V2 aware), DPI and rotation.
         public delegate bool MonitorProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data);
@@ -358,6 +347,18 @@ namespace Slipstream
     // SKD-EXT-005 as observed live in Skydive (L04, 30 Dec): a fresh random dwExtraInfo tag for every SendInput call, and the
     // hooks accept a tag only for as many events as it was issued for. A program that reads one of SPIDY's events cannot
     // reuse its tag to make its own input look like SPIDY's (with a fixed per-run tag it could, for the rest of the run).
+    /// <summary>Anti-spoofing tags for dwExtraInfo (Deep Audit F9). Was System.Random seeded from 32 bits with a 24-bit tag
+    /// space, so a process watching input could predict the next tag. Now 56 bits from the OS CSPRNG under a fixed 0x53 top byte.</summary>
+    static class SecureTags
+    {
+        static readonly System.Security.Cryptography.RandomNumberGenerator rng = System.Security.Cryptography.RandomNumberGenerator.Create();
+        static readonly byte[] buf = new byte[8];
+        public static ulong Next()
+        {
+            lock (buf) { ulong v; do { rng.GetBytes(buf); v = BitConverter.ToUInt64(buf, 0) & 0x00FFFFFFFFFFFFFFUL; } while (v == 0); return 0x5300000000000000UL | v; }
+        }
+    }
+
     static class Tags
     {
         static readonly object gate = new object();
@@ -365,12 +366,11 @@ namespace Slipstream
         static readonly Queue<KeyValuePair<ulong, long>> order = new Queue<KeyValuePair<ulong, long>>();
         static readonly Stopwatch clock = Stopwatch.StartNew();
         const long TTL = 2000; // a tag older than this is dead, used up or not
-        static readonly Random rng = new Random(Guid.NewGuid().GetHashCode());
         public static UIntPtr Issue(int events)
         {
             lock (gate)
             {
-                ulong t; do { t = 0x53000000u | (uint)rng.Next(1, 0x01000000); } while (live.ContainsKey(t) || t == Native.Tag.ToUInt64());
+                ulong t; do { t = SecureTags.Next(); } while (live.ContainsKey(t) || t == Native.Tag.ToUInt64());
                 Expire(); live[t] = events; order.Enqueue(new KeyValuePair<ulong, long>(t, clock.ElapsedMilliseconds)); Last = t;
                 return new UIntPtr(t);
             }
@@ -1130,30 +1130,6 @@ namespace Slipstream
         }
     }
 
-    static class Vault
-    {
-        const string Prefix = "SPIDY COMPUTER/", OldPrefix = "Slipstream/";
-        public static void Set(string name, string secret)
-        {
-            byte[] b = Encoding.Unicode.GetBytes(secret); if (b.Length > 2560) throw new HelperException("too_long", "That key is too long to store.");
-            IntPtr p = Marshal.AllocHGlobal(b.Length);
-            try
-            {
-                Marshal.Copy(b, 0, p, b.Length);
-                var c = new Native.CREDENTIAL { Type = 1, TargetName = Prefix + name, UserName = "SPIDY COMPUTER", CredentialBlob = p, CredentialBlobSize = (uint)b.Length, Persist = 2 };
-                if (!Native.CredWrite(ref c, 0)) throw new HelperException("vault", "Windows Credential Manager refused the key (error " + Marshal.GetLastWin32Error() + ").");
-            }
-            finally { for (int i = 0; i < b.Length; i++) Marshal.WriteByte(p, i, 0); Marshal.FreeHGlobal(p); }
-        }
-        public static string Get(string name)
-        {
-            IntPtr p; if (!Native.CredRead(Prefix + name, 1, 0, out p) && !Native.CredRead(OldPrefix + name, 1, 0, out p)) return null; // keys saved by Slipstream 0.1.x still work
-            try { var c = (Native.CREDENTIAL)Marshal.PtrToStructure(p, typeof(Native.CREDENTIAL)); return c.CredentialBlobSize == 0 ? "" : Marshal.PtrToStringUni(c.CredentialBlob, (int)c.CredentialBlobSize / 2); }
-            finally { Native.CredFree(p); }
-        }
-        public static bool Delete(string name) { bool a = Native.CredDelete(Prefix + name, 1, 0), b = Native.CredDelete(OldPrefix + name, 1, 0); return a || b; }
-    }
-
     static class Program
     {
         static readonly BlockingCollection<string> outbox = new BlockingCollection<string>();
@@ -1458,10 +1434,6 @@ namespace Slipstream
                 case "passwords": return Bounded("passwords", Int(p, "timeoutMs", 1500), 0, () => Uia.Passwords(new IntPtr(Long(p, "hwnd"))));
                 case "elementRect": return Bounded("elementRect", Int(p, "timeoutMs", 1500), 0, () => Uia.Rect(Str(p, "element")));
                 case "focused": return Bounded("focused", Int(p, "timeoutMs", 1500), 0, () => Uia.Focused());
-                case "vault.set": Vault.Set(Str(p, "name"), Str(p, "secret")); return true;
-                case "vault.get": return Vault.Get(Str(p, "name"));
-                case "vault.has": return Vault.Get(Str(p, "name")) != null;
-                case "vault.delete": return Vault.Delete(Str(p, "name"));
                 case "test.person":
                     if (!testMode) throw new HelperException("refused", "Only available in tests.");
                     if (Str(p, "kind") == "move") { Native.POINT q; Native.GetCursorPos(out q); for (int i = 1; i <= 6; i++) { Input.MoveTo(q.X + i * 5, q.Y, true); Thread.Sleep(8); } }
@@ -1481,11 +1453,13 @@ namespace Slipstream
                     }
                 case "test.integrity": { var r = new Dictionary<string, object>(); r["own"] = OwnIntegrity; r["pid"] = Integrity((uint)Long(p, "pid")); return r; }
                 // test.forge: another program sends a mouse move carrying a tag SPIDY already used (replay); test.lastTag gives it.
-                case "test.lastTag": if (!testMode) throw new HelperException("refused", "Only available in tests."); return (long)Tags.Last;
+                case "test.lastTag": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Tags.Last.ToString("x16"); // hex: a 64-bit tag does not fit a JavaScript number
+                // test.tags: issues n real tags (no input is sent), revokes them, and returns them in hex for the F9 randomness check.
+                case "test.tags": { if (!testMode) throw new HelperException("refused", "Only available in tests."); int n = Math.Min(Int(p, "n", 100), 5000); var list = new List<string>(n); for (int k = 0; k < n; k++) { var t = Tags.Issue(1); list.Add(t.ToUInt64().ToString("x16")); Tags.Revoke(t); } return list; }
                 case "test.forge":
                     {
                         if (!testMode) throw new HelperException("refused", "Only available in tests.");
-                        var i = new Native.INPUT(); i.type = 0; i.u.mi.dx = Int(p, "dx", 30); i.u.mi.dy = Int(p, "dy", 0); i.u.mi.dwFlags = 0x0001; i.u.mi.dwExtraInfo = new UIntPtr((ulong)Long(p, "extra"));
+                        var i = new Native.INPUT(); i.type = 0; i.u.mi.dx = Int(p, "dx", 30); i.u.mi.dy = Int(p, "dy", 0); i.u.mi.dwFlags = 0x0001; i.u.mi.dwExtraInfo = new UIntPtr(Convert.ToUInt64(Str(p, "extra"), 16));
                         return Native.SendInput(1, new[] { i }, Marshal.SizeOf(typeof(Native.INPUT))) == 1;
                     }
                 case "test.swap": if (!testMode) throw new HelperException("refused", "Only available in tests."); Input.TestSwap = Str(p, "on") == "True"; return Input.TestSwap;

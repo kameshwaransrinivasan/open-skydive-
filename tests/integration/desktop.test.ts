@@ -114,9 +114,9 @@ test('GB-12: SPIDY reads integrity levels and never clicks or types into a windo
 });
 test('an action planned before a stop never runs', async () => { const old = h.epoch, n = state().applied; await h.cancel('test'); await expect(h.act('click', old, { ...mid(find('Apply').rect), bound: win.hwnd })).rejects.toMatchObject({ code: 'cancelled' }); await new Promise((r) => setTimeout(r, 200)); expect(state().applied).toBe(n); });
 test('a tag SPIDY already used cannot be replayed to hide input (fresh tag per call, as Skydive)', async () => {
-  const [x, y] = win.rect; await act('move', { x: x + 60, y: y + 60 }); const t1 = await h.call<number>('test.lastTag');
-  await act('move', { x: x + 90, y: y + 70 }); const t2 = await h.call<number>('test.lastTag');
-  expect(t1).not.toBe(t2); expect(t1 >>> 24).toBe(0x53);
+  const [x, y] = win.rect; await act('move', { x: x + 60, y: y + 60 }); const t1 = await h.call<string>('test.lastTag');
+  await act('move', { x: x + 90, y: y + 70 }); const t2 = await h.call<string>('test.lastTag');
+  expect(t1).not.toBe(t2); expect(t1).toMatch(/^53[0-9a-f]{14}$/); // 56 random bits (Deep Audit F9)
   const seen = vi.fn(); h.on('user_input', seen);
   try { await h.call('test.forge', { extra: t1, dx: 40 }); await vi.waitFor(() => expect(seen).toHaveBeenCalled(), { timeout: 1500 }); }
   finally { h.off?.('user_input', seen); }
