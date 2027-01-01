@@ -88,6 +88,8 @@ See [TINYASR_TAMIL_ENGLISH_MIGRATION.md](TINYASR_TAMIL_ENGLISH_MIGRATION.md) and
   bytes, SHA-256 `4f4fd094…7fbc13`. A model with one flipped byte is refused.
 - Measured results:
   - stt-replay 12/12, stt-mic-recovery 3/3, wake-longrun 5/5.
+  - Wake accuracy, PRELIMINARY (labels from Parakeet transcripts, not audio-verified): confirmed wakes missed 1/27
+    (Parakeet 4/27), false wakes 0/21 (0/21), detected during speech 25/26 (17/23), "Dey Spidy" woke 1/2 (0/2).
   - English WER 18.1 % on 30 synthetic SAPI clips.
   - Tamil is qualitative only, because no verified references exist.
 - "Dey Spidy must not wake" fails for one of two recordings (`wake-dey` 1/2). This is an owner decision.

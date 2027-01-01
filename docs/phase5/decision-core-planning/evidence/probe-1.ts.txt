@@ -1,0 +1,63 @@
+import { Orchestrator } from 'C:/Users/kames/claude code/src/main/agent/orchestrator';
+import { VoiceSession } from 'C:/Users/kames/claude code/src/main/voice/session';
+import { classify, earlyAction, splitClauses, isComplete } from 'C:/Users/kames/claude code/src/main/voice/intent';
+import { parseIntent } from 'C:/Users/kames/claude code/src/main/agent/resolve';
+import { TaskContext } from 'C:/Users/kames/claude code/src/main/agent/task-context';
+import { writeFileSync } from 'node:fs';
+const out: any = { node: process.version, at: new Date().toISOString() };
+// ---------- A. Qwen calls today, with an IDEAL planner (always right, one turn): a lower bound.
+const SCREEN: any = [0, 0, 1920, 1080];
+class Desk {
+  epoch = 1; log: string[] = []; active: any = { hwnd: 1, title: 'Desktop', process: 'explorer', pid: 1, className: '', minimized: false, foreground: true, rect: SCREEN }; elements: any[] = [];
+  async observe() { return { frame: { at: Date.now(), jpeg: 'AAAA', width: 1024, height: 576, region: SCREEN, signature: [1], marked: [] }, windows: [this.active], active: this.active, elements: this.elements, truncated: false }; }
+  async settle() { return { changed: 0.5, signature: [2] }; }
+  async act(k: string, _e: number, p: any = {}) { this.log.push(`act ${k} ${p.keys ?? p.text ?? ''}`); return { typed: 1 } as any; }
+  async open(n: string) { this.log.push(`open ${n}`); this.active = { ...this.active, hwnd: this.active.hwnd + 1, title: `New window - ${n}`, process: n.toLowerCase() }; return { ok: true, detail: 'opened' }; }
+  async navigate(u: string) { this.log.push(`go ${u}`); this.active = { ...this.active, title: `${u} - Google Chrome`, process: 'chrome' }; return { ok: true, detail: 'the page is open' }; }
+  async windows() { return [this.active]; } async focused() { return null; } async cancel() { return ++this.epoch; } overlay() {}
+}
+async function count(text: string, plan: string[]) {
+  const desk = new Desk(); let planner = 0, checks = 0; const turns = [...plan];
+  const adapter: any = { config: { id: 'm', label: 'm', kind: 'ollama', model: 'qwen3.5:2b-q4_K_M', coords: 'auto' },
+    async *stream(r: any) { if (r.system.startsWith('You check')) { checks++; yield { type: 'text', text: 'YES' }; return; } planner++; yield { type: 'text', text: turns.shift() ?? 'done "ok"' }; } };
+  const o = new Orchestrator(desk as any, { planner: async () => adapter, options: async () => ({ cursorSpeed: 1, pauseMs: 0, sendScreenshots: true, custom: '', appHwnd: null }), state() {}, answer() {}, saved() {}, confirm: async () => true } as any);
+  const v = new VoiceSession(o as any, { heard() {}, status() {}, stopAll: async (w: string) => { await o.stop(w); }, options: () => ({ earlyStart: true, private: false }) } as any);
+  await v.typed(text); for (let i = 0; i < 400 && o.active; i++) await new Promise((r) => setTimeout(r, 10));
+  return { text, planner, checks, total: planner + checks, state: o.state, actions: desk.log };
+}
+// ---------- B. coverage of today's recognisers on the brief's phrases and variations
+const corpus: [string, string][] = [
+  ['Open Chrome','app'],['Chrome open pannu','app'],['Spidy, Chrome open pannu.','app'],['Hey Spidy chrome-a open pannunga','app'],['please open chrome','app'],['Open VS Code','app'],['VS Code open pannu','app'],['Open Calculator','app'],['calculator open pannu','app'],['notepad thora','app'],['launch spotify','app'],['Chrome-ah thirandhu vidu','app'],['can you open Chrome for me','app'],['குரோம் ஓபன் பண்ணு','app'],
+  ['Open YouTube','site'],['YouTube po','site'],['YouTube-ku po','site'],['go to github.com','site'],['open wikipedia','site'],
+  ['Increase system volume','volume'],['Volume konjam increase pannu','volume'],['volume up','volume'],['sound kammi pannu','volume'],['mute pannu','volume'],['Volume 40 vechidu','volume'],
+  ['Take screenshot','screenshot'],['screenshot edu','screenshot'],
+  ['Close YouTube','close'],['YouTube close pannu','close'],['Notepad close pannu','close'],
+  ['Open Chrome and YouTube','multi'],['Open Chrome and navigate to YouTube','multi'],['Chrome open panni YouTube po','multi'],['Chrome open panni YouTube-la PC Doc channel search pannu','multi'],['YouTube close panni VS Code open pannu','multi'],
+  ['Spidy, Chrome open panni YouTube-la PC Doc channel open panni enakku latest video play pannu.','multi'],
+  ['PC Doc channel latest video play pannu','chanlatest'],["Play PC Doc's latest video",'chanlatest'],['play the latest video from PC Doc','chanlatest'],['PC Doc channel open pannu','channel'],
+  ['Explain Python','llm'],['Python na enna','llm'],['Analyse my project','llm'],['Spidy, ennoda existing project architecture analyse panni improvements suggest pannu.','llm'],['Compare React and Vue','llm'],['Why is my application failing','llm'],
+  ['Continue my last task','context'],['Continue my previous project','context'],['Open the document I mentioned earlier','context'],['Show the pending tasks from my current project','context'],
+  ['Open that application','ambiguous'],['adha open pannu','ambiguous'],['Play the latest video from that channel','ambiguous'],
+];
+const ctx = () => new TaskContext();
+out.recognise = corpus.map(([t, want]) => {
+  const cl = splitClauses(t), per = cl.map((c) => { const k = classify({ raw: c, normalized: c, final: true }, ctx()); const i = parseIntent(c); const e = earlyAction({ raw: c, normalized: c, kind: k.kind === 'question' ? 'question' : 'new' } as any, {}); return { c, kind: k.kind, unclear: k.unclear, guide: k.guide, complete: isComplete(c), intent: i.kind, target: i.target, text: i.text, early: e }; });
+  return { t, want, n: cl.length, per };
+});
+// ---------- C. decision time of the existing deterministic chain
+const lat: number[] = [];
+for (let r = 0; r < 220; r++) for (const [t] of corpus) { const a = performance.now(); for (const c of splitClauses(t)) { const k = classify({ raw: c, normalized: c, final: true }, new TaskContext()); parseIntent(c); earlyAction({ raw: c, normalized: c, kind: k.kind } as any, {}); } if (r >= 20) lat.push(performance.now() - a); }
+lat.sort((a, b) => a - b); const p = (q: number) => +lat[Math.min(lat.length - 1, Math.floor(q * lat.length))].toFixed(4);
+out.decisionMs = { n: lat.length, p50: p(.5), p95: p(.95), p99: p(.99), max: +lat.at(-1)!.toFixed(3) };
+(async () => {
+  out.calls = [
+    await count('Open Chrome', ['done "Chrome is open"']), await count('Chrome open pannu', ['done "ok"']), await count('Open YouTube', ['done "ok"']),
+    await count('Open Calculator', ['done "ok"']), await count('Increase system volume', ['press volumeup', 'done "ok"']),
+    await count('Open Chrome and navigate to YouTube', ['done "ok"']), await count('Chrome open panni YouTube po', ['done "ok"']), await count('Explain Python', ['answer "x"\ndone "ok"']),
+  ];
+  writeFileSync(process.argv[2], JSON.stringify(out, null, 1));
+  for (const c of out.calls) console.log(`${c.total} calls (${c.planner} plan + ${c.checks} check) | ${c.state} | ${c.text} -> ${c.actions.join('; ')}`);
+  console.log('decision ms', out.decisionMs);
+  for (const r of out.recognise) console.log(`[${r.want}] ${r.t}\n    ` + r.per.map((x: any) => `«${x.c}» ${x.kind}${x.unclear ? '/unclear' : ''}${x.guide ? '/guide' : ''}${x.complete ? '' : '/incomplete'} intent=${x.intent}${x.target ? `(${x.target})` : x.text ? `(${x.text})` : ''} early=${x.early ? JSON.stringify(x.early) : '-'}`).join('\n    '));
+  process.exit(0);
+})();

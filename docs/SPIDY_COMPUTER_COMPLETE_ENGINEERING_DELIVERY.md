@@ -70,7 +70,7 @@ The installer is a build output and is not committed. It is in `release/` on thi
 | Integration (Fixture app) | `password-mask` | 1/1 PASS |
 | Integration (real speech engine, owner recordings) | `stt-replay` 12/12, `stt-mic-recovery` 3/3, `wake-longrun` 5/5 | PASS |
 | Integration | `wake-dey` | **1/2**: one "Dey Spidy" recording wakes (OWNER decision) |
-| Integration | `wake-accuracy` (90 recordings) | see the migration doc |
+| Integration | `wake-accuracy` (90 recordings, live set): PRELIMINARY, labels from Parakeet transcripts, not audio-verified | confirmed wakes missed 1/27 (Parakeet 4/27); false wakes 0/21 (0/21); wake detected during speech 25/26 (17/23); "Dey Spidy" woke 1/2 (0/2) |
 | Desktop (real mouse and keyboard) | `desktop`, `stop-e2e`, supported apps | **NOT RUN on this branch (OWNER)** |
 | Microphone | live Tamil, English, Tanglish, wake, interruption, unplugging, 30-minute session | **NOT RUN (OWNER)** |
 | Privacy runtime | `privacy-audit` (connections) | NOT RUN on this branch |

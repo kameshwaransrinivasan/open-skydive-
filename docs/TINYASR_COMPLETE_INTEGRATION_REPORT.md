@@ -104,7 +104,7 @@ Both are committed as normal Git blobs, because each is under GitHub's 100 MB li
 | `stt-replay` (owner recordings, real engine) | 12/12 PASS |
 | `stt-mic-recovery` (fake replug, gone, digital silence) | 3/3 PASS |
 | `wake-longrun` (long session, mute, pause) | 5/5 PASS with the mute fix |
-| `wake-accuracy` (90 recordings) | see the migration doc, wake section |
+| `wake-accuracy` (90 recordings, live set): PRELIMINARY, labels from Parakeet transcripts, not audio-verified | confirmed wakes missed 1/27 (Parakeet 4/27); false wakes 0/21 (0/21); wake detected during speech 25/26 (17/23); "Dey Spidy" woke 1/2 (0/2) |
 | `wake-dey` ("Dey Spidy" must not wake) | 1/2: one recording opens a session |
 | English WER (synthetic) | 18.1 % |
 | Tamil WER/CER | not measured: no verified references |

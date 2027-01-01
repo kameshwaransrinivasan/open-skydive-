@@ -88,9 +88,27 @@ words in Tamil script (மைக்ரோஃபோன், ஆடியோ, ச�
 | …163837 "Dey Spidy" (must not wake) | "Pay Spider-ஆ …", then "Spide" | "Pay Spider-ஆ …", "ஸ்பைடி" | same |
 
 Adding "Dey Spidy" or "டேய் ஸ்பைடி" as context phrases did not separate …201719 from "Hey Spidy".
-**Result: the owner's rule "Dey Spidy must never wake" FAILS with TinyASR** (`tests/integration/wake-dey.test.ts`, 0/2),
+**Result: the owner's rule "Dey Spidy must never wake" FAILS with TinyASR** (`tests/integration/wake-dey.test.ts`: 0/2 on the first run, 1/2 on the re-run with the final binary),
 while the clear English "Hey Spidy" is recognised only with the "Hey Spidy" bias. This needs the owner's decision
 (keep the bias and accept the risk; drop it and lose English "Hey Spidy"; or require a confirmation after a wake).
+
+### Wake accuracy: PRELIMINARY (90 owner recordings, `wake-accuracy.test.ts`, real engine, wake mode, 1 Jan 2027)
+
+**Preliminary:** the reference labels were read off the earlier Parakeet transcripts, not verified by a human listening
+to the audio. Both columns are scored against those same labels. The Parakeet column is its last recorded run; the two
+engines were not re-run side by side under one harness.
+
+| Live set | Parakeet, 28 Dec (archive/FINAL_VOICE_STT_REPORT.md) | TinyASR with the shipped bias |
+|---|---:|---:|
+| Confirmed wakes missed | 4/27 | 1/27 |
+| Missed, with inferred labels | 9/34 | 3/34 |
+| False wakes (session kept) | 0/21 | 0/21 (0/69 utterances) |
+| Wake detected during speech (at a partial) | 17/23 | 25/26 |
+| Post-wake words kept | 0.846 | 0.90 |
+| "Dey Spidy" opened a session | 0/2 | 1/2 |
+| False stops | 0 | 0 |
+
+Noise-reduced set, TinyASR: missed 1/13 (3/18 with inferred labels); false wakes kept 1/8; detected at a partial 12/12.
 
 ## NOT RUN (needs the owner at the computer)
 
