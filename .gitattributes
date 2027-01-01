@@ -1,0 +1,4 @@
+# Byte-exact: checked by SHA-256 (scripts/check-asr-vendor.mjs)
+*.gz binary
+*.onnx binary
+native/asr/vendor/** -text

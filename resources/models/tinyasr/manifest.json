@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "name": "TinyASR ta-te-kn-ml (Tamil used)",
+  "engine": "tinyasr",
+  "asr": "ta-te-kn-ml.tzf.gz",
+  "vad": "silero_vad.onnx.gz",
+  "lang": "ta",
+  "supported": ["ta"],
+  "note": "The pack also holds Telugu, Kannada and Malayalam; SPIDY COMPUTER uses and offers Tamil only (with the English words speakers mix in, written in Latin script).",
+  "source": {
+    "repository": "https://github.com/dkaraush/tinyasr",
+    "commit": "caecfc07cc1ebc5cc13337642ae7641c56455a6d",
+    "license": "Apache-2.0"
+  },
+  "files": {
+    "ta-te-kn-ml.tzf.gz": {
+      "sha256": "650a602c38c3472f0edc7aed79419fa059dc1b8887dc2e49e2333503add04853",
+      "bytes": 38749394,
+      "gitBlob": "023013fca051f4992c716fc187a42eb3ffd15deb",
+      "upstreamPath": "models/ta-te-kn-ml.tzf.gz"
+    },
+    "silero_vad.onnx.gz": {
+      "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+      "bytes": 1936861,
+      "gitBlob": "a7c248644718ed29544de783889463a292995045",
+      "upstreamPath": "models/silero_vad.onnx.gz"
+    }
+  }
+}

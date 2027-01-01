@@ -58,3 +58,6 @@ captures/
 *.tzf
 *.onnx
 *.tpar
+
+# Rust build output of the speech engine
+native/asr/target/

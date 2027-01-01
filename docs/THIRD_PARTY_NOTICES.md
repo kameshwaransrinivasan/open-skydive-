@@ -10,13 +10,28 @@
 
 The Anthropic SDK and its dependencies (OpenTelemetry API, standardwebhooks, @stablelib/base64, fast-sha256) were removed in 0.2.0.
 
-## Used from the owner's existing SPIDY folders (not bundled, not modified)
+## Speech engine (bundled: `bin/spidy-asr.exe`, `models/tinyasr`)
 
-Since 0.3.0 only the wake-word engine is used. SPIDY-STT (Parakeet, the SPIDY normalizer, DeepFilterNet3) is no longer used, because speech-to-text is not allowed.
+**TinyASR** (source vendored unmodified at commit `caecfc07cc1ebc5cc13337642ae7641c56455a6d`), https://github.com/dkaraush/tinyasr.
+Apache License 2.0, including its model files. The bundled model files `ta-te-kn-ml.tzf.gz` and `silero_vad.onnx.gz` are
+unmodified; see `models/tinyasr/NOTICE.md` and `models/tinyasr/LICENSE`. Per the TinyASR README the models were trained
+primarily on YODAS v3 (ESPnet, CC BY 3.0); voice activity detection uses Silero VAD (MIT License).
 
-| Component | Location | Notes |
-|---|---|---|
-| SPIDY-WakeWord: spidy_v1/v2 models, `spidy_wakeword` package, its Python environment (onnxruntime, PyAudio) | `C:\SPIDY-WakeWord` | Licences as given in that folder |
+Rust crates compiled into `spidy-asr.exe` (from `native/asr/Cargo.lock`):
+
+| Crate(s) | Licence |
+|---|---|
+| cpal 0.18.2, hound 3.5.1 | Apache-2.0 |
+| serde_json, serde_core, itoa, sha2, digest, block-buffer, crypto-common, cpufeatures, typenum, flate2, crc32fast, dasp_sample, cfg-if, sirocco, adler32furious, proc-macro2, quote, syn, version_check, windows, windows-sys, windows-core, windows-result, windows-strings, windows-link, windows-targets, windows_x86_64_msvc, windows-collections, windows-future, windows-implement, windows-interface, windows-numerics, windows-threading | MIT OR Apache-2.0 |
+| miniz_oxide | MIT OR Zlib OR Apache-2.0 |
+| adler2 | 0BSD OR MIT OR Apache-2.0 |
+| generic-array, simd-adler32, zmij | MIT |
+| memchr | Unlicense OR MIT |
+| zlib-rs | Zlib |
+| unicode-ident | (MIT OR Apache-2.0) AND Unicode-3.0 |
+
+The Parakeet speech engine (`C:\SPIDY-STT`) and the SPIDY-WakeWord engine are no longer used or run by SPIDY COMPUTER.
+The SPIDY Tanglish normalizer rules (the owner's own work) are ported into `src/main/voice/tanglish.ts`.
 
 ## Installed on request, unmodified, from their own releases
 
