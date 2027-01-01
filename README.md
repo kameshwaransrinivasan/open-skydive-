@@ -12,7 +12,7 @@ A Windows desktop agent in the SPIDY ecosystem. Speak or type a request, in Tami
 - **Answers as text.** **SPIDY COMPUTER supports voice input through existing Parakeet STT and displays responses as text. Text-to-Speech is intentionally excluded.**
 - **Reachable by the SPIDY assistant** over a local, token-protected pipe.
 
-> **Status.** See [the acceptance matrix](docs/82_FEATURE_ACCEPTANCE_MATRIX.md) for the state of each of the 82 features, and [the test report](docs/TEST_REPORT.md). Rows that need a person at the microphone are marked as not yet tested live.
+> **Status.** See [the acceptance matrix](docs/82_FEATURE_ACCEPTANCE_MATRIX.md) for the state of each of the 82 features, and [the test report](docs/archive/TEST_REPORT.md). Rows that need a person at the microphone are marked as not yet tested live.
 
 ## Install and build
 
@@ -32,8 +32,8 @@ Some integration tests move the real mouse. Read [the test section](docs/BUILD_A
 
 | | |
 |---|---|
-| [Architecture](docs/ARCHITECTURE.md) · [Architecture report](docs/ARCHITECTURE_REPORT.md) · [Model compatibility](docs/MODEL_COMPATIBILITY_REPORT.md) · [Wake word](docs/WAKEWORD_INTEGRATION.md) | How it is built |
-| [82-feature acceptance matrix](docs/82_FEATURE_ACCEPTANCE_MATRIX.md) · [Test plan](docs/TEST_PLAN_ALL_82.md) · [Test report](docs/TEST_REPORT.md) | What is proven |
+| [Architecture](docs/ARCHITECTURE.md) · [Architecture report](docs/ARCHITECTURE_REPORT.md) · [Model compatibility](docs/MODEL_COMPATIBILITY_REPORT.md) · [Wake word](docs/archive/WAKEWORD_INTEGRATION.md) | How it is built |
+| [82-feature acceptance matrix](docs/82_FEATURE_ACCEPTANCE_MATRIX.md) · [Test plan](docs/TEST_PLAN_ALL_82.md) · [Test report](docs/archive/TEST_REPORT.md) | What is proven |
 | [Skydive reference audit](docs/SKYDIVE_REFERENCE_AUDIT.md) | The behaviour it follows, and the differences |
 | [SPIDY integration](docs/SPIDY_INTEGRATION.md) | Integrations |
 | [Security and privacy](docs/SECURITY_AND_PRIVACY.md) · [Windows compatibility](docs/WINDOWS_COMPATIBILITY.md) | Safeguards and limits |

@@ -9,7 +9,7 @@ Measured on 28 December 2026 with `Get-CimInstance`, `nvidia-smi` and `ollama ps
 | GPU | NVIDIA GeForce RTX 3050 Laptop GPU, 4096 MiB; 2552 MiB in use with Qwen loaded; driver 621.47 (also Intel UHD Graphics) |
 | Disk | C: 228 GB free |
 | Qwen3.5-2B in Ollama | `qwen3.5:2b-q4_K_M`, 1.7 GB, **100% GPU**, context 8192 |
-| Parakeet STT sidecar | 981 MB RSS after load; 14.8 s load (from the replay tests in `REALTIME_VOICE_TEST_REPORT.md`) |
+| Parakeet STT sidecar | 981 MB RSS after load; 14.8 s load (from the replay tests in `archive/REALTIME_VOICE_TEST_REPORT.md`) |
 
 ## What this means
 

@@ -9,7 +9,7 @@ import { requireIdle } from './idle';
 // VOI-08: the voice shortcut (default Ctrl+Shift+Space) starts and ends the spoken command session in the REAL app, with
 // the REAL Parakeet STT sidecar (C:\SPIDY-STT, read only). The key press is a real Windows key event (SendInput through
 // .NET SendKeys), so the global hotkey path is the one a person uses. Nothing is spoken: this checks start/stop of the
-// session and the microphone, not recognition (that needs the owner; see REALTIME_VOICE_TEST_REPORT.md).
+// session and the microphone, not recognition (that needs the owner; see docs/archive/REALTIME_VOICE_TEST_REPORT.md).
 // Run: SPIDY_VOICE_SHORTCUT=1 npx vitest run tests/integration/voice-shortcut.test.ts --no-file-parallelism
 const RUN = process.env.SPIDY_VOICE_SHORTCUT === '1';
 const profile = mkdtempSync(join(tmpdir(), 'spidy-voi08-')); let app: ElectronApplication; const results: Record<string, unknown> = {};

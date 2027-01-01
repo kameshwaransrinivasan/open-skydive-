@@ -24,7 +24,7 @@
 - A compiled `sidecars/__pycache__/*.pyc` had been tracked since the `24cb357` snapshot. It is untracked now (the file stays on disk), and `__pycache__/` and `*.pyc` are in `.gitignore`.
 
 ## Not done, needs the owner, or for later
-- **Live microphone rows V1–V8** (`REALTIME_VOICE_TEST_REPORT.md`). No voice row can be VERIFIED before they run.
+- **Live microphone rows V1–V8** (`archive/REALTIME_VOICE_TEST_REPORT.md`). No voice row can be VERIFIED before they run.
 - **VOI-08:** starting voice from the shortcut, and the wake-word start with a 15 s silence timer. The shortcut could be built now. The wake-word part needs the engine.
 - **Echo rule limits:**
   - It is a heuristic: a click or key press with a media window in front.

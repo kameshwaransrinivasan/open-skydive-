@@ -7,7 +7,7 @@ import { ASR } from './helpers/asr';
  * Opens the real WASAPI microphone in wake mode for SPIDY_LIVE_MIC_S seconds (default 60) of room sound and checks that the
  * device opens, level events flow, health reports, no 50 ms block is dropped, and measures RSS and CPU while the VAD idles.
  * Nothing is recorded or written; transcripts of any speech in the room are NOT printed (only counted).
- * Take the mic.lock and heavy.lock first (team rule). Speech tests need the owner: see docs/VOICE_TEST_REPORT.md.
+ * Take the mic.lock and heavy.lock first (team rule). Speech tests need the owner: see docs/archive/VOICE_TEST_REPORT.md.
  */
 const run = process.env.SPIDY_LIVE_MIC === '1';
 const secs = Number(process.env.SPIDY_LIVE_MIC_S ?? 60);

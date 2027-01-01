@@ -273,7 +273,7 @@ How it detects a crash is UNKNOWN (REA `unk_94add3f8…`).
 
 ## Round 12 (1 Jan 2027): voice and microphone, the last parity round
 
-Full comparison: `docs/VOICE_COMPARISON.md`. It uses Skydive.exe strings only (REA `ev_3739be83…`, `ev_959912d2…`, `ev_a662efa1…`, `ev_6f0bbcb7…`). Skydive's audio was not instrumented (the owner's rule).
+Full comparison: `docs/archive/VOICE_COMPARISON.md`. It uses Skydive.exe strings only (REA `ev_3739be83…`, `ev_959912d2…`, `ev_a662efa1…`, `ev_6f0bbcb7…`). Skydive's audio was not instrumented (the owner's rule).
 
 **What Skydive does (CONFIRMED BY REA):**
 - Esc Esc stops actions, listening and seeing at once.

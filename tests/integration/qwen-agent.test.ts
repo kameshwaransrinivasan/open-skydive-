@@ -113,5 +113,5 @@ test('6 task verification: "Open Chrome and search for Python documentation." â€
   report.tests['6 chrome'].chromeTitlesBefore = titlesBefore; report.tests['6 chrome'].chromeTitlesAfter = titles; expect(titles.some((x) => /python documentation/i.test(x))).toBe(true);
 }, 400_000);
 
-// Test E (Qwen with the separate SPIDY-WakeWord engine scoring a recording) was removed with that engine (docs/FINAL_VOICE_STT_REPORT.md).
+// Test E (Qwen with the separate SPIDY-WakeWord engine scoring a recording) was removed with that engine (docs/archive/FINAL_VOICE_STT_REPORT.md).
 

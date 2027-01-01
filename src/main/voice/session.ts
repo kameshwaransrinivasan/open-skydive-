@@ -11,7 +11,7 @@
  * - Early starts are only what `earlyAction` allows: opening a known app or going to a site the person named.
  * - A follow-up joins the running task (the running step is not cut short); a correction cancels only what it negates.
  *
- * Listening modes (docs/WAKEWORD_INTEGRATION_REPORT.md):
+ * Listening modes (docs/archive/WAKEWORD_INTEGRATION_REPORT.md):
  * - 'push' (the mic button): every utterance is an instruction, as before.
  * - 'wake' (the mic stays open, every VAD-gated utterance is transcribed): outside a session an utterance is ignored unless it
  *   begins with "Spidy" or "Hey Spidy". That opens a session; the words after the wake phrase in the same utterance are kept.

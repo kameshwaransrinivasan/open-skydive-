@@ -52,5 +52,5 @@ Source: `test-results/desktop-apps.json`.
 | Item | Reason |
 |---|---|
 | Stop while Qwen is thinking, and while the STT is listening (end to end) | Not run. It needs the GPU and the STT sidecar alone on the machine, plus an idle computer. |
-| Stop with the spoken word "stop" from the live microphone | Needs the owner at the microphone (`REALTIME_VOICE_TEST_REPORT.md`, V-rows) |
+| Stop with the spoken word "stop" from the live microphone | Needs the owner at the microphone (`archive/REALTIME_VOICE_TEST_REPORT.md`, V-rows) |
 | Desktop tests "scrolls the list" and "refuses password" in the full suite | Real input from the person interrupted them earlier. Rerun `npm run test:desktop` while the computer is idle. |

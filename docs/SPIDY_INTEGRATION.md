@@ -7,7 +7,7 @@ _Updated for 0.3.0 (27 December 2026): SPIDY-STT is no longer used (speech-to-te
 | Component | Path | State |
 |---|---|---|
 | SPIDY-STT | `C:\SPIDY-STT` | **Not used since 0.3.0** (speech-to-text is not allowed). SPIDY COMPUTER does not start or read it. |
-| SPIDY-WakeWord | `C:\SPIDY-WakeWord` | Used for the wake word only (WAKEWORD_INTEGRATION.md). The folder is fixed; a setting cannot point it elsewhere. If it is missing, the wake word cannot run and Settings › Voice says so. **At the 27 December 2026 review the folder was not on this computer.** |
+| SPIDY-WakeWord | `C:\SPIDY-WakeWord` | Used for the wake word only (archive/WAKEWORD_INTEGRATION.md). The folder is fixed; a setting cannot point it elsewhere. If it is missing, the wake word cannot run and Settings › Voice says so. **At the 27 December 2026 review the folder was not on this computer.** |
 | **SPIDY Brain** | `C:\SPIDY-BRAIN` | **Not found.** Nearby folders (`C:\SPIDY-TRAINING`, `C:\ReverseCraftAI`, `~/.gemini/antigravity/brain`) are something else. |
 
 Because Brain is missing, no Brain API was assumed or called. SPIDY COMPUTER does not duplicate Brain's memory, decision engine, owner voice verification or PIN. It keeps only its own short preference memory (SET-07), which is clearly separate.

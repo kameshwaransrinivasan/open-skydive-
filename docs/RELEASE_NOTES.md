@@ -29,7 +29,7 @@
 - No spoken instructions: features that need speech-to-text are BLOCKED in the acceptance matrix.
 - `C:\SPIDY-WakeWord` was not on this computer at release, so the wake word could not run here.
 - The model sees sampled frames, one per planning turn, not video.
-- See TEST_REPORT.md and KNOWN_LIMITATIONS.md.
+- See archive/TEST_REPORT.md and KNOWN_LIMITATIONS.md.
 
 ## 0.2.0, SPIDY COMPUTER (23 December 2026)
 
@@ -70,7 +70,7 @@ Slipstream becomes **SPIDY COMPUTER**, part of the SPIDY ecosystem.
 - The model sees sampled frames, not live video.
 - Gemini, Ollama and LM Studio were not tested live on this computer.
 - SPIDY Brain was not found, so it is not integrated beyond the link.
-- See TEST_REPORT.md.
+- See archive/TEST_REPORT.md.
 
 ## 0.1.2 (22 December 2026), Slipstream
 

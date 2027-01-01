@@ -37,7 +37,7 @@
 - 10 ordinary sentences with not, no or illai are not corrections.
 - The wake phrase rules hold.
 
-**`tests/unit/voice-session.test.ts`:** the owner flow end to end, corrections, and continuing after done (see `WAKEWORD_INTEGRATION_REPORT.md`).
+**`tests/unit/voice-session.test.ts`:** the owner flow end to end, corrections, and continuing after done (see `archive/WAKEWORD_INTEGRATION_REPORT.md`).
 
 ## Not verified
 - Nothing has been checked with the real orchestrator, Qwen or the desktop. In particular, nothing yet feeds `setVerified`: it needs the lead's hook.

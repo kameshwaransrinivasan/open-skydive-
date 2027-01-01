@@ -190,7 +190,7 @@ test.runIf(ready)(`wake accuracy on ${recs.length} owner recordings (real engine
   if (process.env.SPIDY_WAKE_EVENTS) writeFileSync(process.env.SPIDY_WAKE_EVENTS, JSON.stringify(dumped));
   if (process.env.SPIDY_WAKE_OUT) writeFileSync(process.env.SPIDY_WAKE_OUT, JSON.stringify({ summary, rows }, null, 2)); // scratch output for the report; no audio
 
-  // Regression bounds (measured 28 Dec 2026, see docs/WAKEWORD_INTEGRATION_REPORT.md): wake mode must never open a session on
+  // Regression bounds (measured 28 Dec 2026, see docs/archive/WAKEWORD_INTEGRATION_REPORT.md): wake mode must never open a session on
   // a clear negative more often than measured, and the session must follow the spotter exactly.
   const live = rows.filter((r) => r.set === 'live');
   expect(live.every((r) => r.sessionOpened === r.detected)).toBe(true);
