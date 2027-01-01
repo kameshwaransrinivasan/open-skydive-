@@ -33,7 +33,13 @@ const MAX_UTT_MS: f64 = 30_000.0;
 const WAKE_PARTIAL_MS: f64 = 3000.0;
 const DEFAULT_END_MS: u32 = 700;
 const MIN_END_MS: u32 = 400;
+// Recognition is biased towards "Spidy" and "Hey Spidy" at TinyASR's default score. A name-only bias ("Spidy",
+// "ஸ்பைடி" at 2.5) was tried on 1 Jan 2027 and rejected by the owner: on the full wake-accuracy run (90 recordings,
+// run af4ba05d) it stopped "Dey Spidy" waking (0/2, was 1/2) but woke on 4/21 no-wake live recordings (was 0/21),
+// where the owner talks ABOUT Spidy ("Spidy should understand my command ..."), and missed 2/27 confirmed wakes (was 1/27).
 pub const CONTEXT: &[&str] = &["Spidy", "Hey Spidy"];
+/// Per-token bias bonus for CONTEXT.
+pub const CONTEXT_SCORE: f32 = tinyasr::DEFAULT_CONTEXT_SCORE;
 
 static T0: OnceLock<Instant> = OnceLock::new();
 static OUT: Mutex<()> = Mutex::new(());
@@ -176,9 +182,22 @@ fn new_session(m: &'static tinyasr::Models, lang: &str) -> tinyasr::Session<'sta
     let phrases = context();
     let refs: Vec<&str> = phrases.iter().map(|x| x.as_str()).collect();
     if !refs.is_empty() {
-        s.set_context_phrases(&refs, tinyasr::DEFAULT_CONTEXT_SCORE);
+        s.set_context_phrases(&refs, context_score());
     }
     s
+}
+
+/// The per-token bias bonus. SPIDY_ASR_CONTEXT_SCORE changes it only in test runs (SPIDY_ASR_TEST=1), for the wake
+/// evaluation; otherwise CONTEXT_SCORE is used.
+fn context_score() -> f32 {
+    if std::env::var("SPIDY_ASR_TEST").as_deref() == Ok("1") {
+        if let Some(v) = std::env::var("SPIDY_ASR_CONTEXT_SCORE").ok().and_then(|v| v.parse::<f32>().ok()) {
+            if v > 0.0 && v.is_finite() {
+                return v;
+            }
+        }
+    }
+    CONTEXT_SCORE
 }
 
 /// The phrases recognition is biased toward. SPIDY_ASR_CONTEXT (comma-separated, empty for none) overrides them for
@@ -341,6 +360,7 @@ fn main() {
         "engine": "tinyasr", "engineVersion": tinyasr::version(), "lang": loaded.lang, "langs": models.langs(),
         "files": loaded.files.iter().map(|(f, h)| json!({ "file": f, "sha256": h })).collect::<Vec<_>>(),
         "contextPhrases": context(),
+        "contextScore": context_score(),
         "config": { "endMs": end_ms, "blockMs": 50, "queueMax": QUEUE_MAX, "wakePartialMs": WAKE_PARTIAL_MS, "maxS": MAX_UTT_MS / 1000.0, "chunkMs": models.chunk_ms() },
         "features": { "pause": true, "health": true, "cancel": true, "modes": ["command", "wake"], "confidence": "none", "script": "word-script-estimate" }
     }));
@@ -579,6 +599,11 @@ fn main() {
                             err(&e, "command", Some("decode"), false, json!({}));
                             continue;
                         }
+                    };
+                    // Optional maxMs: decode only the start of the file (the wake evaluation reads the first seconds).
+                    let pcm = match v.get("maxMs").and_then(|v| v.as_f64()) {
+                        Some(ms) if ms > 0.0 => pcm[..pcm.len().min((ms / 1000.0 * RATE as f64) as usize)].to_vec(),
+                        _ => pcm,
                     };
                     let t = Instant::now();
                     let mut sess = new_session(models, &loaded.lang);

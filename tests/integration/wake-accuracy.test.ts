@@ -4,6 +4,7 @@ import { afterAll, expect, test } from 'vitest';
 import { SpidyStt, type SttEvent, type SttFinal } from '../../src/main/spidy/voice';
 import { afterWake, startsWithWake, SPIDY_NAMES, wakeDecision } from '../../src/main/spidy/language';
 import { ASR, asrBuilt, DATASET } from './helpers/asr';
+import { provenance, writeResult } from './helpers/provenance';
 
 /**
  * Wake accuracy, offline, on the owner's real recordings (test use only, read in place, nothing copied or written).
@@ -188,7 +189,10 @@ test.runIf(ready)(`wake accuracy on ${recs.length} owner recordings (real engine
   console.table(rows.map((r) => ({ ...r, postWake: r.postWake === null ? null : +r.postWake.toFixed(2) })));
   console.log(JSON.stringify(summary, null, 2));
   if (process.env.SPIDY_WAKE_EVENTS) writeFileSync(process.env.SPIDY_WAKE_EVENTS, JSON.stringify(dumped));
-  if (process.env.SPIDY_WAKE_OUT) writeFileSync(process.env.SPIDY_WAKE_OUT, JSON.stringify({ summary, rows }, null, 2)); // scratch output for the report; no audio
+  // Every run writes its result with provenance (run id, commit, engine and model checksums, recording manifest), so a
+  // report can never quote an older run by mistake. SPIDY_WAKE_OUT only chooses the path.
+  const saved = writeResult(provenance('wake-accuracy', await stt.load(), recs.map((r) => r.path)), { summary, rows }, process.env.SPIDY_WAKE_OUT || undefined);
+  console.log('wake-accuracy result', saved.path, 'sha256', saved.sha256);
 
   // Regression bounds (measured 28 Dec 2026, see docs/archive/WAKEWORD_INTEGRATION_REPORT.md): wake mode must never open a session on
   // a clear negative more often than measured, and the session must follow the spotter exactly.

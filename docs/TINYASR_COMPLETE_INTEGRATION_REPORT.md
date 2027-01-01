@@ -114,6 +114,12 @@ Both are committed as normal Git blobs, because each is under GitHub's 100 MB li
 ## 17. Known limitations
 
 - One "Dey Spidy" recording wakes because of the "Hey Spidy" bias. This is the owner's decision.
+  - 1 Jan 2027, tried and rejected by the owner: a name-only bias ("Spidy", "ஸ்பைடி", score 2.5). On the full
+    wake-accuracy run (90 recordings, run `af4ba05d`, result sha256 `d5d5f864…`, same PRELIMINARY labels) "Dey Spidy"
+    woke 0/2, but 4/21 no-wake live recordings woke (0/21 with the current bias), all where the owner talks about
+    Spidy ("Spidy should understand my command …"), and 2/27 confirmed wakes were missed (1/27). An earlier
+    first-6-seconds check had shown 0/14 false wakes; it missed these because the name comes later in each file.
+    The bias stays "Spidy", "Hey Spidy" at TinyASR's default score (1.3).
 - English accuracy is lower than Tamil, and English words are sometimes written in Tamil script.
 - No confidence score is given (`confidence: null`).
 - Partial latency p95 is about 1.4 s.

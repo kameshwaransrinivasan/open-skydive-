@@ -30,7 +30,7 @@ export interface SttConfidence { mean: number; min: number; tokens: number; kind
 /** Words counted by writing system. A SCRIPT estimate, not language identification (romanized Tamil counts as latin). */
 export interface SttScript { tamil: number; latin: number; other: number; tamilShare: number; label: 'tamil' | 'latin' | 'mixed' | 'none'; basis: 'word-script-estimate' }
 export interface SttFeatures { pause?: boolean; health?: boolean; cancel?: boolean; modes?: SttListen[]; confidence?: string; script?: string }
-export interface SttReady extends Base { type: 'ready'; loadMs: number; threads: number; model: string; rssMb: number; mode: 'streaming'; config: Record<string, number>; features?: SttFeatures; engine?: 'tinyasr'; engineVersion?: number; lang?: string; langs?: string[]; files?: { file: string; sha256: string }[]; contextPhrases?: string[] }
+export interface SttReady extends Base { type: 'ready'; loadMs: number; threads: number; model: string; rssMb: number; mode: 'streaming'; config: Record<string, number>; features?: SttFeatures; engine?: 'tinyasr'; engineVersion?: number; lang?: string; langs?: string[]; files?: { file: string; sha256: string }[]; contextPhrases?: string[]; contextScore?: number }
 export interface SttSpeaking extends Base { type: 'speaking'; utt: number }
 /** committed and tentative are raw engine text; normalized = Tanglish normalizer(committed + ' ' + tentative), applied in the app. */
 export interface SttPartial extends Base { type: 'partial'; utt: number; seq: number; committed: string; tentative: string; normalized: string; at: number }
