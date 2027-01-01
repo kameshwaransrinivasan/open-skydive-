@@ -14,6 +14,7 @@ import type { Adapter, ChatRequest } from '../providers/types';
 import { gate, isGuide, isStop, riskOf } from '../agent/decide';
 import type { Classification, SegmentKind, TaskContext } from '../agent/task-context';
 import { CLOSING_VERBS, CONTINUING_VERBS, CORRECTION_WORDS, latinNames, NEW_TASK, REFERRING_WORDS, stripWake, THEN_WORDS } from '../spidy/language';
+import { EARLY_APPS, EARLY_SITES } from '../spidy/early-targets';
 
 // ------------------------------------------------------------------ STT events (Agent 1, src/main/spidy/voice.ts)
 export type UttId = string | number;
@@ -252,15 +253,7 @@ export function checkRewrite(text: string, clause: { raw: string; normalized: st
 }
 
 // ------------------------------------------------------------------ early start
-/** Apps opened early by name (nothing sent, deleted or paid). Keys are what people say; values the name `open` gets. */
-export const EARLY_APPS: Record<string, string> = {
-  chrome: 'Chrome', 'google chrome': 'Chrome', kurom: 'Chrome', 'குரோம்': 'Chrome', 'கூகுள் குரோம்': 'Chrome', edge: 'Edge', 'microsoft edge': 'Edge', firefox: 'Firefox',
-  notepad: 'Notepad', 'நோட்பேட்': 'Notepad', explorer: 'File Explorer', 'file explorer': 'File Explorer', 'files': 'File Explorer', calculator: 'Calculator', calc: 'Calculator',
-  settings: 'Settings', 'vs code': 'Visual Studio Code', vscode: 'Visual Studio Code', 'visual studio code': 'Visual Studio Code', paint: 'Paint', 'ms paint': 'Paint',
-  word: 'Word', excel: 'Excel', powerpoint: 'PowerPoint', spotify: 'Spotify', 'task manager': 'Task Manager', 'snipping tool': 'Snipping Tool', camera: 'Camera', clock: 'Clock',
-};
-/** Sites opened early by name, in the browser already in use. */
-export const EARLY_SITES: Record<string, string> = { youtube: 'youtube.com', 'யூடியூப்': 'youtube.com', 'யுடியூப்': 'youtube.com', google: 'google.com', 'கூகுள்': 'google.com', 'கூகிள்': 'google.com', wikipedia: 'wikipedia.org', github: 'github.com', 'google maps': 'maps.google.com', maps: 'maps.google.com', 'chatgpt': 'chatgpt.com' };
+export { EARLY_APPS, EARLY_SITES } from '../spidy/early-targets';
 export type EarlyAction = { kind: 'open'; app: string } | { kind: 'go'; address: string };
 const OPEN_EN = /^(?:(?:please|now|then|and|also|can you|could you)\s+)*(?:open|launch|start|go\s+to)\s+(?:up\s+)?(?:the\s+)?(.+?)(?:\s+(?:app|application|website|site|page))?(?:\s+please)?[.!]*$/i;
 const OPEN_TG = /^(?:please\s+)?(.+?)(?:-?(?:a|ah|ai|ae|ya|va|ஐ|அ|ஆ|வை))?\s*(?:open|launch|start|ஓபன்|திற|திறந்து)\s*(?:pannu|pannunga|panni\s+kudu|pannidu|pannu\s+da|pannu\s+pa|panni|பண்ணு|பண்ணுங்க|பண்ணிடு|பண்ணி|விடு)?[.!]*$/iu;

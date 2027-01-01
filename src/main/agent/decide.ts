@@ -1,7 +1,7 @@
 import type { UiElement } from '../../shared/types';
 import type { Command } from './commands';
 import { isGuidePhrase, isStopPhrase, riskMulti } from '../spidy/language';
-import { EARLY_SITES } from '../voice/intent';
+import { EARLY_SITES } from '../spidy/early-targets';
 
 /** Fast local decisions. No network, no model: these must answer before the next injected event. */
 

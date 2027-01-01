@@ -23,7 +23,7 @@
 import type { UiElement, WindowInfo } from '../../shared/types';
 import { parseLine } from './commands';
 import { stripWake } from '../spidy/language';
-import { EARLY_APPS, EARLY_SITES } from '../voice/intent';
+import { EARLY_APPS, EARLY_SITES } from '../spidy/early-targets';
 import { composeScene, houseScene, sceneCommands } from './drawing';
 
 export type IntentKind = 'open_app' | 'go_site' | 'channel' | 'latest_video' | 'another_video' | 'nth_result' | 'play_named' | 'search' | 'click' | 'type' | 'cell' | 'scroll' | 'save' | 'question' | 'draw' | 'browser' | 'calc' | 'folder' | 'edit_text' | 'unknown';
