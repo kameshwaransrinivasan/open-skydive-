@@ -296,7 +296,7 @@ async function start() {
   const syncKeepFocus = () => void helper.call('input.keepFocus', { on: store.settings.keepFocus, pids: [process.pid, ...app.getAppMetrics().map((m) => m.pid)] }).catch(() => {});
   // The main SPIDY assistant reaches SPIDY COMPUTER through a local, token-protected named pipe; requests use the same
   // agent, safety gate and confirmations as the person's own instructions.
-  const bridge = new SpidyBridge(store.dir, { instruct: (t) => instruct(t, { via: 'spidy' }), stop: () => stopAll('Stopped by SPIDY'), status: () => ({ run: state.run, status: state.status, answer: state.answer, sessionId: state.sessionId, wake: state.wake, model: state.modelLabel }), show: showPanel });
+  const bridge = new SpidyBridge(store.dir, { instruct: (t) => instruct(t, { via: 'spidy' }), stop: () => stopAll('Stopped by SPIDY'), status: () => ({ run: state.run, status: state.status, answer: state.answer, sessionId: state.sessionId, wake: state.wake, model: state.modelLabel }), show: showPanel }, helper);
   let drag: { x: number; y: number; wx: number } | null = null;
   const api: { [K in Name]: (...a: Parameters<Api[K]>) => ReturnType<Api[K]> | Promise<ReturnType<Api[K]>> } = {
     boot: async () => ({ settings: store.settings, panel: state, version: app.getVersion(), tab }),

@@ -1130,6 +1130,142 @@ namespace Slipstream
         }
     }
 
+    /// <summary>
+    /// The SPIDY link pipe (Deep Audit F5). Node cannot give a named pipe an explicit DACL, so the helper owns it:
+    /// - the DACL is protected and grants GENERIC_ALL to this Windows user's SID only (no Everyone, no other users);
+    /// - the first instance uses FILE_FLAG_FIRST_PIPE_INSTANCE, so a pipe someone squatted makes start fail instead of
+    ///   letting SPIDY serve (or talk to) a stranger's pipe; PIPE_REJECT_REMOTE_CLIENTS keeps it local;
+    /// - the name is random per session (chosen by the main process and kept in a file only this user can read);
+    /// - at most MaxConnections clients at once (one extra instance stays listening so the name is never free, and a
+    ///   client over the limit is told "busy" and dropped); each line is capped; an idle client is disconnected.
+    /// Lines are relayed to the main process as "link" events; the main process checks the token and answers with link.send.
+    /// </summary>
+    static class Link
+    {
+        [StructLayout(LayoutKind.Sequential)] struct SECURITY_ATTRIBUTES { public int nLength; public IntPtr lpSecurityDescriptor; public int bInheritHandle; }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern Microsoft.Win32.SafeHandles.SafePipeHandle CreateNamedPipe(string name, uint openMode, uint pipeMode, uint maxInstances, uint outBuf, uint inBuf, uint timeout, ref SECURITY_ATTRIBUTES sa);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, uint revision, out IntPtr sd, IntPtr size);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
+        const uint PIPE_ACCESS_DUPLEX = 0x3, FILE_FLAG_OVERLAPPED = 0x40000000, FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000, PIPE_REJECT_REMOTE_CLIENTS = 0x8;
+        public const int MaxConnections = 4, MaxLine = 64000;
+        static readonly object gate = new object();
+        static readonly ConcurrentDictionary<int, System.IO.Pipes.NamedPipeServerStream> conns = new ConcurrentDictionary<int, System.IO.Pipes.NamedPipeServerStream>();
+        static ManualResetEvent stopping; static Thread acceptor; static string current; static int next, idleMs = 30000;
+        public static int Busy, Idle, TooLong;
+
+        public static string Sddl { get { string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value; return "O:" + sid + "G:" + sid + "D:P(A;;GA;;;" + sid + ")"; } }
+
+        static Microsoft.Win32.SafeHandles.SafePipeHandle Create(string path, bool first)
+        {
+            IntPtr sd; if (!ConvertStringSecurityDescriptorToSecurityDescriptor(Sddl, 1, out sd, IntPtr.Zero)) throw new HelperException("link", "Could not build the pipe's permissions (error " + Marshal.GetLastWin32Error() + ").");
+            try
+            {
+                var sa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)), lpSecurityDescriptor = sd, bInheritHandle = 0 };
+                return CreateNamedPipe(path, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0), PIPE_REJECT_REMOTE_CLIENTS, (uint)(MaxConnections + 1), 65536, 65536, 0, ref sa);
+            }
+            finally { LocalFree(sd); }
+        }
+
+        public static object Start(string name, int idle)
+        {
+            if (!Regex.IsMatch(name ?? "", "^spidy-computer-[0-9a-f]{32}$")) throw new HelperException("bad_request", "The link name must be spidy-computer- and 32 random hex digits.");
+            lock (gate)
+            {
+                Stop();
+                idleMs = Math.Max(500, Math.Min(idle, 600000));
+                string path = @"\\.\pipe\" + name;
+                var h = Create(path, true);
+                if (h.IsInvalid) { int e = Marshal.GetLastWin32Error(); h.Dispose(); throw new HelperException("link_taken", "The SPIDY link could not start: another program already holds that pipe name (error " + e + ")."); }
+                current = name; stopping = new ManualResetEvent(false); Busy = Idle = TooLong = 0;
+                var stop = stopping; acceptor = new Thread(delegate() { Accept(path, h, stop); }); acceptor.IsBackground = true; acceptor.Start();
+                return new Dictionary<string, object> { { "pipe", path }, { "sddl", Sddl }, { "maxConnections", MaxConnections }, { "idleMs", idleMs }, { "maxLine", MaxLine } };
+            }
+        }
+
+        static void Accept(string path, Microsoft.Win32.SafeHandles.SafePipeHandle first, ManualResetEvent stop)
+        {
+            var h = first;
+            while (!stop.WaitOne(0))
+            {
+                if (h == null) { h = Create(path, false); if (h.IsInvalid) { h.Dispose(); h = null; if (stop.WaitOne(100)) return; continue; } }
+                var s = new System.IO.Pipes.NamedPipeServerStream(System.IO.Pipes.PipeDirection.InOut, true, false, h); h = null;
+                try
+                {
+                    var ar = s.BeginWaitForConnection(null, null);
+                    if (WaitHandle.WaitAny(new WaitHandle[] { ar.AsyncWaitHandle, stop }) == 1) { s.Dispose(); return; }
+                    s.EndWaitForConnection(ar);
+                }
+                catch (Exception) { s.Dispose(); continue; }
+                if (conns.Count >= MaxConnections)
+                {
+                    Interlocked.Increment(ref Busy);
+                    try { var b = Encoding.UTF8.GetBytes("{\"id\":null,\"ok\":false,\"error\":\"busy\"}\n"); s.Write(b, 0, b.Length); s.Flush(); } catch (Exception) { }
+                    s.Dispose(); continue; // close without DisconnectNamedPipe: that would discard the unread "busy" reply
+                }
+                int id = Interlocked.Increment(ref next); conns[id] = s;
+                var t = new Thread(delegate() { Serve(id, s, stop); }); t.IsBackground = true; t.Start();
+            }
+            if (h != null) h.Dispose();
+        }
+
+        static void Serve(int id, System.IO.Pipes.NamedPipeServerStream s, ManualResetEvent stop)
+        {
+            uint pid = 0; try { GetNamedPipeClientProcessId(s.SafePipeHandle, out pid); } catch (Exception) { }
+            Program.Event("link", new Dictionary<string, object> { { "conn", id }, { "open", true }, { "pid", (long)pid } });
+            var buf = new byte[8192]; var line = new MemoryStream();
+            try
+            {
+                while (!stop.WaitOne(0) && s.IsConnected)
+                {
+                    var task = s.ReadAsync(buf, 0, buf.Length);
+                    if (WaitHandle.WaitAny(new WaitHandle[] { ((IAsyncResult)task).AsyncWaitHandle, stop }, idleMs) != 0)
+                    { if (!stop.WaitOne(0)) Interlocked.Increment(ref Idle); break; }
+                    int n = task.Result; if (n <= 0) break;
+                    for (int k = 0; k < n; k++)
+                    {
+                        if (buf[k] == (byte)'\n')
+                        {
+                            string l = Encoding.UTF8.GetString(line.ToArray()).Trim(); line.SetLength(0);
+                            if (l.Length > 0) Program.Event("link", new Dictionary<string, object> { { "conn", id }, { "line", l } });
+                        }
+                        else if (line.Length >= MaxLine) { Interlocked.Increment(ref TooLong); throw new IOException("line too long"); }
+                        else line.WriteByte(buf[k]);
+                    }
+                }
+            }
+            catch (Exception) { }
+            finally { Close(id); }
+        }
+
+        public static bool Send(int id, string text)
+        {
+            System.IO.Pipes.NamedPipeServerStream s; if (!conns.TryGetValue(id, out s)) return false;
+            var b = Encoding.UTF8.GetBytes((text ?? "").Replace("\n", " ") + "\n");
+            lock (s) { try { s.Write(b, 0, b.Length); s.Flush(); return true; } catch (Exception) { Close(id); return false; } }
+        }
+
+        public static bool Close(int id)
+        {
+            System.IO.Pipes.NamedPipeServerStream s; if (!conns.TryRemove(id, out s)) return false;
+            // CloseHandle, not DisconnectNamedPipe: a reply already written stays readable, and a blocked read on this handle ends.
+            s.Dispose(); Program.Event("link", new Dictionary<string, object> { { "conn", id }, { "closed", true } }); return true;
+        }
+
+        public static bool Stop()
+        {
+            lock (gate)
+            {
+                if (stopping == null) return false;
+                stopping.Set(); foreach (var id in conns.Keys.ToArray()) Close(id);
+                if (acceptor != null) acceptor.Join(2000);
+                stopping = null; acceptor = null; current = null; return true;
+            }
+        }
+
+        public static object Info() { return new Dictionary<string, object> { { "running", current != null }, { "name", current ?? "" }, { "connections", conns.Count }, { "busy", Busy }, { "idle", Idle }, { "tooLong", TooLong } }; }
+    }
+
     static class Program
     {
         static readonly BlockingCollection<string> outbox = new BlockingCollection<string>();
@@ -1397,6 +1533,11 @@ namespace Slipstream
             switch (method)
             {
                 case "ping": return Control.Epoch;
+                case "link.start": return Link.Start(Str(p, "name"), Int(p, "idleMs", 30000));
+                case "link.send": return Link.Send(Int(p, "conn", 0), Str(p, "line"));
+                case "link.close": return Link.Close(Int(p, "conn", 0));
+                case "link.stop": return Link.Stop();
+                case "link.info": return Link.Info();
                 case "cancel":
                     {
                         long e = Control.Cancel(Str(p, "reason")); double at = Timing.CancelAt, last = Timing.LastInjectAt;
