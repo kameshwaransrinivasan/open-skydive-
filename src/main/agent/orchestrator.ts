@@ -214,7 +214,7 @@ export class Orchestrator {
     if (!this.task || !this.session) return this.instruct(t, { ...meta, segment }, attachments);
     const m = { raw: meta.raw ?? (segment.raw !== t ? segment.raw : undefined), via: meta.via ?? (segment.source as TaskEvent['via']), ...(attachments.length ? { pictures: attachments.length } : {}) };
     this.keep(segment); this.fresh++; this.log('user', t, undefined, m); if (attachments.length) this.attached = [...this.attached, ...attachments].slice(-3);
-    if (this.guide && !isGuide(t)) this.guide = false; this.asked = false; this.takeover = false; this.held = null; this.avoided = 0;
+    if (this.guide && !isGuide(t)) this.guide = false; this.asked = false; this.takeover = false; this.held = null; this.heldKeys.clear(); this.avoided = 0;
     let cut = false;
     if (mode === 'correct' && segment.cancels?.length) {
       for (const s of this.segs) if (segment.cancels.includes(s.id)) s.state = 'cancelled';
@@ -294,6 +294,8 @@ export class Orchestrator {
    * nothing, and goes on only when Windows' own input desktop is back; then it looks at the screen again.
    */
   private held: { why: string; event: boolean } | null = null; private avoided = 0;
+  /** Keys a `hold` command left down (the helper lets go of all of them on release or stop); the gate judges presses with them. */
+  private heldKeys = new Set<string>();
   hold(why: string, waitForEvent = true) { if (!this.active) return; this.held = { why, event: waitForEvent }; if (['acting', 'thinking', 'observing'].includes(this.state)) { this.takeover = true; this.turn?.abort(); } this.wake?.(); }
   release() { if (this.held) { this.held.event = false; this.wake?.(); } }
   private async pauseForHold(signal: AbortSignal) {
@@ -776,7 +778,7 @@ export class Orchestrator {
     // Name what a coordinate click would hit, so the gate judges the control and not just numbers.
     let judged: Command = c, unnamed = false;
     if (c.op === 'click' && !('el' in c.at)) { try { const p = this.point(c.at, obs, space), i = elementAt(obs.elements, p.x, p.y); if (i >= 0) judged = { ...c, at: { el: i } }; else unnamed = true; } catch (e) { return fail((e as Error).message); } }
-    const v = gate(judged, { guide: this.guide, elements: obs.elements, processName: obs.active?.process ?? '', windowTitle: obs.active?.title ?? '', task: this.task, words: this.personWords(), unnamed, private: o.appHwnd !== null, url: this.context?.app?.url, unidentified: !obs.active || !obs.active.pid || !obs.active.process, windowClass: obs.active?.className });
+    const v = gate(judged, { guide: this.guide, elements: obs.elements, processName: obs.active?.process ?? '', windowTitle: obs.active?.title ?? '', task: this.task, words: this.personWords(), unnamed, private: o.appHwnd !== null, url: this.context?.app?.url, unidentified: !obs.active || !obs.active.pid || !obs.active.process, windowClass: obs.active?.className, held: [...this.heldKeys] });
     if (v.kind === 'refuse') return fail(`refused. ${v.why}`);
     if (v.kind === 'confirm') {
       // Stable intent: a step that needs an OK is never taken from words still being spoken. Wait for the final transcript.
@@ -864,8 +866,8 @@ export class Orchestrator {
           detail = now === null ? 'warning: typed, but the field cannot be read back. Look at the screen to see whether the text is there' : now.replace(/\r/g, '') === c.text.replace(/\r/g, '') ? 'the field has that text' : `warning: the field now reads "${now.slice(0, 80)}"`; break;
         }
         case 'press': await this.desk.act('press', epoch, { keys: c.keys, bound: bound || obs.active?.hwnd || 0 }); break;
-        case 'hold': await this.desk.act('hold', epoch, { key: c.key, bound }); break;
-        case 'release': await this.desk.act('release', epoch); break;
+        case 'hold': await this.desk.act('hold', epoch, { key: c.key, bound }); this.heldKeys.add(c.key === 'control' ? 'ctrl' : c.key); break;
+        case 'release': await this.desk.act('release', epoch); this.heldKeys.clear(); break;
       }
       const s = await this.desk.settle(start, c.op === 'open' ? 2500 : 1200, sig); if (sig.aborted) throw new Interrupted();
       const canvasAfter = canvasBefore && canvasEl ? await this.desk.peekArea!(canvasEl.rect).catch(() => null) : null;
