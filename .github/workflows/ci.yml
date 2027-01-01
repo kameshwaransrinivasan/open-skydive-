@@ -1,0 +1,54 @@
+# SPIDY COMPUTER continuous integration (Windows only: the app, the native helper and the speech engine are Windows programs).
+# Runs everything that needs no person, no microphone, no real desktop input and no local model. The desktop, microphone
+# and Qwen suites (tests/integration) need the owner's computer and are run there; see docs/DEEP_AUDIT_REMEDIATION_REPORT.md.
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Dependency vulnerabilities (npm)
+        run: npm audit --audit-level=moderate
+      - name: Speech engine vendor source and model checksums
+        run: node scripts/check-asr-vendor.mjs
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/asr/target
+          key: cargo-${{ hashFiles('native/asr/Cargo.lock') }}
+      - name: Speech engine tests (cargo)
+        working-directory: native/asr
+        run: cargo test --locked
+      - name: Native helper, test window and speech engine
+        run: node scripts/build-native.mjs
+      - name: Release helper (refuses test commands)
+        run: node scripts/build-native.mjs --release --out-suffix --skip-asr
+      - name: TypeScript
+        run: npx tsc --noEmit -p .
+      - name: Import cycles
+        run: node scripts/check-cycles.mjs
+      - name: Unit tests
+        run: npx vitest run tests/unit
+      - name: Helper and speech-engine checks that need no desktop input
+        run: npx vitest run tests/integration/helper-test-hooks.test.ts tests/integration/stt-mic-recovery.test.ts --no-file-parallelism
+      - name: App bundle
+        run: node scripts/build.mjs
