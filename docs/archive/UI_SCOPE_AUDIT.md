@@ -86,7 +86,7 @@ Records found in `%APPDATA%\SPIDY COMPUTER` (copied there from `%APPDATA%\Slipst
 | `Documents\Slipstream Projects\127-0-0-1` | The sample reconstruction output of that rebuild | **Deleted, after a backup** |
 | `sessions/*.json` (9) | Real tasks that really ran, typed or spoken. Six include the owner's own Tamil and English voice commands. | **Kept**. They are not demo data. The three from 22 Dec ("Open Notepad", "Show me where the File menu is", "open chrome") were real runs on the real desktop, not seeded records. Delete any of them in Sessions if you do not want them. |
 
-**Backup:** `C:\Users\kames\Documents\SPIDY COMPUTER backups\2026-12-23 demo cleanup\`, about 2.3 MB. It was checked byte for byte with `diff -r` before anything was deleted.
+**Backup:** `%USERPROFILE%\Documents\SPIDY COMPUTER backups\2026-12-23 demo cleanup\`, about 2.3 MB. It was checked byte for byte with `diff -r` before anything was deleted.
 
 **Not touched:**
 - `%APPDATA%\Slipstream`: the old app's own data, which still holds copies of the same demo records. It is never read again once SPIDY COMPUTER has settings.

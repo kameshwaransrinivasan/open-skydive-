@@ -133,7 +133,7 @@ Five agents audited read-only. Their reports are in the session scratchpad (`voi
 
 | Area | Finding | Detail |
 |---|---|---|
-| STT | The engine is present at `G:\My Drive\SPIDY-STT`. Native streaming is **not possible** (encoder has no cache tensors; upstream says so). Rolling 1 s chunks with 6 s back and 2 s ahead: 280 ms per step, 18.8% word difference. 0.2.0's re-decode grows with the square of the length. | `STT_BASELINE_REPORT.md` |
+| STT | The engine is present at `<synced drive>\SPIDY-STT`. Native streaming is **not possible** (encoder has no cache tensors; upstream says so). Rolling 1 s chunks with 6 s back and 2 s ahead: 280 ms per step, 18.8% word difference. 0.2.0's re-decode grows with the square of the length. | `STT_BASELINE_REPORT.md` |
 | Wake word, TTS, Brain | All three **missing** on this computer. TTS is reserved to the owner's friend. Brain exists only as archived library code with no pipe client. | `VOICE_BASELINE_REPORT.md` |
 | Intent (Qwen) | Qwen3.5-2B classifies speech types poorly (33–54% across 52 cases; 0 of 10 partials marked incomplete). It rewrites a stable clause well (21/24, ~180 ms). Rules pick the correction target 12/12. **Rules classify, Qwen rewrites.** Native tool calls parse correctly on 0.40.26, but the model chose wrongly 3 of 6 times, so the line protocol stays. | Agent 2 |
 | Execution | Actions have no IDs or memory past a turn. Every new instruction cancels the running step. Interrupted effects go unrecorded, so they get repeated. Website addresses open in the default browser in a new tab. Stop does not block a task that is already starting. | Agent 4 |

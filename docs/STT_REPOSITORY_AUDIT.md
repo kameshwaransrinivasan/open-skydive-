@@ -9,7 +9,7 @@ Date: 28 Dec 2026. Read-only audit. Nothing tracked in C:\SPIDY-STT was changed.
 | Remote | https://github.com/kameshwaransrinivasan/STT.git |
 | Commit | `2f615c929271a406b2fe852b39989d774957d4aa` ("Add SPIDY-STT Python dependencies") |
 | Working tree | `git -C C:/SPIDY-STT status --short --ignored` shows only ignored paths: `third_party/parakeet-tamil-kili/.venv/` (the venv made for this audit) and `__pycache__/` folders (written by Python when the engine is imported; ignored by `.gitignore`) |
-| Line endings | `core.autocrlf=true`: text files are checked out with CRLF. `diff -rq --strip-trailing-cr` shows `scripts/` is identical to `G:\My Drive\SPIDY-STT\scripts` |
+| Line endings | `core.autocrlf=true`: text files are checked out with CRLF. `diff -rq --strip-trailing-cr` shows `scripts/` is identical to `<synced drive>\SPIDY-STT\scripts` |
 
 Layout:
 

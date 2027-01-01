@@ -7,9 +7,9 @@
 ## Components
 | Component | State on this computer | Evidence |
 |---|---|---|
-| Parakeet Tamil Kili INT8 STT | **Present** at `G:\My Drive\SPIDY-STT`, with its venv and model. SPIDY COMPUTER 0.3.0 does not use it, because the earlier directive removed STT. The 0.2.0 integration is in commit `24cb357`. | `STT_BASELINE_REPORT.md` |
+| Parakeet Tamil Kili INT8 STT | **Present** at `<synced drive>\SPIDY-STT`, with its venv and model. SPIDY COMPUTER 0.3.0 does not use it, because the earlier directive removed STT. The 0.2.0 integration is in commit `24cb357`. | `STT_BASELINE_REPORT.md` |
 | SPIDY Tanglish Normalizer | Present in the STT workspace (`scripts/`). SPIDY COMPUTER also has its own `src/main/spidy/language.ts` for stop phrases and wake-word stripping. | Agent 1, Agent 2 |
-| Wake word ("Spidy", "Hey Spidy") | **Engine missing.** `C:\SPIDY-WakeWord` is gone; only a shortcut last used on 17 Dec remains. `G:\My Drive\SPIDY-WAKEWORD` (`spidy_multiwake_v0_1.onnx`) is absent too. Deep searches of C:, D:, G:, AppData and Program Files found nothing. The host `sidecars/spidy_wakeword_host.py` is still in the repo. | Agent 1 |
+| Wake word ("Spidy", "Hey Spidy") | **Engine missing.** `C:\SPIDY-WakeWord` is gone; only a shortcut last used on 17 Dec remains. `<synced drive>\SPIDY-WAKEWORD` (`spidy_multiwake_v0_1.onnx`) is absent too. Deep searches of C:, D:, G:, AppData and Program Files found nothing. The host `sidecars/spidy_wakeword_host.py` is still in the repo. | Agent 1 |
 | TTS | **None exists.** The repo has no TTS calls, there is no `SPIDY-TTS` folder, and SPIDY Brain's `speak()` hook is empty. SPIDY-TRAINING's rules say the owner's friend makes the TTS. A separate OpenJarvis checkout has Kokoro and SAPI code; it is not SPIDY's approved TTS and is not used. `D:\SPIDY-JARVIS-VOICE-DATASET-0.2.2` prepares voice clips; it is not an engine. | Agents 1, 5 |
 | SPIDY Brain | **Not running software.** It exists only as archived library code in `C:\SPIDY-TRAINING\archive\application\brain` (47 offline tests pass). It has no pipe client to SPIDY COMPUTER's `\\.\pipe\spidy-computer`, and its interface (one action at a time) differs from `bridge.ts` (whole tasks). | Agent 5 |
 | Microphone | "Microphone Array (Realtek(R) Audio)", 48 kHz | Agent 1 |

@@ -37,7 +37,7 @@ Set up on 23 December 2026 on the owner's laptop. Every figure here was measured
 | Format | GGUF, **Q4_K_M**, 1.7B parameters, family qwen3vl + clip (vision), llama.cpp runner |
 | Capabilities (Ollama) | completion, **vision**, **tools** |
 | Advertised context | 262,144 tokens. **Not used as the default.** |
-| Stored in | `C:\Users\kames\.ollama\models` |
+| Stored in | `%USERPROFILE%\.ollama\models` |
 | First run | `ollama run qwen3-vl:2b-instruct "In one short sentence, what is the capital of France?"` answered "The capital of France is Paris." in 8.2 s, including the cold load |
 | Where it runs | `ollama ps`: **1.8 GB, 100% GPU**, context 4096. VRAM went from 856 to 3449 MiB (+2.6 GB); 514 MiB stayed free. |
 | RAM it costs | `llama-server.exe` working set 583 MB. Available RAM went from 803 to 771 MB. The weights are on the graphics card. |

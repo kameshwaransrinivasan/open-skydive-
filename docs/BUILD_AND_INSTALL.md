@@ -18,7 +18,7 @@ On first start, Slipstream's settings and sessions (and its old `investigations`
 
 ### Voice (the owner's Parakeet STT)
 
-Speech is recognised by the owner's existing Parakeet Tamil Kili INT8 engine, which stays in its own folder: `C:\SPIDY-STT` (or `G:\My Drive\SPIDY-STT`) with its Python environment (`third_party\parakeet-tamil-kili\.venv`). The installer carries only the small sidecar script (`resources\sidecars\spidy_stt_service.py`) that runs it; the engine, Python and models are not copied. Audio is never written to disk. Responses are shown as text: **Text-to-Speech is intentionally excluded.**
+Speech is recognised by the owner's existing Parakeet Tamil Kili INT8 engine, which stays in its own folder: `C:\SPIDY-STT` (or `<synced drive>\SPIDY-STT`) with its Python environment (`third_party\parakeet-tamil-kili\.venv`). The installer carries only the small sidecar script (`resources\sidecars\spidy_stt_service.py`) that runs it; the engine, Python and models are not copied. Audio is never written to disk. Responses are shown as text: **Text-to-Speech is intentionally excluded.**
 
 ### Then
 

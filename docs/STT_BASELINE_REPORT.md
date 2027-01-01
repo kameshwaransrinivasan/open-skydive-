@@ -5,7 +5,7 @@
 ## The engine as it is
 | Item | Finding |
 |---|---|
-| Location | `G:\My Drive\SPIDY-STT`, on Google Drive. It was `C:\SPIDY-STT` in 0.2.0. It contains the model, its own `.venv`, the Kili inference code and the SPIDY Tanglish Normalizer scripts. |
+| Location | `<synced drive>\SPIDY-STT`, on Google Drive. It was `C:\SPIDY-STT` in 0.2.0. It contains the model, its own `.venv`, the Kili inference code and the SPIDY Tanglish Normalizer scripts. |
 | Model | `models/parakeet_kili/onnx`: `encoder_int8.onnx`, 3.3 MB, plus `encoder_int8.onnx.data`, 838 MB; `dec.npz`, 77 MB; `frontend.npz`; `meta.json` |
 | Architecture | FastConformer encoder with a TDT decoder (an LSTM prediction network) |
 | Owner rule | "STT is finished by the owner: never rebuild or modify it" (SPIDY-TRAINING). SPIDY COMPUTER changes only its own wrapper, `sidecars/spidy_stt_service.py`. |

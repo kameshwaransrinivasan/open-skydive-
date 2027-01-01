@@ -16,7 +16,7 @@ A Windows desktop agent in the SPIDY ecosystem. Speak or type a request, in Tami
 
 ## Install and build
 
-See [Build and install](docs/BUILD_AND_INSTALL.md). Needs Windows 10 or 11 and Node 24 to build, and [Ollama](https://ollama.com) with `qwen3.5:2b-q4_K_M` to run tasks. Voice needs the owner's SPIDY-STT folder (`C:\SPIDY-STT` or `G:\My Drive\SPIDY-STT`) with its Python environment.
+See [Build and install](docs/BUILD_AND_INSTALL.md). Needs Windows 10 or 11 and Node 24 to build, and [Ollama](https://ollama.com) with `qwen3.5:2b-q4_K_M` to run tasks. Voice needs the owner's SPIDY-STT folder (`C:\SPIDY-STT` or `<synced drive>\SPIDY-STT`) with its Python environment.
 
 ```
 npm install

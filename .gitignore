@@ -26,10 +26,35 @@ test-results/
 Thumbs.db
 Desktop.ini
 
-# Graphify (development tool) cache; graph.html, graph.json and GRAPH_REPORT.md are kept
-graphify-out/cache/
+# Graphify is a required architecture tool, but its raw output describes the whole working tree (including local
+# captures) and is not published unless separately sanitized and approved. Sanitized summaries live in docs/.
+graphify-out/
 
 # Python bytecode
 __pycache__/
 *.pyc
-graphify-out/
+
+# Private telemetry, captures and recordings (Deep Audit section 3.1). Raw observer logs, input-timing and microphone-level
+# CSVs, screenshots and recordings stay on the machine that made them; only written analysis (.md) is committed.
+docs/rea/live/**
+!docs/rea/live/
+!docs/rea/live/**/
+!docs/rea/live/**/*.md
+docs/rea/evidence/**
+!docs/rea/evidence/
+!docs/rea/evidence/**/*.md
+docs/rea/**/*.jsonl
+docs/rea/**/*.csv
+docs/rea/**/*.png
+*.webm
+*.wav
+*.flac
+*.mp3
+*.m4a
+recordings/
+captures/
+
+# TinyASR models are committed only under resources/models/tinyasr with a checksum manifest; unpacked copies are local.
+*.tzf
+*.onnx
+*.tpar

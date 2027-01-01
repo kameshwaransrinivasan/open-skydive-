@@ -4,11 +4,11 @@
 | Component | Version / location |
 |---|---|
 | REA (rea-agents) | 7.2.0, `~/.claude/TRADEXZEN/.research-tools/rea-run/node_modules/rea-agents`, Node 24.24.0; MCP registration in `~/.claude.json` → `mcpServers.rea` |
-| Ghidra | 12.2 (NSA release `Ghidra_12.2_build`, zip SHA-256 `2c2cd776…a7be67` verified) at `C:\Users\kames\tools\ghidra_12.2_PUBLIC` — installed 2026-12-30 with owner approval |
-| JDK | Eclipse Temurin 25.0.5.1+2 (zip SHA-256 `849d380a…5eb5b` verified) at `C:\Users\kames\tools\jdk-25.0.5.1+2` |
+| Ghidra | 12.2 (NSA release `Ghidra_12.2_build`, zip SHA-256 `2c2cd776…a7be67` verified) at `%USERPROFILE%\tools\ghidra_12.2_PUBLIC` — installed 2026-12-30 with owner approval |
+| JDK | Eclipse Temurin 25.0.5.1+2 (zip SHA-256 `849d380a…5eb5b` verified) at `%USERPROFILE%\tools\jdk-25.0.5.1+2` |
 | Env | User env `GHIDRA_INSTALL_DIR`, `JAVA_HOME`; REA registration env also `GHIDRA_HEADLESS_MAXMEM=4G`, `REA_GHIDRA_STARTUP_TIMEOUT_MS=2400000` |
 | Heap | `ghidra_12.2_PUBLIC\support\analyzeHeadless.bat` `MAXMEM_DEFAULT` 2G→4G (original kept as `analyzeHeadless.bat.orig`) |
-| Config backups | `C:\Users\kames\SPIDY-backups\2026-12-30-rea-ghidra-setup\` |
+| Config backups | `%USERPROFILE%\SPIDY-backups\2026-12-30-rea-ghidra-setup\` |
 
 `rea setup --client claude-code` doctor: Ghidra provider **available**, 10/10 checks healthy. IDA not configured; Hopper and Kuna are unsupported on Windows; JADX not needed.
 

@@ -4,7 +4,7 @@ Date: 28 Dec 2026. Scope: the sidecar `sidecars/spidy_stt_service.py`, the clien
 
 ## Engine root
 
-- `DEFAULT_STT_ROOT` is now `C:\SPIDY-STT` (the clone at commit 2f615c9, with its own venv). `ALT_STT_ROOT` is `G:\My Drive\SPIDY-STT`. `STT_ROOTS` holds both.
+- `DEFAULT_STT_ROOT` is now `C:\SPIDY-STT` (the clone at commit 2f615c9, with its own venv). `ALT_STT_ROOT` is `<synced drive>\SPIDY-STT`. `STT_ROOTS` holds both.
 - The sidecar's own fallback, used when `SPIDY_STT_ROOT` is unset, is also `C:\SPIDY-STT`. The client always passes the root explicitly.
 - Both roots pass the full real-engine replay suite (below).
 
@@ -44,14 +44,14 @@ There is no wake-word engine on this computer. In wake mode the microphone stays
 | `npx tsc -p . --noEmit` | exit 0 |
 | `npx vitest run tests/unit` | 16 files, 226 tests passed (stt-client.test.ts: 19, of which 11 are new) |
 | `npx vitest run tests/integration/stt-replay.test.ts` (root C:\SPIDY-STT) | 12/12 passed |
-| same with `SPIDY_STT_ROOT='G:\My Drive\SPIDY-STT'` | 12/12 passed (the first run failed 1/12: health timed out because native imports ran after `ready`; fixed by importing before `ready`) |
+| same with `SPIDY_STT_ROOT='<synced drive>\SPIDY-STT'` | 12/12 passed (the first run failed 1/12: health timed out because native imports ran after `ready`; fixed by importing before `ready`) |
 | scored decode vs Kili `transcribe_words`, 57 recordings | 57 identical, 0 different |
 
 New real-engine tests: features and health after load; decode confidence and script; wake-mode replay of 2 recordings (wake phrase in the transcript, later words kept, partials only at 960/1920/2880 ms); wake-to-command handoff mid-utterance (1 utterance; partials `wake@960 command@1920 … command@8640`; final tagged command); cancel of a real-time replay.
 
 ## Measured numbers (real engine, recordings replayed at real-time pace, 4 threads)
 
-| Measure | C:\SPIDY-STT | G:\My Drive\SPIDY-STT |
+| Measure | C:\SPIDY-STT | <synced drive>\SPIDY-STT |
 |---|---|---|
 | Load to `ready` (now including native imports) | 4.6 s warm (cold first load after clone: 16.9 s, direct script) | 9.4 s |
 | RSS after load (working set) | 982–1046 MB | 982–1042 MB |
