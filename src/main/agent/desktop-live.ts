@@ -21,6 +21,10 @@ const bare = (u: string) => u.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').r
  * Screen frames come from a live Chromium capture stream (Windows Graphics Capture / Desktop Duplication underneath)
  * held open by a hidden window. The stream runs continuously; frames are sampled from it, never from a file.
  */
+/** How long the other windows' password rectangles are reused (the window in front is read fresh for every picture). */
+export const OTHERS_MS = 1500;
+/** How often the recording's password mask is read again. */
+export const REC_MASK_MS = 700;
 export class LiveDesktop implements Desktop {
   private streamFor = ''; private apps: { name: string; id: string }[] | null = null; private streamLock: Promise<unknown> = Promise.resolve();
   onCapture: (active: boolean) => void = () => {}; maxEdge = 1366;
@@ -127,10 +131,29 @@ export class LiveDesktop implements Desktop {
     const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
     const src = sources.find((s) => s.display_id === String(d.id)) ?? (screen.getAllDisplays().length === 1 ? sources[0] : undefined);
     if (!src) throw new Error('That display cannot be recorded.');
-    return this.ask<{ width: number; height: number; mime: string }>('capture:recStart', { sourceId: src.id }, 12_000);
+    // Password fields are blacked out in the recording too (Deep Audit #8): the capture window encodes a canvas on which
+    // each frame is drawn and the current mask painted over it. The mask is read before the first frame is encoded and
+    // refreshed every REC_MASK_MS; while it cannot be read, the whole frame is black.
+    const region = this.physical(d); this.recRegion = region;
+    await this.recMaskNow();
+    const r = await this.ask<{ width: number; height: number; mime: string }>('capture:recStart', { sourceId: src.id }, 12_000);
+    this.recTimer = setInterval(() => { void this.recMaskNow(); }, REC_MASK_MS);
+    return r;
   }
+  private recRegion: Rect | null = null; private recTimer: NodeJS.Timeout | null = null; private recMasking = false;
+  /** Reads where password fields are on the recorded display and sends the mask to the recorder (null mask: all black). */
+  private async recMaskNow() {
+    const region = this.recRegion; if (!region || this.recMasking) return; this.recMasking = true;
+    try {
+      this.othersCache = null; // fresh for the recording: every visible window, the one in front included
+      const rects = await this.otherSecrets(region, 'background'), [rx, ry, rw, rh] = region;
+      const mask = rects === null ? null : rects.map(([x, y, w, h]) => [(x - rx) / rw, (y - ry) / rh, w / rw, h / rh]);
+      await this.ask('capture:recMask', { mask }, 5_000).catch(() => {});
+    } finally { this.recMasking = false; }
+  }
+  private recEnd() { if (this.recTimer) clearInterval(this.recTimer); this.recTimer = null; this.recRegion = null; }
   recDrain() { return this.ask<string>('capture:recDrain', null, 10_000); }
-  recStop() { return this.ask<string>('capture:recStop', null, 15_000); }
+  recStop() { this.recEnd(); return this.ask<string>('capture:recStop', null, 15_000); }
   async endCapture() { this.streamFor = ''; await this.ask('capture:stop', null).catch(() => {}); this.onCapture(false); }
   captureLost() { this.streamFor = ''; this.onCapture(false); }
 
@@ -164,6 +187,20 @@ export class LiveDesktop implements Desktop {
     return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: d.label || `Display ${i + 1}`, rect: this.physical(d), scale: d.scaleFactor, rotation: d.rotation, primary: d.id === primary }));
   }
   private appWindow: WindowHandle | null = null;
+  private othersCache: { key: string; at: number; rects: Rect[] } | null = null;
+  /**
+   * Where password fields are in every visible window on `region` (Deep Audit #8), plus the whole rectangle of any window
+   * that could not be read in time (masked completely rather than shown). SPIDY's own windows are left out. Kept for
+   * OTHERS_MS: background windows rarely change, and the window in front is always read fresh by the caller.
+   * null when the helper could not answer at all.
+   */
+  async otherSecrets(region: Rect, lane: 'reads' | 'background' = 'reads'): Promise<Rect[] | null> {
+    const key = region.join(','), c = this.othersCache;
+    if (c && c.key === key && Date.now() - c.at < OTHERS_MS) return c.rects;
+    const r = await this.helper.call<{ secure: Rect[]; blind: Rect[] }>('passwords.visible', { region, skipPids: this.ownPids(), timeoutMs: 2500, perWindowMs: 600 }, 4000, { lane }).catch(() => null);
+    if (!r) return null;
+    const rects = [...r.secure, ...r.blind]; this.othersCache = { key, at: Date.now(), rects }; return rects;
+  }
   async observe(o: { image: boolean; appHwnd: number | null; displayId?: number | null; mark?: (elements: UiElement[]) => number[] }, retried = false): Promise<Observation> {
     const tw = performance.now(); const [windows] = await Promise.all([this.windows(), this.refreshMonitors()]), own = new Set(this.ownPids()); const windowsMs = performance.now() - tw;
     // When our own panel has the focus, the window the person means is the topmost one that is not ours.
@@ -197,11 +234,14 @@ export class LiveDesktop implements Desktop {
     }
     const uiaMs = performance.now() - t0;
     // If the controls could not be read we cannot tell where password fields are, so no picture of that window is sent.
-    const blind = !!active && !active.minimized && !snap, image = o.image && !blind;
+    // Password fields of the OTHER visible windows on the display too (Deep Audit #8); a window stream (app mode) shows one
+    // window only. null: they could not be read at all, so no picture is sent.
+    const otherMask = o.image && !o.appHwnd ? await this.otherSecrets(region, 'reads') : [];
+    const blind = !!active && !active.minimized && !snap, image = o.image && !blind && otherMask !== null;
     const te = performance.now(); await streaming; const streamWaitMs = performance.now() - te;
     const elements = snap?.elements ?? [], [rx, ry, rw, rh] = region;
     const norm = ([x, y, w, h]: Rect) => [(x - rx) / rw, (y - ry) / rh, w / rw, h / rh];
-    const mask = (snap?.secure ?? []).map(norm);
+    const mask = [...(snap?.secure ?? []), ...(otherMask ?? [])].map(norm);
     // Set-of-marks: numbered outlines drawn only on the picture for the model. Rects are clipped to the region.
     const marks: { n: number; r: number[] }[] = [];
     if (image && o.mark) for (const n of new Set(o.mark(elements))) {
@@ -223,7 +263,7 @@ export class LiveDesktop implements Desktop {
       if (!v.ok || v.changed.some((c) => c === 'moved' || c === 'resized')) { this.snapCache = null; return this.observe(o, true); }
     }
     const frame: Frame = { ...g, region, marked: g.jpeg ? marks.map((m) => m.n) : [] };
-    this.region = region; this.mask = active && snap ? { hwnd: active.hwnd, secure: snap.secure, signature: g.signature } : null;
+    this.region = region; this.mask = active && snap ? { hwnd: active.hwnd, secure: [...snap.secure, ...(otherMask ?? [])], signature: g.signature } : null;
     this.lastTimings = { windowsMs: Math.round(windowsMs), streamWaitMs: Math.round(streamWaitMs), retried, uiaMs: Math.round(uiaMs), grabMs: Math.round(performance.now() - t1), cached, elements: snap?.elements.length ?? 0, truncated: !!snap?.truncated, timedOut: !!snap?.timedOut };
     // A complete read is kept for reuse while the window and the screen stay as they are.
     if (active && snap && !cached && !snap.timedOut && snap.elements.length >= 3) this.snapCache = { hwnd: active.hwnd, title: active.title, rect: active.rect, stream: this.streamFor, signature: g.signature, at: Date.now(), snap };
@@ -263,7 +303,9 @@ export class LiveDesktop implements Desktop {
       knownMask: () => this.mask,
       still: async (secure) => {
         if (!this.streamFor) throw new Error('Screen capture is not running.');
-        const region = this.region, image = secure !== null && region !== null; // no known mask or region: signature only
+        const display = !!this.streamFor?.startsWith('d'), others = display && secure !== null && this.region ? await this.otherSecrets(this.region, 'background') : [];
+        if (others && secure) secure = [...secure, ...others];
+        const region = this.region, image = secure !== null && others !== null && region !== null; // no known mask or region: signature only
         const [rx, ry, rw, rh] = region ?? [0, 0, 1, 1], mask = (secure ?? []).map(([x, y, w, h]) => [(x - rx) / rw, (y - ry) / rh, w / rw, h / rh]);
         return this.ask<{ jpeg: string | null; width: number; height: number; at: number; signature: number[] }>('capture:grab', { image, maxEdge: this.maxEdge, mask, marks: [] });
       },

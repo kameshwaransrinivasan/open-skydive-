@@ -1398,6 +1398,32 @@ namespace Slipstream
         // Runs accessibility or shell work that a hung app can block forever on its own thread, and gives up after `ms`
         // with error "timeout", so neither lane can be held by one app. With an epoch, a stop ends the wait at once
         // ("cancelled"). The call itself cannot be torn down: it is abandoned, and its result, if it ever comes, is dropped.
+        static Dictionary<string, object> VisiblePasswords(Dictionary<string, object> p)
+        {
+            var sw = Stopwatch.StartNew(); int perWindow = Math.Min(2000, Math.Max(100, Int(p, "perWindowMs", 600))), total = Math.Min(8000, Math.Max(200, Int(p, "timeoutMs", 3000)));
+            object o; var skip = new HashSet<int>(); if (p.TryGetValue("skipPids", out o) && o is System.Collections.IEnumerable) foreach (var x in (System.Collections.IEnumerable)o) skip.Add(Convert.ToInt32(x));
+            int[] region = null; if (p.TryGetValue("region", out o) && o is System.Collections.ArrayList && ((System.Collections.ArrayList)o).Count == 4) region = ((System.Collections.ArrayList)o).Cast<object>().Select(v => Convert.ToInt32(v)).ToArray();
+            var handles = new List<IntPtr>(); Native.EnumWindows(delegate(IntPtr h, IntPtr l) { handles.Add(h); return true; }, IntPtr.Zero);
+            var secure = new List<object>(); var blind = new List<object>(); int read = 0;
+            foreach (var h in handles)
+            {
+                if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) continue;
+                int cloaked; if (Native.DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) continue;
+                uint pid; Native.GetWindowThreadProcessId(h, out pid); if (skip.Contains((int)pid)) continue;
+                string cls = Windows.Class(h); if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") continue;
+                var r = Windows.Rect(h); int w = r.Right - r.Left, ht = r.Bottom - r.Top; if (w < 8 || ht < 8) continue;
+                if (region != null && (r.Right <= region[0] || r.Left >= region[0] + region[2] || r.Bottom <= region[1] || r.Top >= region[1] + region[3])) continue;
+                var whole = new int[] { r.Left, r.Top, w, ht }; int left = total - (int)sw.ElapsedMilliseconds;
+                if (left < 50) { blind.Add(whole); continue; }
+                try
+                {
+                    var res = Bounded("passwords", Math.Min(perWindow, left), 0, () => Uia.Passwords(h));
+                    foreach (var s in (List<object>)res["secure"]) secure.Add(s); read++;
+                }
+                catch (Exception) { blind.Add(whole); }
+            }
+            return new Dictionary<string, object> { { "secure", secure }, { "blind", blind }, { "windows", read + blind.Count }, { "ms", sw.ElapsedMilliseconds } };
+        }
         static T Bounded<T>(string what, int ms, long epoch, Func<T> f) { return Bounded(what, ms, epoch, f, null); }
         // `partial`: called instead of failing when the time is up (a snapshot returns what it has read so far).
         static T Bounded<T>(string what, int ms, long epoch, Func<T> f, Func<T> partial)
@@ -1573,6 +1599,10 @@ namespace Slipstream
                 case "desktop": return InputDesktop();
                 case "defaultBrowser": { string exe = Windows.DefaultBrowser(); return exe == "" ? null : new Dictionary<string, object> { { "exe", exe }, { "name", Windows.AppPathBrowsers[exe] } }; }
                 case "passwords": return Bounded("passwords", Int(p, "timeoutMs", 1500), 0, () => Uia.Passwords(new IntPtr(Long(p, "hwnd"))));
+                // Every window visible on the captured region, not only the one in front (Deep Audit #8): the password-field
+                // rectangles of each, and the whole rectangle of any window that could not be read in time ("blind": the caller
+                // blacks it out completely rather than show it unmasked). SPIDY's own windows (skipPids) are left out.
+                case "passwords.visible": return VisiblePasswords(p);
                 case "elementRect": return Bounded("elementRect", Int(p, "timeoutMs", 1500), 0, () => Uia.Rect(Str(p, "element")));
                 case "focused": return Bounded("focused", Int(p, "timeoutMs", 1500), 0, () => Uia.Focused());
                 case "test.person":

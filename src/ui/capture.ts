@@ -25,14 +25,28 @@ export function startCapture() {
   // Round 11: screen recording, only when the person asked for it (src/main/recorder.ts). Its own stream, never the agent's;
   // no audio. Encoded chunks wait here until the main process drains them to the file every 2 seconds.
   let rec: MediaRecorder | null = null, recStream: MediaStream | null = null, chunks: Blob[] = [];
+  // Deep Audit #8: what is encoded is a canvas, not the raw stream. Every frame is drawn there and the password mask
+  // painted over it; recMask null (or not received yet) paints the whole frame black.
+  const recVideo = document.createElement('video'); recVideo.muted = true; const recCanvas = document.createElement('canvas');
+  let recMask: number[][] | null = null, recTimer: number | null = null;
+  handle('recMask', ({ mask }: { mask: number[][] | null }) => { recMask = mask; return true; });
+  const recDraw = () => {
+    const c = recCanvas.getContext('2d')!, w = recCanvas.width, h = recCanvas.height; c.fillStyle = '#000';
+    if (!recMask || !recVideo.videoWidth) { c.fillRect(0, 0, w, h); return; }
+    c.drawImage(recVideo, 0, 0, w, h);
+    for (const [x, y, mw, mh] of recMask) c.fillRect(x * w - 2, y * h - 2, mw * w + 4, mh * h + 4);
+  };
   const b64 = async (parts: Blob[]) => { const b = new Uint8Array(await new Blob(parts).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
-  const recEnd = () => { recStream?.getTracks().forEach((t) => t.stop()); recStream = null; rec = null; };
+  const recEnd = () => { if (recTimer !== null) clearInterval(recTimer); recTimer = null; recVideo.srcObject = null; recStream?.getTracks().forEach((t) => t.stop()); recStream = null; rec = null; recMask = null; };
   handle('recStart', async ({ sourceId }: { sourceId: string }) => {
     if (rec) throw new Error('A recording is already running.');
     const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
     if (!mime) return { width: 0, height: 0, mime: '' };
     recStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxWidth: 3840, maxHeight: 2160, minFrameRate: 5, maxFrameRate: 15 } } as unknown as MediaTrackConstraints });
-    chunks = []; rec = new MediaRecorder(recStream, { mimeType: mime, videoBitsPerSecond: 4_000_000 }); rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); }; rec.start(1000);
+    recVideo.srcObject = recStream; await recVideo.play(); for (let i = 0; !recVideo.videoWidth && i < 50; i++) await new Promise((r) => setTimeout(r, 40));
+    recCanvas.width = recVideo.videoWidth || 1920; recCanvas.height = recVideo.videoHeight || 1080; recDraw(); recTimer = window.setInterval(recDraw, 1000 / 15);
+    const masked = recCanvas.captureStream(15);
+    chunks = []; rec = new MediaRecorder(masked, { mimeType: mime, videoBitsPerSecond: 4_000_000 }); rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); }; rec.start(1000);
     const s = recStream.getVideoTracks()[0].getSettings(); return { width: s.width ?? 0, height: s.height ?? 0, mime };
   });
   handle('recDrain', async () => { const parts = chunks; chunks = []; return parts.length ? b64(parts) : ''; });
