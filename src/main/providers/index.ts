@@ -1,4 +1,5 @@
 import type { ModelConfig } from '../../shared/types';
+import { isLocalUrl } from './local-url';
 import { OllamaAdapter } from './ollama';
 import { ProviderError, type Adapter, type ChatChunk, type ChatRequest } from './types';
 export * from './types';
@@ -12,8 +13,7 @@ export const QWEN_LABEL = 'Qwen3.5-2B';
 /** Ollama tags of Qwen3.5-2B: `qwen3.5:2b` and its quantizations (`qwen3.5:2b-q4_K_M`, `qwen3.5:2b-q8_0`, …). Nothing else. */
 // `-cloud` tags run on Ollama's servers, not on this computer, so they are refused.
 export const isQwen35_2b = (model: string) => /^qwen3\.5:2b(?:-[\w.]+)?$/i.test(model.trim()) && !/cloud/i.test(model);
-export const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
-export const isLocalUrl = (url: string) => { try { const u = new URL(url); return u.protocol === 'http:' && LOCAL_HOSTS.includes(u.hostname); } catch { return false; } };
+export { isLocalUrl, localOrigin } from './local-url';
 
 /** Refuses anything that is not Qwen3.5-2B on a local Ollama server. Screens never leave this computer. */
 export function assertQwen(config: ModelConfig) {

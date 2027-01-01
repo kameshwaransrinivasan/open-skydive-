@@ -15,7 +15,7 @@ export const defaults = (documents: string): Settings => ({
   models: [QWEN_MODEL], plannerId: QWEN_MODEL.id,
   consent: { screen: false, microphone: false, control: false },
   spidy: { bridge: true },
-  voice: { sttRoot: 'C:\\SPIDY-STT', device: 'Realtek', endOfSpeechMs: 550, earlyStart: true, pauseForMedia: true },
+  voice: { device: 'Realtek', endOfSpeechMs: 550, earlyStart: true, pauseForMedia: true },
 });
 export interface Removed { id: string; label: string; kind: string; model: string; hasKey: boolean }
 /**
@@ -29,15 +29,37 @@ export function migrate(s: any): { settings: Partial<Settings>; removed: Removed
   if (s.models && !s.models.length) s.models = [QWEN_MODEL];
   if (s.models && !s.models.some((m: any) => m.id === s.plannerId)) s.plannerId = s.models[0].id;
   for (const k of ['deciderId', 'fallbackId', 'modelSpeed', 'listenOnOpen', 'microphoneId', 'noiseCancel', 'speech', 'speechLanguage', 'speechConfigId', 'speechModel']) delete s[k];
-  // The separate wake-word engine (C:\\SPIDY-WakeWord) is gone: the wake phrase is spotted in the Parakeet transcripts.
+  // The separate wake-word engine (C:\\SPIDY-WakeWord) is gone: the wake phrase is spotted in the speech engine's transcripts.
   if (s.spidy) { delete s.spidy.sttRoot; delete s.spidy.wakeRoot; }
+  // The Python Parakeet engine folder setting is gone (audit F3): the engine ships with the app and no setting picks a folder.
+  if (s.voice) delete s.voice.sttRoot;
   return { settings: s, removed };
 }
 /** First start of SPIDY COMPUTER: copy (never move) Slipstream's settings and history, so nothing is lost. */
 export function adoptOld(from: string, to: string) { if (existsSync(join(to, 'settings.json')) || !existsSync(join(from, 'settings.json'))) return false; mkdirSync(to, { recursive: true }); for (const f of ['settings.json', 'sessions', 'investigations', 'rebuilds']) if (existsSync(join(from, f))) cpSync(join(from, f), join(to, f), { recursive: true, errorOnExist: false }); return true; }
 
-export function writeJson(file: string, value: unknown) { const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(value, null, 2)); renameSync(tmp, file); }
-export function readJson<T>(file: string): T | null { try { return JSON.parse(readFileSync(file, 'utf8')) as T; } catch { return null; } }
+/**
+ * At-rest protection for what the person said and did (chat sessions, memory): Windows DPAPI through Electron's
+ * safeStorage, bound to this Windows user (Deep Audit #10). Set once at start-up by main.ts when DPAPI is available.
+ * Protected files start with PROTECTED; plain JSON from older versions is still read and is protected when next saved.
+ */
+export interface Protector { encrypt(text: string): Buffer; decrypt(data: Buffer): string }
+const PROTECTED = 'SPIDY-DPAPI-1\n';
+let protector: Protector | null = null;
+export function setProtector(p: Protector | null) { protector = p; }
+export function writeJson(file: string, value: unknown, opts: { protect?: boolean } = {}) {
+  const text = JSON.stringify(value, null, 2), tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, opts.protect && protector ? Buffer.concat([Buffer.from(PROTECTED), Buffer.from(protector.encrypt(text).toString('base64'))]) : text);
+  renameSync(tmp, file);
+}
+export function readJson<T>(file: string): T | null {
+  try {
+    const raw = readFileSync(file, 'utf8');
+    if (!raw.startsWith(PROTECTED)) return JSON.parse(raw) as T;
+    if (!protector) return null; // protected by DPAPI and no way to open it here: treated as absent, never overwritten blindly
+    return JSON.parse(protector.decrypt(Buffer.from(raw.slice(PROTECTED.length), 'base64'))) as T;
+  } catch { return null; }
+}
 
 export class Store {
   settings: Settings; removed: Removed[] = [];
@@ -53,7 +75,7 @@ export class Store {
   }
   update(patch: Partial<Settings>) { this.settings = { ...this.settings, ...patch }; writeJson(join(this.dir, 'settings.json'), this.settings); return this.settings; }
   private file(id: string) { if (!/^[\w-]+$/.test(id)) throw new Error('Bad session id'); return join(this.dir, 'sessions', `${id}.json`); }
-  saveSession(s: Session) { if (this.settings.keepHistory) writeJson(this.file(s.id), s); else { this.file(s.id); this.volatile.set(s.id, s); } }
+  saveSession(s: Session) { if (this.settings.keepHistory) writeJson(this.file(s.id), s, { protect: true }); else { this.file(s.id); this.volatile.set(s.id, s); } }
   session(id: string) { return this.volatile.get(id) ?? readJson<Session>(this.file(id)); }
   sessions(): Session[] {
     const disk = readdirSync(join(this.dir, 'sessions')).filter((f) => f.endsWith('.json')).map((f) => readJson<Session>(join(this.dir, 'sessions', f))).filter((s): s is Session => !!s && !this.volatile.has(s.id));

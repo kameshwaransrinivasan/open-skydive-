@@ -6,7 +6,17 @@ import type { MemoryItem } from '../../shared/types';
 export type { MemoryItem };
 
 /** Text that must never be kept: secrets, one-time codes, card and account numbers. Memory holds preferences, not data. */
-const SECRET = /\b(?:password|passcode|pass ?word|otp|one[- ]time|pin|cvv|api[ _-]?key|secret|token|கடவுச்சொல்)\b|\b(?:\d[ -]?){12,19}\b|\bsk-[\w-]{10,}|\bAIza[\w-]{10,}/i;
+// Words that announce a secret, card-like digit runs, and the shapes of common credentials (Deep Audit #10): OpenAI/Anthropic
+// (sk-), Google (AIza), GitHub (ghp_/gho_/ghu_/ghs_/ghr_, github_pat_), GitLab (glpat-), Slack (xox?-), AWS access keys
+// (AKIA/ASIA), Stripe (sk_live/rk_live), JSON Web Tokens (eyJ….eyJ…), PEM private keys, and "Bearer" headers.
+const SECRET = new RegExp([
+  '\\b(?:password|passcode|pass ?word|otp|one[- ]time|pin|cvv|api[ _-]?key|secret|token|credential|கடவுச்சொல்)\\b',
+  '\\b(?:\\d[ -]?){12,19}\\b',
+  '\\bsk-[\\w-]{10,}', '\\bAIza[\\w-]{10,}',
+  '\\bgh[pousr]_[A-Za-z0-9]{20,}', '\\bgithub_pat_[A-Za-z0-9_]{20,}', '\\bglpat-[\\w-]{20,}', '\\bxox[abposr]-[\\w-]{10,}',
+  '\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b', '\\b[rs]k_(?:live|test)_[A-Za-z0-9]{10,}',
+  '\\beyJ[\\w-]{8,}\\.eyJ[\\w-]{8,}\\.[\\w-]*', '-----BEGIN [A-Z ]*PRIVATE KEY-----', '\\bbearer\\s+[\\w.~+/-]{16,}',
+].join('|'), 'i');
 export const isSecret = (t: string) => SECRET.test(t);
 
 /**
@@ -17,7 +27,7 @@ export class MemoryStore {
   private items: MemoryItem[];
   constructor(private dir: string) { this.items = readJson<MemoryItem[]>(this.file) ?? []; }
   private get file() { return join(this.dir, 'memory.json'); }
-  private save() { writeJson(this.file, this.items); return this.list(); }
+  private save() { writeJson(this.file, this.items, { protect: true }); return this.list(); }
   list(): MemoryItem[] { return [...this.items].sort((a, b) => b.updatedAt - a.updatedAt); }
   add(text: string, source: MemoryItem['source']): MemoryItem[] {
     const t = String(text).trim().replace(/\s+/g, ' ').slice(0, 500); if (!t) throw new Error('Nothing to remember.');

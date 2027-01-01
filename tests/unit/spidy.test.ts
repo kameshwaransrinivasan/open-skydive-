@@ -1,10 +1,12 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { gate, isGuide, isStop, riskOf } from '../../src/main/agent/decide';
 import { parseLine } from '../../src/main/agent/commands';
-import { bridgeCall, SpidyBridge } from '../../src/main/spidy/bridge';
+import { bridgeCall, readLink, SpidyBridge, type LinkPort } from '../../src/main/spidy/bridge';
 import { stripWake } from '../../src/main/spidy/language';
 import { isSecret, MemoryStore } from '../../src/main/spidy/memory';
 import type { UiElement } from '../../src/shared/types';
@@ -49,16 +51,52 @@ test('memory: add, edit, delete, reset; secrets are refused; survives a restart'
 });
 test('the planner can ask to remember', () => { expect(parseLine('remember "Uses Edge"')).toEqual({ op: 'remember', text: 'Uses Edge' }); expect(gate({ op: 'remember', text: 'x' }, ctx([])).kind).toBe('allow'); });
 
+/**
+ * A stand-in for the native helper's link.* commands, over a plain Node pipe. It is NOT the secured pipe: the DACL,
+ * first-instance, connection-limit and idle rules are proven on the real helper in tests/integration/spidy-link.test.ts.
+ */
+class FakePort extends EventEmitter implements LinkPort {
+  server: Server | null = null; socks = new Map<number, Socket>(); n = 0; starts: string[] = [];
+  async call<T>(m: string, p: Record<string, unknown> = {}): Promise<T> {
+    if (m === 'link.start') {
+      this.starts.push(String(p.name));
+      await new Promise<void>((ok) => { this.server = createServer((s) => { const id = ++this.n; this.socks.set(id, s); let buf = ''; s.setEncoding('utf8'); s.on('error', () => {}); s.on('data', (d: string) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); this.emit('link', { conn: id, line: l }); } }); }); this.server.listen(`\\\\.\\pipe\\${String(p.name)}`, ok); });
+      return true as T;
+    }
+    if (m === 'link.send') { this.socks.get(Number(p.conn))?.write(`${String(p.line)}\n`); return true as T; }
+    if (m === 'link.stop') { for (const s of this.socks.values()) s.destroy(); await new Promise<void>((ok) => (this.server ? this.server.close(() => ok()) : ok())); this.server = null; return true as T; }
+    throw new Error(`unexpected ${m}`);
+  }
+}
 let bridge: SpidyBridge | null = null; afterEach(async () => { await bridge?.stop(); bridge = null; });
-test('SPIDY link: a real named pipe; the token is required; requests reach the same instruct path', async () => {
-  const d = temp(), got: string[] = [], pipe = `\\\\.\\pipe\\spidy-test-${process.pid}-${Date.now()}`;
-  bridge = new SpidyBridge(d, { instruct: (t) => got.push(t), stop: () => got.push('STOP'), status: () => ({ run: 'idle' }), show: () => got.push('SHOW') }, pipe); await bridge.start();
-  const token = readFileSync(join(d, 'spidy-link.token'), 'utf8').trim(); expect(token).toMatch(/^[0-9a-f]{64}$/);
-  expect(await bridgeCall(token, 'status', {}, pipe)).toEqual({ run: 'idle' });
-  expect(await bridgeCall(token, 'instruct', { text: 'Open Notepad' }, pipe)).toBe('accepted'); expect(await bridgeCall(token, 'stop', {}, pipe)).toBe('stopped');
-  await expect(bridgeCall('wrong', 'instruct', { text: 'Delete everything' }, pipe)).rejects.toThrow(/Not authorised/);
-  await expect(bridgeCall(token, 'format', {}, pipe)).rejects.toThrow(/Unknown/);
+test('SPIDY link: token required; requests reach the same instruct path; name and token are new each session (audit F5)', async () => {
+  const d = temp(), got: string[] = [], port = new FakePort(), locked: string[] = [];
+  writeFileSync(join(d, 'spidy-link.token'), 'a'.repeat(64)); // a fixed token left by an older version
+  bridge = new SpidyBridge(d, { instruct: (t) => got.push(t), stop: () => got.push('STOP'), status: () => ({ run: 'idle' }), show: () => got.push('SHOW') }, port, { protect: (f) => locked.push(f) });
+  await bridge.start();
+  expect(existsSync(join(d, 'spidy-link.token'))).toBe(false);
+  const link = readLink(d)!; expect(link.token).toMatch(/^[0-9a-f]{64}$/); expect(link.pipe).toMatch(/^\\\\\.\\pipe\\spidy-computer-[0-9a-f]{32}$/);
+  expect(link.pipe).not.toBe('\\\\.\\pipe\\spidy-computer');
+  expect(locked).toEqual([join(d, 'spidy-link.json')]); // the token file is locked to this user before the token is written
+  expect(await bridgeCall(link.token, 'status', {}, link.pipe)).toEqual({ run: 'idle' });
+  expect(await bridgeCall(link.token, 'instruct', { text: 'Open Notepad' }, link.pipe)).toBe('accepted'); expect(await bridgeCall(link.token, 'stop', {}, link.pipe)).toBe('stopped');
+  await expect(bridgeCall('wrong', 'instruct', { text: 'Delete everything' }, link.pipe)).rejects.toThrow(/Not authorised/);
+  await expect(bridgeCall(link.token, 'format', {}, link.pipe)).rejects.toThrow(/Unknown/);
   expect(got).toEqual(['Open Notepad', 'STOP']); expect(bridge.info()).toMatchObject({ requests: 4, refused: 1, running: true });
+  // Stop deletes the token file; the next session has a different pipe and token, and the old token is refused.
+  await bridge.stop(); expect(existsSync(join(d, 'spidy-link.json'))).toBe(false);
+  await bridge.start(); const next = readLink(d)!;
+  expect(next.pipe).not.toBe(link.pipe); expect(next.token).not.toBe(link.token); expect(port.starts).toHaveLength(2);
+  await expect(bridgeCall(link.token, 'status', {}, next.pipe)).rejects.toThrow(/Not authorised/);
+  // A helper restart ("ready") reopens the link with a fresh name.
+  port.emit('ready', {}); await new Promise((r) => setTimeout(r, 50)); await port.call('link.stop'); // old server closed by the test double
+  expect(port.starts).toHaveLength(3);
+});
+test('SPIDY link: if the token file cannot be locked, the link does not start', async () => {
+  const d = temp(), port = new FakePort();
+  bridge = new SpidyBridge(d, { instruct: () => 0, stop: () => 0, status: () => 0, show: () => 0 }, port, { protect: () => { throw new Error('icacls refused'); } });
+  await expect(bridge.start()).rejects.toThrow(/could not protect/);
+  expect(bridge.info().running).toBe(false); expect(existsSync(join(d, 'spidy-link.json'))).toBe(false);
 });
 
 test('a sidecar can run at a set OS priority (the STT recognizer runs above normal so the voice stays responsive under load)', async () => {

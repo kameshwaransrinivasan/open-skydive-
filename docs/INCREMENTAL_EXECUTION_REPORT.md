@@ -70,7 +70,7 @@ These runs used the owner's recordings at real-time pace through the live path. 
   - There are no human reference transcripts for these recordings, so neither version can be called more accurate.
 
 ## Not done, or needs the owner
-- **Live microphone tests.** These cover speaking step by step, corrections while acting, and stop latency by voice. They need the person at the computer and are listed in `REALTIME_VOICE_TEST_REPORT.md`.
+- **Live microphone tests.** These cover speaking step by step, corrections while acting, and stop latency by voice. They need the person at the computer and are listed in `archive/REALTIME_VOICE_TEST_REPORT.md`.
 - **Wake word.** No separate engine is on this computer; since 28 Dec the wake phrase is spotted in STT transcripts. Text-to-Speech is intentionally excluded.
 - **Desktop integration suites** (`npm run test:desktop`). They move the real mouse and were not run in this session.
 - **Clause splitting.** It splits "mail-அ check பண்ணி, ... update குடு" at the continuing verb into a task plus a follow-up. Both go to the same task, so the plan sees both, but the first plan may start before the second clause arrives.

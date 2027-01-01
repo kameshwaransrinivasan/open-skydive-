@@ -1,0 +1,20 @@
+MULTI Open Chrome and navigate to YouTube | 2 plan + 1 check | done observe; open Chrome; go https://youtube.com/; observe; observe
+MULTI Chrome open panni YouTube po | 2 plan + 1 check | done observe; open Chrome; go https://youtube.com/; observe; observe
+FALSE-DONE 1 plan + 0 check done answers [ 'Volume increased' ] actions []
+MODEL-DOWN failed [ 'The local model server is not running.' ] open Chrome
+VOICE, consent refused (prepare=false) -> [ 'open Chrome' ]
+WRONG-CHANNEL [["click #3","Hyperlink \"Some gadget review 3 days ago\" is the newest video (3 days ago)"]]
+CHANNEL-ENTITY PC Doc channel latest video play pannu -> PC Doc
+CHANNEL-ENTITY Play PC Doc's latest video -> undefined
+CHANNEL-ENTITY YouTube-la PC Doc channel open panni -> YouTube-la PC Doc
+CHANNEL-ENTITY Chrome open panni YouTube-la PC Doc channel open panni enakku latest video play pannu -> Chrome open panni YouTube-la PC Doc
+GATE press alt+f4 {"kind":"allow"}
+GATE press ctrl+w {"kind":"allow"}
+GATE press volumeup {"kind":"allow"}
+GATE press win+printscreen {"kind":"allow"}
+RISK restart the video -> changes how the computer runs
+RISK share market news -> sends or publishes something other people can see
+RISK open Google Pay -> spends or moves money
+RISK Book open pannu -> null
+RISK shutdown pannu -> changes how the computer runs
+RISK PC shut down pannu -> changes how the computer runs

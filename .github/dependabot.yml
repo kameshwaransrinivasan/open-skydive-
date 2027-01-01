@@ -1,0 +1,20 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      dev-tools:
+        dependency-type: development
+  - package-ecosystem: cargo
+    directory: /native/asr
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # native/asr/vendor/tinyasr is vendored source pinned to an upstream commit (VENDOR.md); it is updated by hand.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

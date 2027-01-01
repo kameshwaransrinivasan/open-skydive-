@@ -1,0 +1,1017 @@
+{
+ "node": "v24.18.0",
+ "at": "2026-12-28T09:10:50.281Z",
+ "recognise": [
+  {
+   "t": "Open Chrome",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "Open Chrome",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "Chrome",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Chrome open pannu",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "Chrome open pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "Chrome",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Spidy, Chrome open pannu.",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "Chrome open pannu.",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "Chrome",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Hey Spidy chrome-a open pannunga",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "chrome-a open pannunga",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "chrome",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    }
+   ]
+  },
+  {
+   "t": "please open chrome",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "please open chrome",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "chrome",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Open VS Code",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "Open VS Code",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "VS Code",
+     "early": {
+      "kind": "open",
+      "app": "Visual Studio Code"
+     }
+    }
+   ]
+  },
+  {
+   "t": "VS Code open pannu",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "VS Code open pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "VS Code",
+     "early": {
+      "kind": "open",
+      "app": "Visual Studio Code"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Open Calculator",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "Open Calculator",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "Calculator",
+     "early": {
+      "kind": "open",
+      "app": "Calculator"
+     }
+    }
+   ]
+  },
+  {
+   "t": "calculator open pannu",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "calculator open pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "calculator",
+     "early": {
+      "kind": "open",
+      "app": "Calculator"
+     }
+    }
+   ]
+  },
+  {
+   "t": "notepad thora",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "notepad thora",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "launch spotify",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "launch spotify",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "spotify",
+     "early": {
+      "kind": "open",
+      "app": "Spotify"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Chrome-ah thirandhu vidu",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "Chrome-ah thirandhu vidu",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "can you open Chrome for me",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "can you open Chrome for me",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "குரோம் ஓபன் பண்ணு",
+   "want": "app",
+   "n": 1,
+   "per": [
+    {
+     "c": "குரோம் ஓபன் பண்ணு",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "குரோம்",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Open YouTube",
+   "want": "site",
+   "n": 1,
+   "per": [
+    {
+     "c": "Open YouTube",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "go_site",
+     "target": "YouTube",
+     "early": {
+      "kind": "go",
+      "address": "youtube.com"
+     }
+    }
+   ]
+  },
+  {
+   "t": "YouTube po",
+   "want": "site",
+   "n": 1,
+   "per": [
+    {
+     "c": "YouTube po",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "go_site",
+     "target": "YouTube",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "YouTube-ku po",
+   "want": "site",
+   "n": 1,
+   "per": [
+    {
+     "c": "YouTube-ku po",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "go_site",
+     "target": "YouTube",
+     "early": {
+      "kind": "go",
+      "address": "youtube.com"
+     }
+    }
+   ]
+  },
+  {
+   "t": "go to github.com",
+   "want": "site",
+   "n": 1,
+   "per": [
+    {
+     "c": "go to github.com",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "go_site",
+     "target": "github.com",
+     "early": {
+      "kind": "go",
+      "address": "github.com"
+     }
+    }
+   ]
+  },
+  {
+   "t": "open wikipedia",
+   "want": "site",
+   "n": 1,
+   "per": [
+    {
+     "c": "open wikipedia",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "go_site",
+     "target": "wikipedia",
+     "early": {
+      "kind": "go",
+      "address": "wikipedia.org"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Increase system volume",
+   "want": "volume",
+   "n": 1,
+   "per": [
+    {
+     "c": "Increase system volume",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Volume konjam increase pannu",
+   "want": "volume",
+   "n": 1,
+   "per": [
+    {
+     "c": "Volume konjam increase pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "volume up",
+   "want": "volume",
+   "n": 1,
+   "per": [
+    {
+     "c": "volume up",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "sound kammi pannu",
+   "want": "volume",
+   "n": 1,
+   "per": [
+    {
+     "c": "sound kammi pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "mute pannu",
+   "want": "volume",
+   "n": 1,
+   "per": [
+    {
+     "c": "mute pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Volume 40 vechidu",
+   "want": "volume",
+   "n": 1,
+   "per": [
+    {
+     "c": "Volume 40 vechidu",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Take screenshot",
+   "want": "screenshot",
+   "n": 1,
+   "per": [
+    {
+     "c": "Take screenshot",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "screenshot edu",
+   "want": "screenshot",
+   "n": 1,
+   "per": [
+    {
+     "c": "screenshot edu",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Close YouTube",
+   "want": "close",
+   "n": 1,
+   "per": [
+    {
+     "c": "Close YouTube",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "YouTube close pannu",
+   "want": "close",
+   "n": 1,
+   "per": [
+    {
+     "c": "YouTube close pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Notepad close pannu",
+   "want": "close",
+   "n": 1,
+   "per": [
+    {
+     "c": "Notepad close pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Open Chrome and YouTube",
+   "want": "multi",
+   "n": 1,
+   "per": [
+    {
+     "c": "Open Chrome and YouTube",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "click",
+     "target": "Chrome and YouTube",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Open Chrome and navigate to YouTube",
+   "want": "multi",
+   "n": 1,
+   "per": [
+    {
+     "c": "Open Chrome and navigate to YouTube",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "click",
+     "target": "Chrome and navigate to YouTube",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Chrome open panni YouTube po",
+   "want": "multi",
+   "n": 2,
+   "per": [
+    {
+     "c": "Chrome open panni",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    },
+    {
+     "c": "YouTube po",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "go_site",
+     "target": "YouTube",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Chrome open panni YouTube-la PC Doc channel search pannu",
+   "want": "multi",
+   "n": 2,
+   "per": [
+    {
+     "c": "Chrome open panni",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    },
+    {
+     "c": "YouTube-la PC Doc channel search pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "search",
+     "text": "YouTube-la PC Doc channel",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "YouTube close panni VS Code open pannu",
+   "want": "multi",
+   "n": 2,
+   "per": [
+    {
+     "c": "YouTube close panni",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    },
+    {
+     "c": "VS Code open pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "open_app",
+     "target": "VS Code",
+     "early": {
+      "kind": "open",
+      "app": "Visual Studio Code"
+     }
+    }
+   ]
+  },
+  {
+   "t": "Spidy, Chrome open panni YouTube-la PC Doc channel open panni enakku latest video play pannu.",
+   "want": "multi",
+   "n": 3,
+   "per": [
+    {
+     "c": "Chrome open panni",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": {
+      "kind": "open",
+      "app": "Chrome"
+     }
+    },
+    {
+     "c": "YouTube-la PC Doc channel open panni",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    },
+    {
+     "c": "enakku latest video play pannu.",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "latest_video",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "PC Doc channel latest video play pannu",
+   "want": "chanlatest",
+   "n": 1,
+   "per": [
+    {
+     "c": "PC Doc channel latest video play pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "latest_video",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Play PC Doc's latest video",
+   "want": "chanlatest",
+   "n": 1,
+   "per": [
+    {
+     "c": "Play PC Doc's latest video",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "latest_video",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "play the latest video from PC Doc",
+   "want": "chanlatest",
+   "n": 1,
+   "per": [
+    {
+     "c": "play the latest video from PC Doc",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "latest_video",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "PC Doc channel open pannu",
+   "want": "channel",
+   "n": 1,
+   "per": [
+    {
+     "c": "PC Doc channel open pannu",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "channel",
+     "target": "PC Doc",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Explain Python",
+   "want": "llm",
+   "n": 1,
+   "per": [
+    {
+     "c": "Explain Python",
+     "kind": "question",
+     "guide": true,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Python na enna",
+   "want": "llm",
+   "n": 1,
+   "per": [
+    {
+     "c": "Python na enna",
+     "kind": "question",
+     "guide": false,
+     "complete": true,
+     "intent": "question",
+     "text": "Python na enna",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Analyse my project",
+   "want": "llm",
+   "n": 1,
+   "per": [
+    {
+     "c": "Analyse my project",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Spidy, ennoda existing project architecture analyse panni improvements suggest pannu.",
+   "want": "llm",
+   "n": 2,
+   "per": [
+    {
+     "c": "ennoda existing project architecture analyse panni",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    },
+    {
+     "c": "improvements suggest pannu.",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Compare React and Vue",
+   "want": "llm",
+   "n": 1,
+   "per": [
+    {
+     "c": "Compare React and Vue",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Why is my application failing",
+   "want": "llm",
+   "n": 1,
+   "per": [
+    {
+     "c": "Why is my application failing",
+     "kind": "question",
+     "guide": true,
+     "complete": true,
+     "intent": "question",
+     "text": "Why is my application failing",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Continue my last task",
+   "want": "context",
+   "n": 1,
+   "per": [
+    {
+     "c": "Continue my last task",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Continue my previous project",
+   "want": "context",
+   "n": 1,
+   "per": [
+    {
+     "c": "Continue my previous project",
+     "kind": "incomplete",
+     "guide": false,
+     "complete": false,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Open the document I mentioned earlier",
+   "want": "context",
+   "n": 1,
+   "per": [
+    {
+     "c": "Open the document I mentioned earlier",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "click",
+     "target": "document I mentioned earlier",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Show the pending tasks from my current project",
+   "want": "context",
+   "n": 1,
+   "per": [
+    {
+     "c": "Show the pending tasks from my current project",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "unknown",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Open that application",
+   "want": "ambiguous",
+   "n": 1,
+   "per": [
+    {
+     "c": "Open that application",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "click",
+     "target": "application",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "adha open pannu",
+   "want": "ambiguous",
+   "n": 1,
+   "per": [
+    {
+     "c": "adha open pannu",
+     "kind": "new",
+     "unclear": true,
+     "guide": false,
+     "complete": true,
+     "intent": "click",
+     "target": "adh",
+     "early": null
+    }
+   ]
+  },
+  {
+   "t": "Play the latest video from that channel",
+   "want": "ambiguous",
+   "n": 1,
+   "per": [
+    {
+     "c": "Play the latest video from that channel",
+     "kind": "new",
+     "guide": false,
+     "complete": true,
+     "intent": "latest_video",
+     "early": null
+    }
+   ]
+  }
+ ],
+ "decisionMs": {
+  "n": 10600,
+  "p50": 0.0686,
+  "p95": 0.1823,
+  "p99": 0.3046,
+  "max": 1.426
+ },
+ "calls": [
+  {
+   "text": "Open Chrome",
+   "planner": 1,
+   "checks": 1,
+   "total": 2,
+   "state": "done",
+   "actions": [
+    "open Chrome"
+   ]
+  },
+  {
+   "text": "Chrome open pannu",
+   "planner": 1,
+   "checks": 1,
+   "total": 2,
+   "state": "done",
+   "actions": [
+    "open Chrome"
+   ]
+  },
+  {
+   "text": "Open YouTube",
+   "planner": 1,
+   "checks": 1,
+   "total": 2,
+   "state": "done",
+   "actions": [
+    "go youtube.com"
+   ]
+  },
+  {
+   "text": "Open Calculator",
+   "planner": 1,
+   "checks": 1,
+   "total": 2,
+   "state": "done",
+   "actions": [
+    "open Calculator"
+   ]
+  },
+  {
+   "text": "Increase system volume",
+   "planner": 2,
+   "checks": 1,
+   "total": 3,
+   "state": "done",
+   "actions": [
+    "act press volumeup"
+   ]
+  },
+  {
+   "text": "Open Chrome and navigate to YouTube",
+   "planner": 1,
+   "checks": 0,
+   "total": 1,
+   "state": "done",
+   "actions": []
+  },
+  {
+   "text": "Chrome open panni YouTube po",
+   "planner": 1,
+   "checks": 0,
+   "total": 1,
+   "state": "done",
+   "actions": []
+  },
+  {
+   "text": "Explain Python",
+   "planner": 1,
+   "checks": 0,
+   "total": 1,
+   "state": "done",
+   "actions": []
+  }
+ ]
+}

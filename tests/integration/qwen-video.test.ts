@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { AdaptiveSampler, buildSegment, segmentMessages, type VideoSegment, type VideoSourceFrame } from '../../src/main/agent/video';
 import { createAdapter, ProviderError, type ChatMessage } from '../../src/main/providers';
 import type { ModelConfig } from '../../src/shared/types';
+import { ASR, DATASET } from './helpers/asr';
 
 // SCR-02 live screen "video" on the REAL local Qwen3.5-2B (Ollama, qwen3.5:2b-q4_K_M) through the production adapter.
 // Ollama has no video input, so every request carries an ordered segment of still frames (agent/video.ts).
@@ -196,10 +197,10 @@ while((Get-Date) -lt $end){ $t0=Get-Date; $i++
   }, 600_000);
 
   test.runIf(process.env.SPIDY_VIDEO_STT === '1')('beside the Parakeet STT sidecar replaying a real recording in real time', async () => {
-    const { SpidyStt, DEFAULT_STT_ROOT } = await import('../../src/main/spidy/voice');
-    const root = process.env.SPIDY_STT_ROOT ?? DEFAULT_STT_ROOT, wav = join(root, 'dataset', 'audio', 'live_tests', 'SPIDY_LIVE_20261211_164007.wav');
+    const { SpidyStt } = await import('../../src/main/spidy/voice');
+    const root = join(DATASET, '..'), wav = join(root, 'dataset', 'audio', 'live_tests', 'SPIDY_LIVE_20261211_164007.wav');
     if (!existsSync(wav)) { report.withStt = { notRun: `recording missing: ${wav}` }; return; }
-    const stt = new SpidyStt({ root, sidecars: resolve('sidecars') });
+    const stt = new SpidyStt({ engine: ASR });
     try {
       const load = await stt.load(); const alone = await stt.file(wav, { realtime: true });
       const timings = (ev: any[]) => ev.filter((e) => e.type === 'timing'); const stepAlone = timings(alone).map((e) => e.stepMs), lagAlone = timings(alone).map((e) => e.lagMs);

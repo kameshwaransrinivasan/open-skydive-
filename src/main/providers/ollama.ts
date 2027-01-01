@@ -3,6 +3,7 @@ import { freemem, totalmem } from 'node:os';
 import { LOCAL_DEFAULTS, type Capabilities, type ModelConfig, type OllamaStatus } from '../../shared/types';
 import { CUTS_LINE, GUARD_DEFAULTS, StreamGuard } from './guard';
 import { lines, request, statusError } from './http';
+import { DEFAULT_OLLAMA, localOrigin } from './local-url';
 import { keepAliveFor, type ModelSpeed } from './speed';
 import { ProviderError, qwenImageTokens, type Adapter, type ChatRequest } from './types';
 
@@ -36,7 +37,7 @@ export const SAMPLING = { temperature: 0.7, top_p: 0.8, top_k: 20, presence_pena
 
 export class OllamaAdapter implements Adapter {
   private base: string; private caps: string[] | null = null;
-  constructor(readonly config: ModelConfig) { this.base = (config.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '').replace(/\/v1$/, ''); }
+  constructor(readonly config: ModelConfig) { this.base = baseOf(config); }
   get limits() { return { ...LOCAL_DEFAULTS, ...this.config.local }; }
   /** SET-05: Default or Fastest (providers/speed.ts), from `config.local.speed`. */
   get speed(): ModelSpeed { return this.config.local?.speed === 'fastest' ? 'fastest' : 'default'; }
@@ -131,7 +132,12 @@ export class OllamaAdapter implements Adapter {
 }
 
 const ns = (v: unknown) => (typeof v === 'number' ? Math.round(v / 1e6) : undefined);
-const baseOf = (c: ModelConfig) => (c.baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '').replace(/\/v1$/, '');
+/** Every request goes to the canonical local origin; a non-local address is refused here too, not only in assertQwen. */
+function baseOf(c: ModelConfig): string {
+  const o = localOrigin(c.baseUrl || DEFAULT_OLLAMA);
+  if (!o) throw new ProviderError('bad_request', 'The Ollama address must be on this computer (http://127.0.0.1 or http://localhost). Screens are never sent to another machine.');
+  return o;
+}
 const getJson = async (url: string, init: RequestInit & { signal?: AbortSignal } = {}, ms = 8000) => { const r = await request(url, init, ms); try { return await r.res.json(); } finally { r.end(); } };
 /** Asks Ollama to drop a model from memory now (keep_alive 0). The download stays on disk. */
 export async function unloadModel(base: string, model: string) { await getJson(`${base}/api/generate`, { method: 'POST', body: JSON.stringify({ model, keep_alive: 0 }) }, 20_000); }

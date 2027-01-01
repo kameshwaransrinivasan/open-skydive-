@@ -35,7 +35,7 @@ export interface Settings {
   overlay: { text: string; background: string; accent: string; fontSize: number; companion: boolean };
   panelPosition: 'left' | 'center' | 'right';
   theme: 'system' | 'light' | 'dark';
-  /** Wake word: "Spidy" / "Hey Spidy" spotted in the Parakeet engine's own transcripts (no separate engine). Muted: nothing is heard at all. */
+  /** Wake word: "Spidy" / "Hey Spidy" spotted in the speech engine's own transcripts (no separate engine). Muted: nothing is heard at all. */
   wakeWord: boolean; micMuted: boolean;
   /** `displayId`: the monitor SPIDY looks at; null = the monitor of the active window. */
   capture: 'display' | 'app'; captureApp: string; displayId: number | null; sendScreenshots: boolean;
@@ -45,8 +45,8 @@ export interface Settings {
   models: ModelConfig[]; plannerId: string;
   consent: { screen: boolean; microphone: boolean; control: boolean };
   spidy: { bridge: boolean };
-  /** Voice input through the existing Parakeet STT (chunked rolling-window inference). Audio stays in the sidecar's memory and is never written. */
-  voice: { sttRoot: string; device: string; endOfSpeechMs: number; earlyStart: boolean; pauseForMedia: boolean };
+  /** Voice input through TinyASR (native streaming, shipped with the app). Audio stays in the sidecar's memory and is never written. */
+  voice: { device: string; endOfSpeechMs: number; earlyStart: boolean; pauseForMedia: boolean };
 }
 
 export type RunState = 'idle' | 'observing' | 'thinking' | 'acting' | 'paused' | 'confirming' | 'stopped' | 'done' | 'failed';
@@ -63,7 +63,7 @@ export interface PanelState {
   muted: boolean; wake: string;
   /** Empty when voice can run; otherwise why it cannot ("Voice is unavailable: …"). The rest of SPIDY keeps working. */
   voiceUnavailable?: string;
-  /** Voice input (Parakeet STT, chunked rolling window): live text while the person speaks. Raw and normalized are kept apart. */
+  /** Voice input (TinyASR native streaming): live text while the person speaks. Raw and normalized are kept apart. */
   listening: boolean; heard: { committed: string; tentative: string; normalized: string } | null;
   /** How many drawings, pointers and notes are on the overlay now: the panel shows a Clear button for each group present. */
   marks?: { drawings: number; pointers: number; notes: number };

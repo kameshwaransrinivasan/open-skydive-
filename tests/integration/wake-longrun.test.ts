@@ -1,7 +1,8 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
-import { DEFAULT_STT_ROOT, SpidyStt, sttPython, type SttCommit, type SttEvent, type SttFinal, type SttHealth, type SttPartial, type SttRevision } from '../../src/main/spidy/voice';
+import { SpidyStt, type SttCommit, type SttEvent, type SttFinal, type SttHealth, type SttPartial, type SttRevision } from '../../src/main/spidy/voice';
+import { ASR, asrBuilt, DATASET } from './helpers/asr';
 
 /**
  * Continuous capture robustness and live controls, with the REAL engine and NO microphone: the owner's recordings (test use
@@ -12,11 +13,11 @@ import { DEFAULT_STT_ROOT, SpidyStt, sttPython, type SttCommit, type SttEvent, t
  *   SPIDY_LONGRUN_SPEED  pace (default 1 = real time; 2 = twice as fast, a stress test)
  *   SPIDY_LONGRUN_MODE   wake (default) or command
  */
-const root = process.env.SPIDY_STT_ROOT ?? DEFAULT_STT_ROOT;
+const root = join(DATASET, '..');
 const LIVE = join(root, 'dataset', 'audio', 'live_tests');
 const all = existsSync(LIVE) ? readdirSync(LIVE).filter((f) => f.endsWith('.wav')).sort().map((f) => join(LIVE, f)) : [];
-const ready = existsSync(sttPython(root)) && all.length > 0;
-const stt = new SpidyStt({ root, sidecars: resolve('sidecars') });
+const ready = asrBuilt() && all.length > 0;
+const stt = new SpidyStt({ engine: ASR });
 afterAll(async () => { await stt.close(); });
 
 const plain = (s: string) => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();

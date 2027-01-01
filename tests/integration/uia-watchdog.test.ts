@@ -10,7 +10,7 @@ import type { UiElement, WindowInfo } from '../../src/shared/types';
 // (test.slow and act.testSlow go through the same Bounded wrapper as every real UI Automation call; test.hang blocks
 // its lane worker directly). Checks that none of them delays Stop, and that a hung read lane is restarted.
 const bin = (n: string) => resolve('resources/bin', n), file = join(mkdtempSync(join(tmpdir(), 'spidy-uia-')), 'state.json');
-const h = new Helper(bin('spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1', SPIDY_TEST_LANE_LIMIT_MS: '1500' }); let fx: ChildProcess | null = null;
+const h = new Helper(bin('spidy-helper.exe'), { SPIDY_TEST_INPUT: '1', SPIDY_TEST_LANE_LIMIT_MS: '1500' }); let fx: ChildProcess | null = null;
 const results: Record<string, unknown> = {};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

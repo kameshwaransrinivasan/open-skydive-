@@ -1,13 +1,13 @@
 # Security and privacy
 
-_Updated 29 December 2026 (branch `spidy-final-gap-closure`). The only model is Qwen3.5-2B in Ollama on this computer. Speech is recognised by the owner's existing Parakeet Tamil Kili engine, also on this computer. There is no cloud model, no text-to-speech, no separate wake-word engine, and no REA or Craft Anything._
+_Updated 1 January 2027 (branch `spidy-security-tinyasr-2027-01-01`). The only model is Qwen3.5-2B in Ollama on this computer. Speech is recognised on this computer by TinyASR (Tamil model, Apache-2.0) inside SPIDY's own native engine; Parakeet and every Python speech path were removed. Password fields are blacked out in every visible window of the captured display, in what Qwen sees and in screen recordings. Deep Audit remediation: `DEEP_AUDIT_REMEDIATION_REPORT.md`._
 
 ## What leaves the computer
 
 | Data | Goes to | When |
 |---|---|---|
 | A picture of the display or one window (password fields blacked out), control names and values, window titles, popup text, your instruction, custom instructions, remembered preferences | **Qwen3.5-2B in Ollama on this computer.** The address must be 127.0.0.1, localhost or [::1]. Any other address, provider or cloud tag is refused in code (`providers/index.ts` `assertQwen`). The earlier/current frame comparison and the screen-change readings are refused for a non-local address (unit-tested). | Each planning turn, each comparison or reading after a screen change, each popup explanation, and the final check |
-| Your voice | **Nobody.** Parakeet runs as a local sidecar (`C:\SPIDY-STT`) and returns text to SPIDY over a local pipe. | While the microphone is on |
+| Your voice | **Nobody.** TinyASR runs inside SPIDY's own speech engine (`resources/bin/spidy-asr.exe`) and returns text over its standard output. It has no network code (a unit test checks the vendored source). | While the microphone is on |
 | Pictures you attach in the panel | Qwen3.5-2B on this computer, with that instruction. JPEG at most 1600 px, with photo metadata removed. | When you send them |
 | Web pages | Only the sites you ask SPIDY to open, in your own browser | When a task opens them |
 
@@ -20,11 +20,11 @@ _Updated 29 December 2026 (branch `spidy-final-gap-closure`). The only model is 
 | What | Where | Notes |
 |---|---|---|
 | Settings | `%APPDATA%\SPIDY COMPUTER\settings.json` | No keys. One model: Qwen3.5-2B. |
-| Session history | `sessions/` | Text only: instructions, their source, steps. Unencrypted; delete under Sessions. With history off, sessions stay in memory only. |
-| Memory | `memory.json` | Text preferences, added only when you ask. Passwords, one-time codes, PINs, card and account numbers and keys are refused (also in Tamil: கடவுச்சொல்). |
+| Session history | `sessions/` | Text only: instructions, their source, steps. Encrypted with Windows DPAPI for your user account (Electron safeStorage) since 1 January 2027; older plain files are still read. Delete under Sessions. With history off, sessions stay in memory only. |
+| Memory | `memory.json` | Text preferences, added only when you ask. Encrypted with DPAPI. Passwords, one-time codes, PINs, card and account numbers, API keys and tokens (GitHub, GitLab, Slack, AWS, Stripe, JWT, private keys) are refused (also in Tamil: கடவுச்சொல்). |
 | Screen frames | **Not stored** | Kept in memory in a ring capped at 8 MB, and emptied on Stop |
 | Pictures you attach | **Not stored** | Kept in memory for that task only |
-| Microphone audio | **Not stored** | Parakeet reads it in memory |
+| Microphone audio | **Not stored** | The speech engine reads it in memory; its source has no file writes (unit test) |
 | Wake-word event logs (testing only) | `test-results/` | Only with `SPIDY_WAKE_EVENTS` set in a test run: transcript text and timing, no audio |
 | SPIDY link token | `spidy-link.token` | Random; required for every pipe request |
 

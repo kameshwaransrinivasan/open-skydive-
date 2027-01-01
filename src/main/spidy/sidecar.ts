@@ -17,7 +17,7 @@ export class JsonlProcess extends EventEmitter {
   get lastLog() { return this.tail.join('\n'); }
   start() {
     if (this.alive) return; if (!existsSync(this.exe)) throw new Error(`${this.name}: ${this.exe} was not found.`);
-    const c = spawn(this.exe, this.args, { cwd: this.cwd, windowsHide: true, env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', ...this.env } });
+    const c = spawn(this.exe, this.args, { cwd: this.cwd, windowsHide: true, env: { ...process.env, ...this.env } });
     this.child = c; this.buf = '';
     if (this.priority !== undefined && c.pid) try { setPriority(c.pid, this.priority); } catch { /* not allowed: it still runs */ }
     c.stdout.setEncoding('utf8'); c.stdout.on('data', (d: string) => { this.buf += d; let i; while ((i = this.buf.indexOf('\n')) >= 0) { const l = this.buf.slice(0, i).trim(); this.buf = this.buf.slice(i + 1); if (!l) continue; let j: unknown; try { j = JSON.parse(l); } catch { this.note(l); continue; } this.emit('event', j); } });

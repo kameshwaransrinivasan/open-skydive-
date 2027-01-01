@@ -50,10 +50,18 @@
         "to": "bin/spidy-helper.exe"
       },
       {
-        "from": "sidecars",
-        "to": "sidecars",
+        "from": "resources/bin/spidy-asr.exe",
+        "to": "bin/spidy-asr.exe"
+      },
+      {
+        "from": "resources/models/tinyasr",
+        "to": "models/tinyasr",
         "filter": [
-          "*.py"
+          "manifest.json",
+          "ta-te-kn-ml.tzf.gz",
+          "silero_vad.onnx.gz",
+          "LICENSE",
+          "NOTICE.md"
         ]
       },
       {
@@ -76,5 +84,10 @@
       "shortcutName": "SPIDY COMPUTER"
     },
     "npmRebuild": false
+  },
+  "overrides": {
+    "tar": "^8.2.4",
+    "minimatch@>=7.0.0 <11.0.8": "^11.0.33",
+    "semver@>=7.0.0 <7.8.6": "^7.8.6"
   }
 }

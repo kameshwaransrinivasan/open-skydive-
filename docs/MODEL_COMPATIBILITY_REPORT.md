@@ -4,7 +4,7 @@
 **Scope:** Phase 0 research, then Phase 1 measurements on the owner's laptop (i5-11400H, 8 GB RAM, RTX 3050 Laptop 4 GB, Windows 11 26200).
 **Status words:** VERIFIED means measured here. SOURCED means a public page says so. UNVERIFIED means not proven.
 
-The raw outputs, scripts and test images are in the session scratchpad at `C:\Users\kames\AppData\Local\Temp\claude\s\925157006845\scratchpad\p1\`:
+The raw outputs, scripts and test images are in the session scratchpad at `%USERPROFILE%\AppData\Local\Temp\<session scratchpad>\`:
 - Results: `results_*.json` and `scored_protocol*.json`
 - Console logs: `log_*.txt`
 - Scripts: `lib.mjs`, `run.mjs`, `prompts*.mjs`, `score_protocol.mjs`

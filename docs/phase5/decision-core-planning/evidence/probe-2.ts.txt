@@ -1,0 +1,39 @@
+import { Orchestrator } from 'C:/Users/kames/claude code/src/main/agent/orchestrator';
+import { VoiceSession } from 'C:/Users/kames/claude code/src/main/voice/session';
+import { classify, earlyAction, splitClauses, isComplete } from 'C:/Users/kames/claude code/src/main/voice/intent';
+import { parseIntent } from 'C:/Users/kames/claude code/src/main/agent/resolve';
+import { TaskContext } from 'C:/Users/kames/claude code/src/main/agent/task-context';
+import { resolve } from 'C:/Users/kames/claude code/src/main/agent/resolve';
+import { gate, riskOf } from 'C:/Users/kames/claude code/src/main/agent/decide';
+const SCREEN: any = [0, 0, 1920, 1080]; const sleep = (n: number) => new Promise((r) => setTimeout(r, n));
+class Desk { epoch = 1; log: string[] = []; active: any = { hwnd: 1, title: 'Desktop', process: 'explorer', pid: 1, className: '', minimized: false, foreground: true, rect: SCREEN };
+  async observe() { this.log.push('observe'); return { frame: { at: Date.now(), jpeg: 'AAAA', width: 1024, height: 576, region: SCREEN, signature: [1], marked: [] }, windows: [this.active], active: this.active, elements: [], truncated: false }; }
+  async settle() { return { changed: 0.5, signature: [2] }; } async act(k: string, _e: number, p: any = {}) { this.log.push(`act ${k} ${p.keys ?? ''}`); return {} as any; }
+  async open(n: string) { this.log.push(`open ${n}`); this.active = { ...this.active, hwnd: this.active.hwnd + 1, title: `W - ${n}`, process: n.toLowerCase() }; return { ok: true, detail: 'opened' }; }
+  async navigate(u: string) { this.log.push(`go ${u}`); this.active = { ...this.active, title: `${u} - Google Chrome`, process: 'chrome' }; return { ok: true, detail: 'open' }; }
+  async windows() { return [this.active]; } async focused() { return null; } async cancel() { return ++this.epoch; } overlay() {} }
+function rig(plan: string[], prepare = true, down = false) {
+  const desk = new Desk(); let plans = 0, checks = 0; const turns = [...plan], answers: string[] = [];
+  const ad: any = { config: { id: 'm', label: 'Qwen3.5-2B', kind: 'ollama', model: 'qwen3.5:2b-q4_K_M', coords: 'auto' }, async *stream(r: any) { if (r.system.startsWith('You check')) { checks++; yield { type: 'text', text: 'YES' }; return; } plans++; yield { type: 'text', text: turns.shift() ?? 'done "ok"' }; } };
+  const o = new Orchestrator(desk as any, { planner: async () => { if (down) throw new Error('The local model server is not running.'); return ad; }, options: async () => ({ cursorSpeed: 1, pauseMs: 0, sendScreenshots: true, custom: '', appHwnd: null }), state() {}, answer(t: string) { answers.push(t); }, saved() {}, confirm: async () => true } as any);
+  const v = new VoiceSession(o as any, { heard() {}, status() {}, prepare: async () => prepare, stopAll: async (w: string) => { await o.stop(w); }, options: () => ({ earlyStart: true, private: false }) } as any);
+  const idle = async () => { await sleep(60); for (let i = 0; i < 500 && o.active; i++) await sleep(10); await sleep(30); };
+  return { desk, o, v, idle, answers, n: () => `${plans} plan + ${checks} check` };
+}
+const L = (...a: any[]) => console.log(...a);
+(async () => {
+  for (const [t, p] of [['Open Chrome and navigate to YouTube', ['open "Chrome"\ngo "youtube.com"', 'done "ok"']], ['Chrome open panni YouTube po', ['open "Chrome"\ngo "youtube.com"', 'done "ok"']]] as any) { const r = rig(p); await r.v.typed(t); await r.idle(); L('MULTI', t, '|', r.n(), '|', r.o.state, r.desk.log.join('; ')); }
+  { const r = rig(['done "Volume increased"']); await r.v.typed('Increase system volume'); await r.idle(); L('FALSE-DONE', r.n(), r.o.state, 'answers', r.answers, 'actions', r.desk.log.filter((x) => x !== 'observe')); }
+  { const r = rig([], true, true); await r.v.typed('Open Chrome'); await r.idle(); L('MODEL-DOWN', r.o.state, r.answers, r.desk.log.join('; ')); }
+  { const r = rig([], false); await r.v.handle({ type: 'final', utt: 1, raw: 'Chrome open pannu', normalized: 'Chrome open pannu', at: Date.now() } as any); await r.idle(); L('VOICE, consent refused (prepare=false) ->', r.desk.log); }
+  // latest video on ANOTHER channel's Videos tab while PC Doc was asked
+  const el = (role: string, name: string, y: number, value?: string, state?: string) => ({ id: `${y}`, role, name, rect: [100, y, 300, 30], enabled: true, ...(value ? { value } : {}), ...(state ? { state } : {}) }) as any;
+  const els = [el('Edit', 'Search', 10), el('TabItem', 'Home', 60), el('TabItem', 'Videos', 90, undefined, 'selected'), el('Hyperlink', 'Some gadget review 3 days ago', 200, 'https://www.youtube.com/watch?v=AAAAAAAAAAA')];
+  const active: any = { hwnd: 5, title: 'Other Channel - YouTube - Google Chrome', process: 'chrome', rect: SCREEN };
+  L('WRONG-CHANNEL', JSON.stringify(resolve({ instruction: 'PC Doc channel latest video play pannu', elements: els, active, url: 'https://www.youtube.com/@otherchannel/videos', channel: 'PC Doc' }).candidates.map((c) => [c.line, c.why])));
+  for (const t of ['PC Doc channel latest video play pannu', "Play PC Doc's latest video", 'YouTube-la PC Doc channel open panni', 'Chrome open panni YouTube-la PC Doc channel open panni enakku latest video play pannu']) { const c = new TaskContext(); c.add({ raw: t, normalized: t, final: true }, { kind: 'new' }); L('CHANNEL-ENTITY', t, '->', c.channelAsked()); }
+  const G = { guide: false, elements: [], processName: 'chrome', windowTitle: 'x', task: '', private: false } as any;
+  for (const k of ['alt+f4', 'ctrl+w', 'volumeup', 'win+printscreen']) L('GATE press', k, JSON.stringify(gate({ op: 'press', keys: k }, G)));
+  for (const t of ['restart the video', 'share market news', 'open Google Pay', 'Book open pannu', 'shutdown pannu', 'PC shut down pannu']) L('RISK', t, '->', riskOf(t));
+  process.exit(0);
+})();

@@ -1,12 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { freemem, tmpdir, totalmem } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { _electron, type ElectronApplication } from 'playwright-core';
 import { afterAll, expect, test, vi } from 'vitest';
 import { createAdapter } from '../../src/main/providers';
-import { DEFAULT_STT_ROOT, SpidyStt, sttPython, type SttEvent, type SttFinal, type SttTiming } from '../../src/main/spidy/voice';
+import { SpidyStt, type SttEvent, type SttFinal, type SttTiming } from '../../src/main/spidy/voice';
 import type { ModelConfig } from '../../src/shared/types';
+import { ASR, asrBuilt, DATASET } from './helpers/asr';
 
 // Resource use on this laptop (8 GB RAM, RTX 3050 4 GB), measured, not estimated:
 //   phase idle   : nothing of SPIDY running (what else is on the computer is recorded as found)
@@ -18,7 +19,7 @@ import type { ModelConfig } from '../../src/shared/types';
 // SPIDY_LOAD_HOLD_MS keeps the 'all' phase running that long (to run stop-latency.test.ts against it from another shell).
 // Run: SPIDY_RESOURCES=1 npx vitest run tests/integration/resource-load.test.ts --no-file-parallelism
 const RUN = process.env.SPIDY_RESOURCES === '1';
-const root = process.env.SPIDY_STT_ROOT ?? DEFAULT_STT_ROOT, REC = join(root, 'dataset', 'audio', 'live_tests', 'SPIDY_LIVE_20261211_164007.wav');
+const root = join(DATASET, '..'), REC = join(root, 'dataset', 'audio', 'live_tests', 'SPIDY_LIVE_20261211_164007.wav');
 const HOLD = Number(process.env.SPIDY_LOAD_HOLD_MS ?? 0);
 const cfg: ModelConfig = { id: 'q', label: 'Qwen3.5-2B', kind: 'ollama', model: 'qwen3.5:2b-q4_K_M', hasKey: false, coords: 'norm1000' };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -35,14 +36,14 @@ let tick = 0; const sampler = setInterval(() => { const s: any = { t: Date.now()
 const summary = (p: string) => { const s = samples.filter((x) => x.phase === p); if (!s.length) return null; const free = s.map((x) => x.freeMB), v = s.filter((x) => x.vramMB).map((x) => x.vramMB); const peak: Record<string, number> = {}; for (const x of s) for (const [k, m] of Object.entries(x.procMB ?? {})) peak[k] = Math.max(peak[k] ?? 0, m as number); return { seconds: s.length, freeMinMB: Math.min(...free), freeMeanMB: Math.round(free.reduce((a, b) => a + b, 0) / free.length), vramMaxMB: v.length ? Math.max(...v) : null, procPeakMB: peak }; };
 const sttStats = (ev: SttEvent[]) => { const t = ev.filter((e): e is SttTiming => e.type === 'timing'), f = ev.filter((e): e is SttFinal => e.type === 'final'); const q = (xs: number[], p: number) => { const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(p * s.length) - 1)]; }; return { steps: t.length, stepP50: q(t.map((x) => x.stepMs), 0.5), stepP95: q(t.map((x) => x.stepMs), 0.95), lagP50: q(t.map((x) => x.lagMs), 0.5), lagP95: q(t.map((x) => x.lagMs), 0.95), lagMax: Math.max(...t.map((x) => x.lagMs)), finals: f.length, decodeMs: f.map((x) => x.decodeMs) }; };
 
-let app: ElectronApplication | undefined; const stt = new SpidyStt({ root, sidecars: resolve('sidecars') });
+let app: ElectronApplication | undefined; const stt = new SpidyStt({ engine: ASR });
 afterAll(async () => {
   clearInterval(sampler); await stt.close().catch(() => {}); await app?.close().catch(() => {});
   results.phases = { idle: summary('idle'), stt: summary('stt'), all: summary('all'), after: summary('after') };
   mkdirSync('test-results', { recursive: true }); writeFileSync('test-results/resource-load.json', JSON.stringify({ at: new Date().toISOString(), ...results, samples }, null, 2));
 }, 60_000);
 
-test.runIf(RUN && existsSync(sttPython(root)) && existsSync(REC))('memory, GPU and STT responsiveness: idle, STT alone, then STT + screen observation + Qwen together', async () => {
+test.runIf(RUN && asrBuilt() && existsSync(REC))('memory, GPU and STT responsiveness: idle, STT alone, then STT + screen observation + Qwen together', async () => {
   await sleep(8000);
   phase = 'stt'; const load = await stt.load(); results.sttLoad = { loadMs: load.loadMs, rssMb: load.rssMb };
   const alone = await stt.file(REC, { realtime: true }); results.sttAlone = sttStats(alone); results.sttRssAlone = (await stt.health())?.rssMb ?? null;

@@ -3,17 +3,18 @@
 // and checks that no session opens and nothing reaches the task. Every transcript event that the wake check looked at is printed.
 // Needs about 1 GB of free memory for the engine: run it on its own.   npx vitest run tests/integration/wake-dey.test.ts
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
-import { DEFAULT_STT_ROOT, SpidyStt, sttPython } from '../../src/main/spidy/voice';
+import { SpidyStt } from '../../src/main/spidy/voice';
 import { startsWithWake, wakeNeedsFinal } from '../../src/main/spidy/language';
 import { VoiceSession } from '../../src/main/voice/session';
+import { ASR, asrBuilt, DATASET } from './helpers/asr';
 
-const root = process.env.SPIDY_STT_ROOT ?? DEFAULT_STT_ROOT;
+const root = join(DATASET, '..');
 const LIVE = join(root, 'dataset', 'audio', 'live_tests');
 const DEY = ['SPIDY_LIVE_20261210_201719', 'SPIDY_LIVE_20261211_163837'];
-const ready = existsSync(sttPython(root)) && DEY.every((n) => existsSync(join(LIVE, `${n}.wav`)));
-const stt = new SpidyStt({ root, sidecars: resolve('sidecars') });
+const ready = asrBuilt() && DEY.every((n) => existsSync(join(LIVE, `${n}.wav`)));
+const stt = new SpidyStt({ engine: ASR });
 afterAll(() => stt.stop());
 
 for (const name of DEY) {

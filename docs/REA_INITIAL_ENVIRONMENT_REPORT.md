@@ -1,7 +1,7 @@
 # REA Initial Environment Report (Stage 1)
 
 Date 2026-12-30 · Machine: owner's laptop, Windows 11 Home Single Language 10.0.26200, x64, 7.7 GB RAM, NVIDIA + Intel GPUs (encoder MFTs for both are loaded by Skydive, see REA_VISUAL_PIPELINE).
-Repository: `C:\Users\kames\claude code`, branch `spidy-final-gap-closure`, HEAD 73240c0. **No SPIDY source was changed during Stage 1.**
+Repository: `%USERPROFILE%\claude code`, branch `spidy-final-gap-closure`, HEAD 73240c0. **No SPIDY source was changed during Stage 1.**
 
 ## Reference application — OBSERVED IN LIVE APPLICATION
 | Item | Value |

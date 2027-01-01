@@ -20,7 +20,7 @@ import { requireIdle } from './idle';
 const RUN = process.env.SPIDY_WINDOWS === '1';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const tmp = mkdtempSync(join(tmpdir(), 'spidy-windows-')), profile = join(tmp, 'chrome-profile');
-const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' });
+const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const list = () => h.call<WindowInfo[]>('windows'), one = (hwnd: number) => h.call<WindowInfo | null>('window', { hwnd });
 const report: Record<string, unknown> = { at: new Date().toISOString(), cases: {} as Record<string, unknown> };

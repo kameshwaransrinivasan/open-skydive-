@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { createAdapter } from '../../src/main/providers';
@@ -7,8 +7,11 @@ import type { ModelConfig } from '../../src/shared/types';
 
 // PRI-01 / PRI-02 / PRI-03: SPIDY COMPUTER's own code reaches only Qwen3.5-2B on this computer and the pinned engine
 // downloads. There is no cloud model host, no analytics, telemetry or upload host anywhere in the source.
-const files = (d: string): string[] => readdirSync(d, { withFileTypes: true, recursive: true }).filter((f) => f.isFile() && /\.(ts|tsx|cs|py|mjs|js)$/.test(f.name)).map((f) => join(f.parentPath, f.name));
-const src = [...files('src'), ...files('native'), ...files('sidecars')];
+const files = (d: string): string[] => (existsSync(d) ? readdirSync(d, { withFileTypes: true, recursive: true }) : []).filter((f) => f.isFile() && /\.(ts|tsx|cs|py|mjs|js|rs)$/.test(f.name)).map((f) => join(f.parentPath, f.name))
+  .filter((f) => !/[\\/]target[\\/]/.test(f));
+/** SPIDY's own source. The vendored TinyASR library (native/asr/vendor, unmodified upstream) is checked separately below. */
+const own = (f: string) => !/[\\/]vendor[\\/]/.test(f);
+const src = [...files('src'), ...files('native'), ...files('sidecars')].filter(own);
 const ALLOWED = new Set(['127.0.0.1', 'localhost', 'nodejs.org', 'github.com', 'example.com' /* a sample address in the model's instructions */]);
 const CLOUD = /generativelanguage\.googleapis|aiplatform\.googleapis|api\.openai\.com|api\.anthropic\.com|openrouter\.ai|api\.deepseek\.com|dashscope|api\.groq\.com|api\.together|api\.mistral\.ai|ollama\.com|huggingface\.co\/api|\binference\.(?:[a-z0-9-]+\.)*(?:com|ai|net|io)\b|bedrock|azure\.com/i;
 
@@ -36,12 +39,32 @@ test('PRI-03: the only model that can be created is Qwen3.5-2B through Ollama on
   expect(() => createAdapter(m({ model: 'gpt-oss:120b-cloud' }))).toThrow(/is not Qwen3\.5-2B/);
   for (const kind of ['gemini', 'lmstudio', 'openai']) expect(() => createAdapter(m({ kind: kind as never })), kind).toThrow(/through Ollama on this computer/);
 });
-test('PRI-01 / PRI-02: no code path writes screen frames or microphone audio to disk; the only speech-to-text is the existing Parakeet sidecar', () => {
+test('PRI-01 / PRI-02: no code path writes screen frames or microphone audio to disk; the only speech-to-text is the native TinyASR sidecar', () => {
   for (const f of src.filter((x) => /capture|desktop-live|orchestrator|voice|wakeword|stt|main\.ts$/i.test(x))) {
     const t = readFileSync(f, 'utf8');
     expect(t, f).not.toMatch(/writeFileSync\([^)]*(jpeg|frame|png|wav|audio|pcm)/i); expect(t, f).not.toMatch(/wavfile\.write|\.tofile\(|sf\.write\(|soundfile\.write\(/);
   }
-  // Owner's rule (27 Dec 2026): keep and improve the existing Parakeet Tamil Kili STT; no other engine, no rebuild of the engine.
-  expect(src.filter((f) => /stt|speech|whisper|parakeet/i.test(f)).map((f) => f.replace(/\\/g, '/'))).toEqual(['sidecars/spidy_stt_service.py']);
+  // Owner's decision (1 Jan 2027): TinyASR replaces Parakeet completely; one engine, no fallback, no Python.
+  expect(src.filter((f) => /stt|speech|whisper|parakeet|tinyasr/i.test(f)).map((f) => f.replace(/\\/g, '/'))).toEqual([]);
+  expect(src.filter((f) => /\.py$/.test(f))).toEqual([]);
+  const rust = files('native/asr/src'); expect(rust.length).toBeGreaterThan(0);
+  for (const f of rust) expect(readFileSync(f, 'utf8'), f).not.toMatch(/File::create|fs::write|hound::WavWriter/);
   for (const f of src) expect(readFileSync(f, 'utf8'), f).not.toMatch(/DeepFilterNet|faster_whisper|openai-whisper|import whisper|vosk|deepgram|assemblyai/i);
+});
+
+test('Deep Audit F3: no external Python speech code is run; the engine is the signed-in-app sidecar with pinned model files', () => {
+  // Nothing in SPIDY's code starts Python or imports from the old engine folders.
+  for (const f of src) {
+    const t = readFileSync(f, 'utf8');
+    expect(t, f).not.toMatch(/python(?:w)?\.exe|spawn\(\s*['"]python|sys\.path\.insert|SPIDY_STT_ROOT|parakeet-tamil-kili|spidy_stt_service/i);
+  }
+  expect(existsSync('sidecars/spidy_stt_service.py')).toBe(false);
+  // No setting can choose the engine or its folder.
+  const types = readFileSync('src/shared/types.ts', 'utf8'); expect(types).not.toMatch(/sttRoot/);
+  // The installer ships the sidecar and exactly the pinned model files, and no Python.
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8')); const res = JSON.stringify(pkg.build.extraResources);
+  expect(res).toContain('spidy-asr.exe'); expect(res).toContain('ta-te-kn-ml.tzf.gz'); expect(res).not.toMatch(/sidecars|\.py/);
+});
+test('the vendored TinyASR library contacts no network host', () => {
+  for (const f of files('native/asr/vendor')) expect(readFileSync(f, 'utf8'), f).not.toMatch(/TcpStream|UdpSocket|reqwest|hyper::|ureq/);
 });

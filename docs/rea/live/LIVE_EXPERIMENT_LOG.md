@@ -110,9 +110,9 @@ Standard instrument set from L03 on: origin recorder + observer + loudness meter
 - Caveat: `injected=0` excludes `SendInput`-style software injection but **not** driver-level/virtual-HID input (e.g. a remote-input service such as GlideX). It does not by itself prove a human hand. The owner's intent is not inferred.
 
 ## REA provider setup (owner approved option C, 2026-12-30)
-- Downloaded and verified (SHA-256 matched the publishers' values): `ghidra_12.2_PUBLIC_20261016.zip` (NSA GitHub release `Ghidra_12.2_build`, 2c2cd776…a7be67) and `OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip` (Adoptium, 849d380a…5eb5b). Extracted to `C:\Users\kames\tools\`; zips deleted.
-- User env vars set: `GHIDRA_INSTALL_DIR=C:\Users\kames\tools\ghidra_12.2_PUBLIC`, `JAVA_HOME=C:\Users\kames\tools\jdk-25.0.5.1+2`.
-- `~/.claude.json` backed up to `C:\Users\kames\SPIDY-backups\2026-12-30-rea-ghidra-setup\.claude.json.bak` (REA also wrote its own `.rea.backup.*.recovery`). `rea setup --client claude-code --yes` added the two env vars to the existing REA registration. REA doctor: Ghidra 12.2 **available**, 10/10 checks healthy.
+- Downloaded and verified (SHA-256 matched the publishers' values): `ghidra_12.2_PUBLIC_20261016.zip` (NSA GitHub release `Ghidra_12.2_build`, 2c2cd776…a7be67) and `OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip` (Adoptium, 849d380a…5eb5b). Extracted to `%USERPROFILE%\tools\`; zips deleted.
+- User env vars set: `GHIDRA_INSTALL_DIR=%USERPROFILE%\tools\ghidra_12.2_PUBLIC`, `JAVA_HOME=%USERPROFILE%\tools\jdk-25.0.5.1+2`.
+- `~/.claude.json` backed up to `%USERPROFILE%\SPIDY-backups\2026-12-30-rea-ghidra-setup\.claude.json.bak` (REA also wrote its own `.rea.backup.*.recovery`). `rea setup --client claude-code --yes` added the two env vars to the existing REA registration. REA doctor: Ghidra 12.2 **available**, 10/10 checks healthy.
 - Pending owner action: restart Claude Code **as administrator** (option A) so REA's live process tools may be permitted against the UIAccess Skydive process.
 
 ## Elevated session (Claude Code run as administrator, owner option A) — 2026-12-30
@@ -127,7 +127,7 @@ Evidence bundle: `docs/rea/evidence/stage1-live-admin-01.json`; screenshot `docs
 ## Ghidra decompilation attempts (REA binary_overview on Skydive.exe, 13.25 MB)
 - Attempt 1: `provider_timeout` after the default 330 s startup deadline (ev_c6997b22…).
 - Attempt 2 (deadline raised to 2,400 s at runtime): `resource_constraint` — Ghidra reported `java.lang.OutOfMemoryError: Java heap space` (ev_d095d74b…). Ghidra's headless default heap is 2 GB; host RAM 7.7 GB (2.4 GB free at the time).
-- Change: REA registration env in `~/.claude.json` now also sets `GHIDRA_HEADLESS_MAXMEM=4G` and `REA_GHIDRA_STARTUP_TIMEOUT_MS=2400000` (backup `C:\Users\kames\SPIDY-backups\2026-12-30-rea-ghidra-setup\.claude.json.before-heap.bak`). Takes effect after a Claude Code restart.
+- Change: REA registration env in `~/.claude.json` now also sets `GHIDRA_HEADLESS_MAXMEM=4G` and `REA_GHIDRA_STARTUP_TIMEOUT_MS=2400000` (backup `%USERPROFILE%\SPIDY-backups\2026-12-30-rea-ghidra-setup\.claude.json.before-heap.bak`). Takes effect after a Claude Code restart.
 - Function-level static analysis of Skydive.exe: **still NOT AVAILABLE** at this point.
 
 ## Ghidra decompilation succeeded (REA still the 10:14 process; heap raised by editing the installed `ghidra_12.2_PUBLIC\support\analyzeHeadless.bat` MAXMEM_DEFAULT 2G→4G, original kept as `.orig`)

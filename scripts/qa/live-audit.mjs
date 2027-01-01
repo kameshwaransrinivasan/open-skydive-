@@ -7,7 +7,7 @@
 //         then screen + control consent and idle 20 s more (screen capture running).
 //   qwen  In that app: warm-up, then two "show me" guide tasks (Qwen3.5-2B through Ollama, observer running, no click is
 //         allowed in guide mode). Planner turns timed from the app's own state.
-//   stt   The STT sidecar exactly as SpidyStt starts it (same python, script, env), replaying the owner's recordings at
+//   stt   The speech engine (spidy-asr.exe) exactly as SpidyStt starts it (same exe, models, env), replaying the owner's recordings at
 //         real-time pace through the live path. The microphone is not opened.
 //   all   qwen and stt at the same time.
 // Needs: npm run build; locks heavy + gpu + input taken by the caller. Writes only to --out (no audio, no screen images).
@@ -23,9 +23,10 @@ const PHASES = arg('phases', 'net,qwen,stt,all').split(',');
 const OUT = resolve(arg('out', 'test-results/qa')); mkdirSync(OUT, { recursive: true });
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const samples = join(OUT, `samples-${stamp}.jsonl`), rootsFile = join(OUT, `roots-${stamp}.txt`), stopFile = join(OUT, `stop-${stamp}`);
-const STT_ROOT = process.env.SPIDY_STT_ROOT ?? 'C:\\SPIDY-STT';
-const PY = join(STT_ROOT, 'third_party', 'parakeet-tamil-kili', '.venv', 'Scripts', 'python.exe');
-const RECS = ['SPIDY_LIVE_20261211_163854', 'SPIDY_LIVE_20261211_163912', 'SPIDY_LIVE_20261211_164007'].map((r) => join(STT_ROOT, 'dataset', 'audio', 'live_tests', `${r}.wav`));
+// The owner's recordings stay in the separate C:\SPIDY-STT workspace (local evaluation only, never copied or committed).
+const DATASET = process.env.SPIDY_DATASET ?? 'C:\\SPIDY-STT\\dataset';
+const ASR = resolve('resources', 'bin', 'spidy-asr.exe'), MODELS = resolve('resources', 'models', 'tinyasr');
+const RECS = ['SPIDY_LIVE_20261211_163854', 'SPIDY_LIVE_20261211_163912', 'SPIDY_LIVE_20261211_164007'].map((r) => join(DATASET, 'audio', 'live_tests', `${r}.wav`));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const marks = []; const mark = (what) => { marks.push({ at: Date.now(), what }); console.log(new Date().toISOString(), what); };
 const roots = new Set(); const setRoot = (pid, on = true) => { if (on) roots.add(pid); else roots.delete(pid); writeFileSync(rootsFile, [...roots].join('\n')); };
@@ -39,9 +40,9 @@ const dnsBefore = new Set(dnsCache());
 const sampler = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/qa/net-sample.ps1', '-Roots', rootsFile, '-Out', samples, '-Stop', stopFile, '-Seconds', '1500', '-Interval', '1'], { stdio: 'ignore', windowsHide: true });
 await sleep(3000);
 
-// ---- the STT sidecar, launched exactly like src/main/spidy/voice.ts SpidyStt
+// ---- the speech engine (TinyASR, spidy-asr.exe), launched exactly like src/main/spidy/voice.ts SpidyStt
 function startStt() {
-  const c = spawn(PY, ['-u', resolve('sidecars', 'spidy_stt_service.py')], { cwd: STT_ROOT, windowsHide: true, env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', SPIDY_STT_ROOT: STT_ROOT, SPIDY_STT_THREADS: '4' } });
+  const c = spawn(ASR, ['--models', MODELS], { cwd: resolve('resources', 'bin'), windowsHide: true, env: { ...process.env, SPIDY_ASR_THREADS: '4' } });
   setRoot(c.pid); const listeners = new Set(); c.stderr.on('data', () => {});
   createInterface({ input: c.stdout }).on('line', (l) => { let e; try { e = JSON.parse(l); } catch { return; } e.wall = Date.now(); for (const f of listeners) f(e); });
   const wait = (pred, ms) => new Promise((ok, no) => { const t = setTimeout(() => { listeners.delete(f); no(new Error('timeout')); }, ms); const f = (e) => { if (pred(e)) { clearTimeout(t); listeners.delete(f); ok(e); } }; listeners.add(f); });

@@ -32,7 +32,7 @@ namespace Slipstream
     static class Native
     {
         // Marks an INPUT as SPIDY's while it is built. Never sent: Input.Send replaces it with a fresh per-call tag (Tags).
-        public static readonly UIntPtr Tag = new UIntPtr(0x53000000u | (uint)new Random(Guid.NewGuid().GetHashCode()).Next(1, 0x01000000));
+        public static readonly UIntPtr Tag = new UIntPtr(SecureTags.Next()); // the helper's own mark on input it sends (Deep Audit F9: 56 random bits from the OS CSPRNG)
         // Window understanding, as Skydive.exe imports them (REA, 30 Dec): the input desktop (lock screen, UAC), the focused
         // control of the front window's thread, and whether a window hides itself from screen capture.
         [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
@@ -51,13 +51,6 @@ namespace Slipstream
         [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public UIntPtr dwExtraInfo; }
         [StructLayout(LayoutKind.Explicit)] public struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
         [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public UNION u; }
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        public struct CREDENTIAL
-        {
-            public uint Flags, Type; public string TargetName, Comment; public long LastWritten;
-            public uint CredentialBlobSize; public IntPtr CredentialBlob; public uint Persist, AttributeCount;
-            public IntPtr Attributes; public string TargetAlias, UserName;
-        }
         public delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
         public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
 
@@ -107,10 +100,6 @@ namespace Slipstream
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
         [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] public static extern int DwmGetWindowRect(IntPtr h, int attr, out RECT v, int size);
-        [DllImport("advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredWrite(ref CREDENTIAL c, uint flags);
-        [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredRead(string target, uint type, uint flags, out IntPtr cred);
-        [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredDelete(string target, uint type, uint flags);
-        [DllImport("advapi32.dll")] public static extern void CredFree(IntPtr p);
 
         // Monitors: bounds in physical pixels (the helper is Per-Monitor-V2 aware), DPI and rotation.
         public delegate bool MonitorProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data);
@@ -358,6 +347,18 @@ namespace Slipstream
     // SKD-EXT-005 as observed live in Skydive (L04, 30 Dec): a fresh random dwExtraInfo tag for every SendInput call, and the
     // hooks accept a tag only for as many events as it was issued for. A program that reads one of SPIDY's events cannot
     // reuse its tag to make its own input look like SPIDY's (with a fixed per-run tag it could, for the rest of the run).
+    /// <summary>Anti-spoofing tags for dwExtraInfo (Deep Audit F9). Was System.Random seeded from 32 bits with a 24-bit tag
+    /// space, so a process watching input could predict the next tag. Now 56 bits from the OS CSPRNG under a fixed 0x53 top byte.</summary>
+    static class SecureTags
+    {
+        static readonly System.Security.Cryptography.RandomNumberGenerator rng = System.Security.Cryptography.RandomNumberGenerator.Create();
+        static readonly byte[] buf = new byte[8];
+        public static ulong Next()
+        {
+            lock (buf) { ulong v; do { rng.GetBytes(buf); v = BitConverter.ToUInt64(buf, 0) & 0x00FFFFFFFFFFFFFFUL; } while (v == 0); return 0x5300000000000000UL | v; }
+        }
+    }
+
     static class Tags
     {
         static readonly object gate = new object();
@@ -365,12 +366,11 @@ namespace Slipstream
         static readonly Queue<KeyValuePair<ulong, long>> order = new Queue<KeyValuePair<ulong, long>>();
         static readonly Stopwatch clock = Stopwatch.StartNew();
         const long TTL = 2000; // a tag older than this is dead, used up or not
-        static readonly Random rng = new Random(Guid.NewGuid().GetHashCode());
         public static UIntPtr Issue(int events)
         {
             lock (gate)
             {
-                ulong t; do { t = 0x53000000u | (uint)rng.Next(1, 0x01000000); } while (live.ContainsKey(t) || t == Native.Tag.ToUInt64());
+                ulong t; do { t = SecureTags.Next(); } while (live.ContainsKey(t) || t == Native.Tag.ToUInt64());
                 Expire(); live[t] = events; order.Enqueue(new KeyValuePair<ulong, long>(t, clock.ElapsedMilliseconds)); Last = t;
                 return new UIntPtr(t);
             }
@@ -574,7 +574,9 @@ namespace Slipstream
         {
             NoPersonModifiers();
             int n = 0;
-            text = text.Replace("\r\n", "\n");
+            // Every line break becomes one explicit Enter (Deep Audit F8): a lone \r, NEL and U+2028/2029 are not sent as raw
+            // characters that some apps also treat as Enter. The gate judges all of them as Enter before they get here.
+            text = text.Replace("\r\n", "\n").Replace('\r', '\n').Replace('\u0085', '\n').Replace('\u2028', '\n').Replace('\u2029', '\n');
             for (int i = 0; i < text.Length; i++)
             {
                 Control.Check(epoch);
@@ -1128,35 +1130,153 @@ namespace Slipstream
         }
     }
 
-    static class Vault
+    /// <summary>
+    /// The SPIDY link pipe (Deep Audit F5). Node cannot give a named pipe an explicit DACL, so the helper owns it:
+    /// - the DACL is protected and grants GENERIC_ALL to this Windows user's SID only (no Everyone, no other users);
+    /// - the first instance uses FILE_FLAG_FIRST_PIPE_INSTANCE, so a pipe someone squatted makes start fail instead of
+    ///   letting SPIDY serve (or talk to) a stranger's pipe; PIPE_REJECT_REMOTE_CLIENTS keeps it local;
+    /// - the name is random per session (chosen by the main process and kept in a file only this user can read);
+    /// - at most MaxConnections clients at once (one extra instance stays listening so the name is never free, and a
+    ///   client over the limit is told "busy" and dropped); each line is capped; an idle client is disconnected.
+    /// Lines are relayed to the main process as "link" events; the main process checks the token and answers with link.send.
+    /// </summary>
+    static class Link
     {
-        const string Prefix = "SPIDY COMPUTER/", OldPrefix = "Slipstream/";
-        public static void Set(string name, string secret)
+        [StructLayout(LayoutKind.Sequential)] struct SECURITY_ATTRIBUTES { public int nLength; public IntPtr lpSecurityDescriptor; public int bInheritHandle; }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern Microsoft.Win32.SafeHandles.SafePipeHandle CreateNamedPipe(string name, uint openMode, uint pipeMode, uint maxInstances, uint outBuf, uint inBuf, uint timeout, ref SECURITY_ATTRIBUTES sa);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, uint revision, out IntPtr sd, IntPtr size);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
+        const uint PIPE_ACCESS_DUPLEX = 0x3, FILE_FLAG_OVERLAPPED = 0x40000000, FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000, PIPE_REJECT_REMOTE_CLIENTS = 0x8;
+        public const int MaxConnections = 4, MaxLine = 64000;
+        static readonly object gate = new object();
+        static readonly ConcurrentDictionary<int, System.IO.Pipes.NamedPipeServerStream> conns = new ConcurrentDictionary<int, System.IO.Pipes.NamedPipeServerStream>();
+        static ManualResetEvent stopping; static Thread acceptor; static string current; static int next, idleMs = 30000;
+        public static int Busy, Idle, TooLong;
+
+        public static string Sddl { get { string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value; return "O:" + sid + "G:" + sid + "D:P(A;;GA;;;" + sid + ")"; } }
+
+        static Microsoft.Win32.SafeHandles.SafePipeHandle Create(string path, bool first)
         {
-            byte[] b = Encoding.Unicode.GetBytes(secret); if (b.Length > 2560) throw new HelperException("too_long", "That key is too long to store.");
-            IntPtr p = Marshal.AllocHGlobal(b.Length);
+            IntPtr sd; if (!ConvertStringSecurityDescriptorToSecurityDescriptor(Sddl, 1, out sd, IntPtr.Zero)) throw new HelperException("link", "Could not build the pipe's permissions (error " + Marshal.GetLastWin32Error() + ").");
             try
             {
-                Marshal.Copy(b, 0, p, b.Length);
-                var c = new Native.CREDENTIAL { Type = 1, TargetName = Prefix + name, UserName = "SPIDY COMPUTER", CredentialBlob = p, CredentialBlobSize = (uint)b.Length, Persist = 2 };
-                if (!Native.CredWrite(ref c, 0)) throw new HelperException("vault", "Windows Credential Manager refused the key (error " + Marshal.GetLastWin32Error() + ").");
+                var sa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)), lpSecurityDescriptor = sd, bInheritHandle = 0 };
+                return CreateNamedPipe(path, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0), PIPE_REJECT_REMOTE_CLIENTS, (uint)(MaxConnections + 1), 65536, 65536, 0, ref sa);
             }
-            finally { for (int i = 0; i < b.Length; i++) Marshal.WriteByte(p, i, 0); Marshal.FreeHGlobal(p); }
+            finally { LocalFree(sd); }
         }
-        public static string Get(string name)
+
+        public static object Start(string name, int idle)
         {
-            IntPtr p; if (!Native.CredRead(Prefix + name, 1, 0, out p) && !Native.CredRead(OldPrefix + name, 1, 0, out p)) return null; // keys saved by Slipstream 0.1.x still work
-            try { var c = (Native.CREDENTIAL)Marshal.PtrToStructure(p, typeof(Native.CREDENTIAL)); return c.CredentialBlobSize == 0 ? "" : Marshal.PtrToStringUni(c.CredentialBlob, (int)c.CredentialBlobSize / 2); }
-            finally { Native.CredFree(p); }
+            if (!Regex.IsMatch(name ?? "", "^spidy-computer-[0-9a-f]{32}$")) throw new HelperException("bad_request", "The link name must be spidy-computer- and 32 random hex digits.");
+            lock (gate)
+            {
+                Stop();
+                idleMs = Math.Max(500, Math.Min(idle, 600000));
+                string path = @"\\.\pipe\" + name;
+                var h = Create(path, true);
+                if (h.IsInvalid) { int e = Marshal.GetLastWin32Error(); h.Dispose(); throw new HelperException("link_taken", "The SPIDY link could not start: another program already holds that pipe name (error " + e + ")."); }
+                current = name; stopping = new ManualResetEvent(false); Busy = Idle = TooLong = 0;
+                var stop = stopping; acceptor = new Thread(delegate() { Accept(path, h, stop); }); acceptor.IsBackground = true; acceptor.Start();
+                return new Dictionary<string, object> { { "pipe", path }, { "sddl", Sddl }, { "maxConnections", MaxConnections }, { "idleMs", idleMs }, { "maxLine", MaxLine } };
+            }
         }
-        public static bool Delete(string name) { bool a = Native.CredDelete(Prefix + name, 1, 0), b = Native.CredDelete(OldPrefix + name, 1, 0); return a || b; }
+
+        static void Accept(string path, Microsoft.Win32.SafeHandles.SafePipeHandle first, ManualResetEvent stop)
+        {
+            var h = first;
+            while (!stop.WaitOne(0))
+            {
+                if (h == null) { h = Create(path, false); if (h.IsInvalid) { h.Dispose(); h = null; if (stop.WaitOne(100)) return; continue; } }
+                var s = new System.IO.Pipes.NamedPipeServerStream(System.IO.Pipes.PipeDirection.InOut, true, false, h); h = null;
+                try
+                {
+                    var ar = s.BeginWaitForConnection(null, null);
+                    if (WaitHandle.WaitAny(new WaitHandle[] { ar.AsyncWaitHandle, stop }) == 1) { s.Dispose(); return; }
+                    s.EndWaitForConnection(ar);
+                }
+                catch (Exception) { s.Dispose(); continue; }
+                if (conns.Count >= MaxConnections)
+                {
+                    Interlocked.Increment(ref Busy);
+                    try { var b = Encoding.UTF8.GetBytes("{\"id\":null,\"ok\":false,\"error\":\"busy\"}\n"); s.Write(b, 0, b.Length); s.Flush(); } catch (Exception) { }
+                    s.Dispose(); continue; // close without DisconnectNamedPipe: that would discard the unread "busy" reply
+                }
+                int id = Interlocked.Increment(ref next); conns[id] = s;
+                var t = new Thread(delegate() { Serve(id, s, stop); }); t.IsBackground = true; t.Start();
+            }
+            if (h != null) h.Dispose();
+        }
+
+        static void Serve(int id, System.IO.Pipes.NamedPipeServerStream s, ManualResetEvent stop)
+        {
+            uint pid = 0; try { GetNamedPipeClientProcessId(s.SafePipeHandle, out pid); } catch (Exception) { }
+            Program.Event("link", new Dictionary<string, object> { { "conn", id }, { "open", true }, { "pid", (long)pid } });
+            var buf = new byte[8192]; var line = new MemoryStream();
+            try
+            {
+                while (!stop.WaitOne(0) && s.IsConnected)
+                {
+                    var task = s.ReadAsync(buf, 0, buf.Length);
+                    if (WaitHandle.WaitAny(new WaitHandle[] { ((IAsyncResult)task).AsyncWaitHandle, stop }, idleMs) != 0)
+                    { if (!stop.WaitOne(0)) Interlocked.Increment(ref Idle); break; }
+                    int n = task.Result; if (n <= 0) break;
+                    for (int k = 0; k < n; k++)
+                    {
+                        if (buf[k] == (byte)'\n')
+                        {
+                            string l = Encoding.UTF8.GetString(line.ToArray()).Trim(); line.SetLength(0);
+                            if (l.Length > 0) Program.Event("link", new Dictionary<string, object> { { "conn", id }, { "line", l } });
+                        }
+                        else if (line.Length >= MaxLine) { Interlocked.Increment(ref TooLong); throw new IOException("line too long"); }
+                        else line.WriteByte(buf[k]);
+                    }
+                }
+            }
+            catch (Exception) { }
+            finally { Close(id); }
+        }
+
+        public static bool Send(int id, string text)
+        {
+            System.IO.Pipes.NamedPipeServerStream s; if (!conns.TryGetValue(id, out s)) return false;
+            var b = Encoding.UTF8.GetBytes((text ?? "").Replace("\n", " ") + "\n");
+            lock (s) { try { s.Write(b, 0, b.Length); s.Flush(); return true; } catch (Exception) { Close(id); return false; } }
+        }
+
+        public static bool Close(int id)
+        {
+            System.IO.Pipes.NamedPipeServerStream s; if (!conns.TryRemove(id, out s)) return false;
+            // CloseHandle, not DisconnectNamedPipe: a reply already written stays readable, and a blocked read on this handle ends.
+            s.Dispose(); Program.Event("link", new Dictionary<string, object> { { "conn", id }, { "closed", true } }); return true;
+        }
+
+        public static bool Stop()
+        {
+            lock (gate)
+            {
+                if (stopping == null) return false;
+                stopping.Set(); foreach (var id in conns.Keys.ToArray()) Close(id);
+                if (acceptor != null) acceptor.Join(2000);
+                stopping = null; acceptor = null; current = null; return true;
+            }
+        }
+
+        public static object Info() { return new Dictionary<string, object> { { "running", current != null }, { "name", current ?? "" }, { "connections", conns.Count }, { "busy", Busy }, { "idle", Idle }, { "tooLong", TooLong } }; }
     }
 
     static class Program
     {
         static readonly BlockingCollection<string> outbox = new BlockingCollection<string>();
         static readonly BlockingCollection<Dictionary<string, object>> actions = new BlockingCollection<Dictionary<string, object>>(), reads = new BlockingCollection<Dictionary<string, object>>(), background = new BlockingCollection<Dictionary<string, object>>();
-        static readonly bool testMode = Environment.GetEnvironmentVariable("SLIPSTREAM_TEST_INPUT") == "1";
+#if SPIDY_TEST_HOOKS
+        // Development and test builds only (scripts/build-native.mjs without --release defines SPIDY_TEST_HOOKS).
+        static readonly bool testMode = Environment.GetEnvironmentVariable("SPIDY_TEST_INPUT") == "1";
+#else
+        // Release builds: the test.* commands are compiled out of reach; no environment variable can turn them on.
+        const bool testMode = false;
+#endif
         [ThreadStatic] static JavaScriptSerializer js;
         static JavaScriptSerializer Json { get { if (js == null) { js = new JavaScriptSerializer(); js.MaxJsonLength = int.MaxValue; js.RecursionLimit = 200; } return js; } }
 
@@ -1278,6 +1398,32 @@ namespace Slipstream
         // Runs accessibility or shell work that a hung app can block forever on its own thread, and gives up after `ms`
         // with error "timeout", so neither lane can be held by one app. With an epoch, a stop ends the wait at once
         // ("cancelled"). The call itself cannot be torn down: it is abandoned, and its result, if it ever comes, is dropped.
+        static Dictionary<string, object> VisiblePasswords(Dictionary<string, object> p)
+        {
+            var sw = Stopwatch.StartNew(); int perWindow = Math.Min(2000, Math.Max(100, Int(p, "perWindowMs", 600))), total = Math.Min(8000, Math.Max(200, Int(p, "timeoutMs", 3000)));
+            object o; var skip = new HashSet<int>(); if (p.TryGetValue("skipPids", out o) && o is System.Collections.IEnumerable) foreach (var x in (System.Collections.IEnumerable)o) skip.Add(Convert.ToInt32(x));
+            int[] region = null; if (p.TryGetValue("region", out o) && o is System.Collections.ArrayList && ((System.Collections.ArrayList)o).Count == 4) region = ((System.Collections.ArrayList)o).Cast<object>().Select(v => Convert.ToInt32(v)).ToArray();
+            var handles = new List<IntPtr>(); Native.EnumWindows(delegate(IntPtr h, IntPtr l) { handles.Add(h); return true; }, IntPtr.Zero);
+            var secure = new List<object>(); var blind = new List<object>(); int read = 0;
+            foreach (var h in handles)
+            {
+                if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) continue;
+                int cloaked; if (Native.DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) continue;
+                uint pid; Native.GetWindowThreadProcessId(h, out pid); if (skip.Contains((int)pid)) continue;
+                string cls = Windows.Class(h); if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") continue;
+                var r = Windows.Rect(h); int w = r.Right - r.Left, ht = r.Bottom - r.Top; if (w < 8 || ht < 8) continue;
+                if (region != null && (r.Right <= region[0] || r.Left >= region[0] + region[2] || r.Bottom <= region[1] || r.Top >= region[1] + region[3])) continue;
+                var whole = new int[] { r.Left, r.Top, w, ht }; int left = total - (int)sw.ElapsedMilliseconds;
+                if (left < 50) { blind.Add(whole); continue; }
+                try
+                {
+                    var res = Bounded("passwords", Math.Min(perWindow, left), 0, () => Uia.Passwords(h));
+                    foreach (var s in (List<object>)res["secure"]) secure.Add(s); read++;
+                }
+                catch (Exception) { blind.Add(whole); }
+            }
+            return new Dictionary<string, object> { { "secure", secure }, { "blind", blind }, { "windows", read + blind.Count }, { "ms", sw.ElapsedMilliseconds } };
+        }
         static T Bounded<T>(string what, int ms, long epoch, Func<T> f) { return Bounded(what, ms, epoch, f, null); }
         // `partial`: called instead of failing when the time is up (a snapshot returns what it has read so far).
         static T Bounded<T>(string what, int ms, long epoch, Func<T> f, Func<T> partial)
@@ -1413,6 +1559,11 @@ namespace Slipstream
             switch (method)
             {
                 case "ping": return Control.Epoch;
+                case "link.start": return Link.Start(Str(p, "name"), Int(p, "idleMs", 30000));
+                case "link.send": return Link.Send(Int(p, "conn", 0), Str(p, "line"));
+                case "link.close": return Link.Close(Int(p, "conn", 0));
+                case "link.stop": return Link.Stop();
+                case "link.info": return Link.Info();
                 case "cancel":
                     {
                         long e = Control.Cancel(Str(p, "reason")); double at = Timing.CancelAt, last = Timing.LastInjectAt;
@@ -1448,12 +1599,12 @@ namespace Slipstream
                 case "desktop": return InputDesktop();
                 case "defaultBrowser": { string exe = Windows.DefaultBrowser(); return exe == "" ? null : new Dictionary<string, object> { { "exe", exe }, { "name", Windows.AppPathBrowsers[exe] } }; }
                 case "passwords": return Bounded("passwords", Int(p, "timeoutMs", 1500), 0, () => Uia.Passwords(new IntPtr(Long(p, "hwnd"))));
+                // Every window visible on the captured region, not only the one in front (Deep Audit #8): the password-field
+                // rectangles of each, and the whole rectangle of any window that could not be read in time ("blind": the caller
+                // blacks it out completely rather than show it unmasked). SPIDY's own windows (skipPids) are left out.
+                case "passwords.visible": return VisiblePasswords(p);
                 case "elementRect": return Bounded("elementRect", Int(p, "timeoutMs", 1500), 0, () => Uia.Rect(Str(p, "element")));
                 case "focused": return Bounded("focused", Int(p, "timeoutMs", 1500), 0, () => Uia.Focused());
-                case "vault.set": Vault.Set(Str(p, "name"), Str(p, "secret")); return true;
-                case "vault.get": return Vault.Get(Str(p, "name"));
-                case "vault.has": return Vault.Get(Str(p, "name")) != null;
-                case "vault.delete": return Vault.Delete(Str(p, "name"));
                 case "test.person":
                     if (!testMode) throw new HelperException("refused", "Only available in tests.");
                     if (Str(p, "kind") == "move") { Native.POINT q; Native.GetCursorPos(out q); for (int i = 1; i <= 6; i++) { Input.MoveTo(q.X + i * 5, q.Y, true); Thread.Sleep(8); } }
@@ -1473,11 +1624,13 @@ namespace Slipstream
                     }
                 case "test.integrity": { var r = new Dictionary<string, object>(); r["own"] = OwnIntegrity; r["pid"] = Integrity((uint)Long(p, "pid")); return r; }
                 // test.forge: another program sends a mouse move carrying a tag SPIDY already used (replay); test.lastTag gives it.
-                case "test.lastTag": if (!testMode) throw new HelperException("refused", "Only available in tests."); return (long)Tags.Last;
+                case "test.lastTag": if (!testMode) throw new HelperException("refused", "Only available in tests."); return Tags.Last.ToString("x16"); // hex: a 64-bit tag does not fit a JavaScript number
+                // test.tags: issues n real tags (no input is sent), revokes them, and returns them in hex for the F9 randomness check.
+                case "test.tags": { if (!testMode) throw new HelperException("refused", "Only available in tests."); int n = Math.Min(Int(p, "n", 100), 5000); var list = new List<string>(n); for (int k = 0; k < n; k++) { var t = Tags.Issue(1); list.Add(t.ToUInt64().ToString("x16")); Tags.Revoke(t); } return list; }
                 case "test.forge":
                     {
                         if (!testMode) throw new HelperException("refused", "Only available in tests.");
-                        var i = new Native.INPUT(); i.type = 0; i.u.mi.dx = Int(p, "dx", 30); i.u.mi.dy = Int(p, "dy", 0); i.u.mi.dwFlags = 0x0001; i.u.mi.dwExtraInfo = new UIntPtr((ulong)Long(p, "extra"));
+                        var i = new Native.INPUT(); i.type = 0; i.u.mi.dx = Int(p, "dx", 30); i.u.mi.dy = Int(p, "dy", 0); i.u.mi.dwFlags = 0x0001; i.u.mi.dwExtraInfo = new UIntPtr(Convert.ToUInt64(Str(p, "extra"), 16));
                         return Native.SendInput(1, new[] { i }, Marshal.SizeOf(typeof(Native.INPUT))) == 1;
                     }
                 case "test.swap": if (!testMode) throw new HelperException("refused", "Only available in tests."); Input.TestSwap = Str(p, "on") == "True"; return Input.TestSwap;

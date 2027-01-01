@@ -35,7 +35,7 @@ import type { Rect, UiElement, WindowInfo } from '../../src/shared/types';
 const RUN = process.env.SPIDY_APPS === '1';
 const ONLY = (process.env.SPIDY_APPS_ONLY ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const tmp = mkdtempSync(join(tmpdir(), 'spidy-apps-')), data = mkdtempSync(join(tmpdir(), 'spidy-apps-data-'));
-const mover = new Helper(resolve('resources/bin/spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' }); // reads + test.moveWindow/closeWindow only
+const mover = new Helper(resolve('resources/bin/spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' }); // reads + test.moveWindow/closeWindow only
 let app: ElectronApplication;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const report: { at: string; apps: Record<string, Record<string, unknown>>; installed: Record<string, boolean> } = { at: new Date().toISOString(), apps: {}, installed: {} };

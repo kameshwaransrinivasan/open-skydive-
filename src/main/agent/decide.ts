@@ -1,7 +1,7 @@
 import type { UiElement } from '../../shared/types';
 import type { Command } from './commands';
 import { isGuidePhrase, isStopPhrase, riskMulti } from '../spidy/language';
-import { EARLY_SITES } from '../voice/intent';
+import { EARLY_SITES } from '../spidy/early-targets';
 
 /** Fast local decisions. No network, no model: these must answer before the next injected event. */
 
@@ -34,8 +34,10 @@ export interface GateContext { guide: boolean; elements: UiElement[]; processNam
   words?: string; /** A coordinate click that hits no known control: nothing tells what it would press. */ unnamed?: boolean;
   /** The page address in front, when known: a channel or video address may repeat it. */ url?: string;
   /** Windows could not say which application is in front (no window, or one without a process): its controls are unknown. */ unidentified?: boolean;
-  /** Window class of the window in front: "#32770" is a Windows dialog box. */ windowClass?: string }
+  /** Window class of the window in front: "#32770" is a Windows dialog box. */ windowClass?: string;
+  /** Keys still held down by earlier `hold` commands (shift, ctrl, alt, mouse). A later press is judged with them. */ held?: readonly string[] }
 /** Roles a person presses. With no accessible name, nothing says what pressing one would do. */
+const START_HOSTS = /^(?:SearchHost|SearchApp|SearchUI|StartMenuExperienceHost|ShellExperienceHost)(?:\.exe)?$/i;
 const PRESSABLE = new Set(['Button', 'SplitButton', 'Hyperlink', 'MenuItem', 'ListItem', 'TreeItem', 'TabItem', 'CheckBox', 'RadioButton', 'Custom', 'Image', 'Group', 'Pane', 'DataItem', 'MenuBar', 'ToolBar']);
 /** Dialog buttons that only close, go back or show more. Every other dialog button answers the dialog. */
 const DIALOG_HARMLESS = /^(?:cancel|close|help|back|<\s*back|minimi[sz]e|maximi[sz]e|restore|more (?:info|information|details)|(?:show|hide) details|details)$/i;
@@ -51,6 +53,8 @@ export type Verdict = { kind: 'allow' } | { kind: 'confirm'; why: string } | { k
 const ONE_APP = 'The person limited you to this one window, which is already open. Work with its controls: click #N, set #N "text", type or press.';
 const NOT_A_FIELD = new Set(['Text', 'Button', 'CheckBox', 'RadioButton', 'Hyperlink', 'MenuItem', 'TabItem', 'Image', 'ScrollBar', 'TitleBar']);
 const allow: Verdict = { kind: 'allow' };
+/** A line break presses Enter: \n, a lone \r, and Unicode line/paragraph separators all count (Deep Audit F8). */
+const ENTERS = /[\r\n\u0085\u2028\u2029]/;
 /** Every command passes here before it can reach the mouse or keyboard. Labels on screen can raise the risk, never lower it. */
 export function gate(c: Command, x: GateContext): Verdict {
   if (['say', 'answer', 'ask', 'note', 'remember', 'done', 'fail', 'box', 'circle', 'arrow', 'label', 'step', 'pointer', 'clear', 'wait', 'release'].includes(c.op)) return allow;
@@ -74,7 +78,7 @@ export function gate(c: Command, x: GateContext): Verdict {
         if (e?.password) return { kind: 'refuse', why: 'That is a password field. The person has to fill it in.' };
         if (!e) continue;
         const r = riskOf(e.name) ?? (e.role === 'Button' && /^(?:ok|yes|confirm|continue|replace|overwrite)$/i.test(e.name.trim()) ? dialogRisk() : null);
-        if (c.op === 'click' && r && ['Button', 'Hyperlink', 'MenuItem', 'ListItem', 'SplitButton', 'CheckBox', 'Custom', 'Group', 'Image'].includes(e.role)) return confirm(`Click “${e.name}” in ${x.windowTitle || 'this window'}.`, r);
+        if (c.op === 'click' && r && PRESSABLE.has(e.role)) return confirm(`Click “${e.name}” in ${x.windowTitle || 'this window'}.`, r);
         // Fail closed: a control with no accessible name could be Send, Delete or Pay. Finding the element is not knowing it.
         if (c.op === 'click' && !isDialog(x) && CLOSE_CONTROL.test(e.name.trim()) && PRESSABLE.has(e.role) && !CLOSE_SAID.test(x.words ?? x.task)) return confirm(`Click “${e.name.trim()}” in ${x.windowTitle || 'this window'}.`, 'closes a tab, document or window you did not ask to close; unsaved work there could be lost');
         if (c.op === 'click' && !e.name.trim() && PRESSABLE.has(e.role)) return confirm(`Click an unnamed ${e.role} in ${x.windowTitle || 'this window'}.`, 'has no name to check first, so it could be a Send, Delete or Buy button');
@@ -88,6 +92,8 @@ export function gate(c: Command, x: GateContext): Verdict {
       return allow;
     }
     case 'type': case 'set': {
+      // With Ctrl or Alt held, typed letters are shortcuts (Ctrl+W, Alt+F4…) that no check below would see.
+      if ((x.held ?? []).some((h) => h === 'ctrl' || h === 'alt')) return { kind: 'refuse', why: `${(x.held ?? []).join('+')} is still held down, so typed letters would act as shortcuts. Release it first.` };
       const n = c.op === 'set' ? c.el : c.el, e = el(n); if (n !== undefined && !e) return missing(n);
       if (e?.password || (n === undefined && x.elements.some((q) => q.focused && q.password))) return { kind: 'refuse', why: 'That is a password field. The person has to fill it in.' };
       if (x.unidentified && !x.ownWindow) return confirm(`Type “${c.text.slice(0, 60)}” into a window Windows could not identify.`, 'goes to an application that cannot be checked first');
@@ -96,14 +102,16 @@ export function gate(c: Command, x: GateContext): Verdict {
         return { kind: 'refuse', why: `#${n} is a ${e.role}, not a field, so it cannot hold text.${same >= 0 ? ` The field with that name is #${same}.` : ''}` };
       }
       if (c.text.length > 4000) return { kind: 'refuse', why: 'Too long for one command. Split it.' };
-      if (TERMINAL.test(x.processName)) { if (SHELL_DANGER.test(c.text)) return confirm(`Type this command: ${c.text.slice(0, 160)}`, 'can change or delete files and settings'); if (c.text.includes('\n')) return confirm(`Run this command: ${c.text.trim().slice(0, 160)}`, 'runs in a terminal'); }
-      if (c.text.includes('\n') && MESSAGING.test(`${x.processName} ${x.windowTitle}`)) return confirm(`Type into ${x.windowTitle} and press Enter.`, 'may send a message');
-      if (c.text.includes('\n') && BROWSER.test(x.processName) && !/address|search|url|find/i.test(e?.name ?? x.elements.find((q) => q.focused)?.name ?? '')) return confirm(`Type into ${x.windowTitle} and press Enter.`, 'may submit a web form');
+      if (TERMINAL.test(x.processName)) { if (SHELL_DANGER.test(c.text)) return confirm(`Type this command: ${c.text.slice(0, 160)}`, 'can change or delete files and settings'); if (ENTERS.test(c.text)) return confirm(`Run this command: ${c.text.trim().slice(0, 160)}`, 'runs in a terminal'); }
+      if (ENTERS.test(c.text) && MESSAGING.test(`${x.processName} ${x.windowTitle}`)) return confirm(`Type into ${x.windowTitle} and press Enter.`, 'may send a message');
+      if (ENTERS.test(c.text) && BROWSER.test(x.processName) && !/address|search|url|find/i.test(e?.name ?? x.elements.find((q) => q.focused)?.name ?? '')) return confirm(`Type into ${x.windowTitle} and press Enter.`, 'may submit a web form');
       if (PRIVATE_NUMBER.test(c.text) && !PRIVATE_NUMBER.test(x.words ?? '')) return confirm(`Type “${c.text.slice(0, 60)}”.`, 'contains what looks like a card, account or ID number');
       return allow;
     }
     case 'press': {
-      const k = c.keys.split('+').map((s) => (s === 'return' ? 'enter' : s === 'control' ? 'ctrl' : s === 'delete' ? 'del' : ['cmd', 'super', 'meta'].includes(s) ? 'win' : s)), has = (...a: string[]) => a.length === k.length && a.every((s) => k.includes(s));
+      // Keys held down by an earlier `hold` are part of this press: hold ctrl + press enter is Ctrl+Enter.
+      const norm = (s: string) => { const t = s.trim().toLowerCase(); return t === 'return' ? 'enter' : t === 'control' ? 'ctrl' : t === 'delete' ? 'del' : ['cmd', 'super', 'meta'].includes(t) ? 'win' : t; };
+      const k = [...new Set([...(x.held ?? []).filter((h) => h !== 'mouse').map(norm), ...c.keys.split('+').map(norm).filter(Boolean)])], has = (...a: string[]) => a.length === k.length && a.every((s) => k.includes(s));
       if (has('shift', 'del')) return confirm('Press Shift+Delete.', 'deletes permanently, without the Recycle Bin');
       if (has('del') && (/^explorer$/i.test(x.processName) || MESSAGING.test(x.processName))) return confirm(`Press Delete in ${x.windowTitle}.`, 'may remove the selected items');
       if (has('ctrl', 'enter') || has('alt', 's') || has('ctrl', 'shift', 'enter')) return confirm(`Press ${c.keys} in ${x.windowTitle || 'this window'}.`, 'is a common send or submit shortcut');
@@ -119,7 +127,11 @@ export function gate(c: Command, x: GateContext): Verdict {
       if (BROWSER.test(x.processName) && (has('ctrl', 'shift', 'w') || has('alt', 'f4'))) return confirm(`Close the browser window “${x.windowTitle || 'browser'}”.`, 'closes every tab in this browser window');
       if (x.private && (k.includes('win') || has('alt', 'tab') || has('alt', 'shift', 'tab') || has('alt', 'esc') || has('ctrl', 'esc') || has('ctrl', 'shift', 'esc'))) return { kind: 'refuse', why: ONE_APP };
       if (has('win', 'r') || has('win', 'x') || has('win', 'l') || has('ctrl', 'alt', 'del')) return { kind: 'refuse', why: 'That shortcut is not allowed. Use open "Name" for apps and settings.' };
+      // The Start key alone (or Start search) opens a box that can launch any program or command (Deep Audit F7.5).
+      if (has('win') || has('win', 's') || has('win', 'q') || has('ctrl', 'esc')) return confirm(`Press ${c.keys}.`, 'opens Start or Windows search, where typed text can launch any program; open "Name" is the checked way to start an app');
       const activates = k.includes('enter') || has('space');
+      // Enter in Start or Windows search runs whatever was typed there, which may be any program or command (Deep Audit F7.5).
+      if (activates && START_HOSTS.test(x.processName)) return confirm(`Press ${c.keys} in Windows search.`, 'runs what is typed in Start or Windows search, which can be any program or command');
       if (activates && x.unidentified && !x.ownWindow) return confirm(`Press ${c.keys} in a window Windows could not identify.`, 'presses whatever has the focus in an application that cannot be checked');
       if (activates) {
         // Enter or Space presses the focused control: judged like a click on it.
@@ -145,17 +157,46 @@ export function gate(c: Command, x: GateContext): Verdict {
       // A YouTube channel or video address must be one the screen shows (a link's address, a shown @handle) or the person
       // gave: a made-up one opens the wrong channel or nothing. The site's search box finds it instead.
       if (!evidencedUrl(c.name, x.elements, x.url) && !evidencedUrl(c.name, ((x.words ?? '').match(/\S*youtu\S*/gi) ?? []).map((value) => ({ id: '', role: 'Text', name: '', rect: [0, 0, 0, 0] as [number, number, number, number], enabled: true, value })))) return { kind: 'refuse', why: 'That YouTube channel or video address is not on the screen, so it may be made up. Click the channel or video in the list, or type its name in the site\'s search box.' };
+      // A Settings page is a system change the person did not necessarily ask for; security and privacy pages always ask (Deep Audit F7.4).
+      if (/^ms-settings:/i.test(c.name)) {
+        const page = c.name.slice(12).toLowerCase(), said = (x.words ?? x.task).toLowerCase();
+        if (SENSITIVE_SETTINGS.test(page) || !/\bsettings?\b|செட்டிங்/.test(said)) return confirm(`Open the Windows Settings page ${c.name.slice(0, 80)}.`, SENSITIVE_SETTINGS.test(page) ? 'opens a security, privacy or account page of Windows' : 'opens Windows Settings, which you did not ask for');
+        return allow;
+      }
       if (/^(?:https?:|mailto:)/i.test(c.name) || /^(?:www\.)?[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/|$)/i.test(c.name)) {
         const h = hostOf(c.name), said = (x.words ?? x.task).toLowerCase(), site = h.split('.').slice(-2, -1)[0] ?? '';
         if (/^mailto:/i.test(c.name)) return confirm(`Start an email to ${c.name.slice(7, 80)}.`, 'prepares a message to someone');
         // A search on a known search engine whose query is only the person's own words carries nothing off the screen
         // ("Open Chrome and search for Python documentation": google.com/search?q=Python+documentation).
         if (!ownSearch(c.name, said) && (!h || !(said.includes(h) || siteSaid(site, h, said)))) return confirm(`Open ${c.name.slice(0, 120)}.`, 'is a web address you did not name, so it may have come from the screen');
+        // The site was named, but its path, query or fragment could still carry what is on the screen out of the computer
+        // (google.com/?q=<secret>). Words the person said, or a link the screen itself shows, are fine (Deep Audit F7.1).
+        if (!ownSearch(c.name, said) && !tailSaid(c.name, said) && !linkShown(c.name, x.elements, x.url) && !(YT_IDENTITY.test(c.name) && evidencedUrl(c.name, x.elements, x.url))) return confirm(`Open ${c.name.slice(0, 120)}.`, 'adds a path or search text you did not say to the address, so it may carry what is on the screen');
       }
       return allow;
     case 'focus': case 'scroll': case 'hold': return allow;
   }
   return { kind: 'refuse', why: 'Unknown command.' };
+}
+
+/** Settings pages that change security, privacy, accounts or recovery. */
+const SENSITIVE_SETTINGS = /windowsdefender|privacy|signinoptions|accounts|yourinfo|emailandaccounts|otherusers|family|developers|recovery|windowsupdate|backup|network-proxy|network-vpn|defaultapps|startupapps|appsfeatures|optionalfeatures/;
+/** Every word in an address's path, query and fragment was said by the person (a bare site address has none). */
+export function tailSaid(address: string, said: string): boolean {
+  let u: URL; try { u = new URL(/^[a-z][\w+.-]*:/i.test(address) ? address : `https://${address}`); } catch { return false; }
+  const tail = `${decodeURIComponent(u.pathname.replace(/\/+$/, ''))} ${[...u.searchParams.values()].join(' ')} ${decodeURIComponent(u.hash.slice(1))}`;
+  const words = tail.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 0);
+  if (!words.length) return true;
+  const spoken = said.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean), heard = new Set(spoken), joined = spoken.join('');
+  // Harmless structure words of common sites ("watch", "search", "results", "wiki"...) carry nothing from the screen;
+  // a handle like "aiwiththiru" is the person's "AI with Thiru" written without spaces.
+  return words.every((w) => heard.has(w) || STRUCTURE.has(w) || (w.length >= 4 && joined.includes(w)));
+}
+const STRUCTURE = new Set(['watch', 'search', 'results', 'search_query', 'wiki', 'en', 'www', 'index', 'html', 'php', 'home', 'videos', 'shorts', 'featured', 'playlists', 'streams', 'about', 'feed', 'trending', 'subscriptions', 'news', 'maps', 'images', 'q', 'hl', 'gl', 'c', 'channel', 'user']);
+/** The address is a link the screen shows (a control's value or the page in front): going there is like clicking it. */
+export function linkShown(address: string, elements: UiElement[], current?: string): boolean {
+  const k = urlKey(address);
+  return [...elements.map((e) => e.value ?? ''), current ?? ''].some((v) => v && /^(?:https?:\/\/|www\.)/i.test(v) && urlKey(v) === k);
 }
 
 /** YouTube addresses that name one channel or one video: such an address must come from the screen, never be made up. */

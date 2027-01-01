@@ -14,7 +14,7 @@ import type { Rect, UiElement, WindowInfo } from '../../src/shared/types';
 // into: Notepad gets our own temporary file (the window title is checked before every keystroke), and Calculator is closed
 // again only if this test opened it. Leave the computer alone while this runs (about 40 seconds).
 // Results: test-results/desktop-apps.json.
-const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' });
+const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' });
 const dir = mkdtempSync(join(tmpdir(), 'spidy-apps-')), doc = join(dir, `spidy-doc-${Date.now()}.txt`), long = join(dir, `spidy-scroll-${Date.now()}.txt`);
 const report: Record<string, unknown> = { at: new Date().toISOString() }; const opened: number[] = [];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

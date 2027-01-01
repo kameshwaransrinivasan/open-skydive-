@@ -31,7 +31,7 @@ import { closeActivationWizard } from './office';
 const RUN = process.env.SPIDY_POPUPS === '1';
 const MODEL: ModelConfig = { id: 'q', label: 'Qwen3.5-2B', kind: 'ollama', model: 'qwen3.5:2b-q4_K_M', baseUrl: 'http://127.0.0.1:11434', hasKey: false, coords: 'norm1000' };
 const OFFICE = 'C:/Program Files/Microsoft Office/Office16';
-const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' });
+const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' });
 const tmp = mkdtempSync(join(tmpdir(), 'spidy-popups-'));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const list = () => h.call<WindowInfo[]>('windows');

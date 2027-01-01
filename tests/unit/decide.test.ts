@@ -124,7 +124,11 @@ test('a web address the person did not name asks first; one they named opens', (
   expect(v('open "https://www.youtube.com/results?search_query=cats"', ctx([], { words: 'search youtube for cats' }))).toBe('allow');
   expect(v('open "https://youtube.evil.io"', ctx([], { words: 'search youtube for cats' }))).toBe('confirm');
   expect(v('open "Notepad"', ctx([], { words: 'write a note' }))).toBe('allow'); // an app name is not a web address
-  expect(v('open "ms-settings:display"', ctx([]))).toBe('allow');
+  // Deep Audit F7.4: a Settings page opens without asking only when the person asked for settings, and never for security/privacy pages.
+  expect(v('open "ms-settings:display"', ctx([], { words: 'open display settings' }))).toBe('allow');
+  expect(v('open "ms-settings:display"', ctx([], { words: 'write a note' }))).toBe('confirm');
+  expect(v('open "ms-settings:windowsdefender"', ctx([], { words: 'open settings' }))).toBe('confirm');
+  expect(v('open "ms-settings:privacy-microphone"', ctx([], { words: 'open microphone settings' }))).toBe('confirm');
 });
 test('starting an email always asks first', () => {
   expect(v('open "mailto:ravi@example.com"', ctx([], { words: 'email ravi@example.com' }))).toBe('confirm');

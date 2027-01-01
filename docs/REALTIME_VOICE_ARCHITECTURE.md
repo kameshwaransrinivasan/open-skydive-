@@ -1,6 +1,6 @@
 # Real-time voice architecture (SPIDY COMPUTER 0.4)
 
-27 December 2026. This is the team lead's decision after the Phase 0 audit (`PHASE_0_AUDIT_REPORT.md` § Voice, `STT_BASELINE_REPORT.md` and `VOICE_BASELINE_REPORT.md`). It extends the 0.3.0 architecture (`ARCHITECTURE_REPORT.md`) and does not replace it.
+27 December 2026. This is the team lead's decision after the Phase 0 audit (`PHASE_0_AUDIT_REPORT.md` § Voice, `archive/STT_BASELINE_REPORT.md` and `archive/VOICE_BASELINE_REPORT.md`). It extends the 0.3.0 architecture (`ARCHITECTURE_REPORT.md`) and does not replace it.
 
 Goal: **the person speaks step by step; SPIDY understands step by step, remembers everything and works step by step.**
 
@@ -76,4 +76,4 @@ These are honest names. "Chunked rolling-window inference" is what the STT does,
 | Qwen | ~1.6–1.7 GB on the GPU plus ~0.4 GB host memory, at one fixed num_ctx of 8192. Measured: changing num_ctx forced an 11.6 s reload, so it no longer changes. |
 | STT CPU | ~30% of the CPU per 1 s step |
 | Qwen GPU | GPU-bound, so STT and Qwen don't compete for the same processor |
-| Measured totals | Reported in `REALTIME_VOICE_TEST_REPORT.md` |
+| Measured totals | Reported in `archive/REALTIME_VOICE_TEST_REPORT.md` |

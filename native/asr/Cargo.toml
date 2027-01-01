@@ -1,0 +1,30 @@
+[package]
+name = "spidy-asr"
+version = "0.1.0"
+edition = "2024"
+description = "SPIDY COMPUTER speech sidecar: TinyASR streaming recognition with WASAPI microphone capture, JSONL on stdio"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "spidy-asr"
+path = "src/main.rs"
+
+[dependencies]
+# Official TinyASR runtime (Apache-2.0), vendored unmodified from commit caecfc07 (see vendor/tinyasr/VENDOR.md).
+tinyasr = { path = "vendor/tinyasr" }
+cpal = "0.18"
+serde_json = "1"
+flate2 = "1"
+sha2 = "0.10"
+hound = "3.5"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

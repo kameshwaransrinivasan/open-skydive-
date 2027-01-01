@@ -189,3 +189,20 @@ describe('GB-40: the recording length is written into the WebM file', () => {
     expect(await setWebmDuration(f, 1234)).toBe(true); expect(durationOf(r(f))).toBe(1234);
   });
 });
+
+describe('screen recording limit (Deep Audit Phase 3)', () => {
+  it('stops by itself at 30 minutes, drains every 2 s, and says why', async () => {
+    const { vi } = await import('vitest'); const { MAX_RECORDING_MS, DRAIN_MS } = await import('../../src/main/recorder');
+    expect(MAX_RECORDING_MS).toBe(30 * 60_000); expect(DRAIN_MS).toBe(2_000);
+    vi.useFakeTimers();
+    try {
+      const dir = mkdtempSync(join(tmpdir(), 'rec-cap-')); let drains = 0, stopped = 0; const why: string[] = [];
+      const src: RecordingSource = { recStart: async () => ({ width: 1920, height: 1080, mime: 'video/webm;codecs=vp9' }), recDrain: async () => { drains++; return ''; }, recStop: async () => { stopped++; return ''; } };
+      const r = new ScreenRecorder(src, () => dir, (_f, w) => why.push(w)); await r.start(new Date(2027, 0, 1, 12, 0, 0));
+      await vi.advanceTimersByTimeAsync(MAX_RECORDING_MS - 1); expect(r.active).toBe(true); expect(drains).toBeGreaterThanOrEqual(899);
+      await vi.advanceTimersByTimeAsync(2); await vi.runOnlyPendingTimersAsync();
+      expect(r.active).toBe(false); expect(stopped).toBe(1); expect(why).toEqual(['it reached 30 minutes']);
+      rmSync(dir, { recursive: true, force: true });
+    } finally { vi.useRealTimers(); }
+  });
+});

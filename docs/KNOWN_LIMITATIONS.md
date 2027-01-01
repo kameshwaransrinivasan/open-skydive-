@@ -17,7 +17,7 @@
 | **No other model.** A task fails rather than falling back. | Directive | By design: there is no cloud route and no fallback. The error says what to do (start Ollama, download the model). |
 
 ## Voice: BLOCKED by the directive
-- **Spoken instructions** use the owner's existing Parakeet Tamil Kili STT (chunked rolling-window inference, not native streaming); live microphone results still need the owner. See `VOICE_TEST_REPORT.md`.
+- **Spoken instructions** use the owner's existing Parakeet Tamil Kili STT (chunked rolling-window inference, not native streaming); live microphone results still need the owner. See `archive/VOICE_TEST_REPORT.md`.
 - **The wake word** ("Spidy" / "Hey Spidy") is spotted in the STT transcripts, because no separate wake-word engine is on this computer. It starts a listening session and keeps the words after the wake phrase.
 - **No speech output.** **SPIDY COMPUTER supports voice input through existing Parakeet STT and displays responses as text. Text-to-Speech is intentionally excluded.**
 
