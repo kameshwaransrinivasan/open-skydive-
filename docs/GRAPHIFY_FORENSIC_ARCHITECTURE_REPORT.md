@@ -12,8 +12,8 @@ Every claim below was checked against the source file and line it names.
 | Graph from the first run today, before remediation | working tree at `751516f`+ | 3,986 / 8,724 / 203 (same numbers, same corpus) |
 | **Regenerated after remediation** | **`43b8eb7` = branch HEAD** | **5,165 / 11,628 / 229** |
 
-`542263a` and `0034dae` are different builds of the same line of history. The audit named `0034dae` as `main`, while
-the graph was built later on a local commit. The regenerated graph's `built_at_commit` equals `git rev-parse HEAD`, so
+`git ls-remote` settles the difference: `0034dae` is `origin/main` (the audited commit), and `542263a` is the head of
+`origin/spidy-final-gap-closure`, where the earlier graph was built. They are two branches, not a mismatch in one build. The regenerated graph's `built_at_commit` equals `git rev-parse HEAD`, so
 it describes exactly the committed tree.
 
 It grew because it now includes the native speech engine: `native/asr/src` has 74 nodes and the vendored TinyASR
