@@ -51,3 +51,51 @@ test('F8: a lone carriage return (and other line separators) counts as Enter', (
   }
   expect(gate({ op: 'type', text: 'hello' }, chat).kind).toBe('allow');
 });
+
+test('F7.1: a named site may not carry a path or search text the person did not say', () => {
+  const chrome = (words: string, elements: UiElement[] = []) => ctx(elements, { processName: 'chrome', windowTitle: 'Google Chrome', task: words, words });
+  // Before the fix, naming the site let any path and query through: the classic exfiltration shape.
+  expect(v('open "https://google.com/?q=4111111111111111"', chrome('open google'))).toBe('confirm');
+  expect(v('open "https://www.google.com/search?q=my+password+is+hunter2"', chrome('google open pannu'))).toBe('confirm');
+  expect(v('go "https://google.com/url?data=c2VjcmV0"', chrome('open google'))).toBe('confirm');
+  expect(v('open "https://google.com/#token=abc123"', chrome('open google'))).toBe('confirm');
+  // The bare site, and searches made of the person's own words, still open without asking.
+  expect(v('open "https://google.com"', chrome('open google'))).toBe('allow');
+  expect(v('open "https://www.google.com/search?q=tamil+news"', chrome('search google for tamil news'))).toBe('allow');
+  expect(v('go "https://www.youtube.com/results?search_query=AI+with+Thiru"', chrome('youtube open pannu, AI with Thiru search pannu'))).toBe('allow');
+  // A link the page itself shows is like clicking it.
+  expect(v('go "https://google.com/maps/place/Chennai"', chrome('open google', [el('Hyperlink', 'Chennai', { value: 'https://google.com/maps/place/Chennai' })]))).toBe('allow');
+});
+
+test('F7.3: every pressable role with a risky name asks first, not only a shorter list', () => {
+  const roles = ['Button', 'SplitButton', 'Hyperlink', 'MenuItem', 'ListItem', 'TreeItem', 'TabItem', 'CheckBox', 'RadioButton', 'Custom', 'Image', 'Group', 'Pane', 'DataItem', 'MenuBar', 'ToolBar'];
+  for (const role of roles) {
+    for (const name of ['Delete account', 'Send', 'Buy now', 'Uninstall']) {
+      expect(v('click #0', ctx([el(role, name)], { processName: 'settingsapp', windowTitle: 'App' })), `${role} "${name}"`).toBe('confirm');
+    }
+    // A harmless name in the same role is still one click.
+    expect(v('click #0', ctx([el(role, 'Font size')], { processName: 'settingsapp', windowTitle: 'App' })), `${role} harmless`).toBe('allow');
+  }
+});
+
+test('F7.4: ordinary Settings pages open when asked; security and privacy pages always ask', () => {
+  expect(v('open "ms-settings:display"', ctx([], { words: 'open display settings' }))).toBe('allow');
+  expect(v('open "ms-settings:bluetooth"', ctx([], { words: 'bluetooth settings open pannu' }))).toBe('allow');
+  expect(v('open "ms-settings:display"', ctx([], { words: 'write a note' }))).toBe('confirm');
+  for (const page of ['windowsdefender', 'privacy-webcam', 'signinoptions', 'yourinfo', 'recovery', 'windowsupdate', 'developers', 'network-proxy']) {
+    expect(v(`open "ms-settings:${page}"`, ctx([], { words: 'open settings' })), page).toBe('confirm');
+  }
+});
+
+test('F7.5: the Start key alone, Windows search and Enter in Start ask first; ordinary Win shortcuts do not', () => {
+  const notes = ctx([el('Edit', 'Text editor', { focused: true })]);
+  for (const keys of ['win', 'win+s', 'win+q', 'ctrl+esc']) expect(v(`press ${keys}`, notes), keys).toBe('confirm');
+  // Held Win plus nothing else is the same bare Start key.
+  expect(v('press s', { ...notes, held: ['win'] })).toBe('confirm');
+  expect(v('press win+r', notes)).toBe('refuse');
+  expect(v('press win+left', notes)).toBe('allow');
+  expect(v('press win+d', notes)).toBe('allow');
+  const search = ctx([el('Edit', 'Search box', { focused: true })], { processName: 'SearchHost', windowTitle: 'Search' });
+  expect(v('press enter', search)).toBe('confirm');
+  expect(v('press enter', ctx([el('Edit', 'Search box', { focused: true })], { processName: 'StartMenuExperienceHost', windowTitle: 'Start' }))).toBe('confirm');
+});

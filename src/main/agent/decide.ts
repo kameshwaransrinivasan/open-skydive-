@@ -37,6 +37,7 @@ export interface GateContext { guide: boolean; elements: UiElement[]; processNam
   /** Window class of the window in front: "#32770" is a Windows dialog box. */ windowClass?: string;
   /** Keys still held down by earlier `hold` commands (shift, ctrl, alt, mouse). A later press is judged with them. */ held?: readonly string[] }
 /** Roles a person presses. With no accessible name, nothing says what pressing one would do. */
+const START_HOSTS = /^(?:SearchHost|SearchApp|SearchUI|StartMenuExperienceHost|ShellExperienceHost)(?:\.exe)?$/i;
 const PRESSABLE = new Set(['Button', 'SplitButton', 'Hyperlink', 'MenuItem', 'ListItem', 'TreeItem', 'TabItem', 'CheckBox', 'RadioButton', 'Custom', 'Image', 'Group', 'Pane', 'DataItem', 'MenuBar', 'ToolBar']);
 /** Dialog buttons that only close, go back or show more. Every other dialog button answers the dialog. */
 const DIALOG_HARMLESS = /^(?:cancel|close|help|back|<\s*back|minimi[sz]e|maximi[sz]e|restore|more (?:info|information|details)|(?:show|hide) details|details)$/i;
@@ -129,6 +130,8 @@ export function gate(c: Command, x: GateContext): Verdict {
       // The Start key alone (or Start search) opens a box that can launch any program or command (Deep Audit F7.5).
       if (has('win') || has('win', 's') || has('win', 'q') || has('ctrl', 'esc')) return confirm(`Press ${c.keys}.`, 'opens Start or Windows search, where typed text can launch any program; open "Name" is the checked way to start an app');
       const activates = k.includes('enter') || has('space');
+      // Enter in Start or Windows search runs whatever was typed there, which may be any program or command (Deep Audit F7.5).
+      if (activates && START_HOSTS.test(x.processName)) return confirm(`Press ${c.keys} in Windows search.`, 'runs what is typed in Start or Windows search, which can be any program or command');
       if (activates && x.unidentified && !x.ownWindow) return confirm(`Press ${c.keys} in a window Windows could not identify.`, 'presses whatever has the focus in an application that cannot be checked');
       if (activates) {
         // Enter or Space presses the focused control: judged like a click on it.
