@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, session as webSession, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, session as webSession, shell, Tray } from 'electron';
 import { electronScaler } from './agent/video-scale';
 import { ELEVATED_MESSAGE, isElevated } from './windows/elevation';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ import { Helper } from './helper';
 import * as ollama from './providers/ollama';
 import { assertQwen, createAdapter, ProviderError, QWEN_LABEL, type Adapter } from './providers';
 import { testModel } from './providers/check';
-import { adoptOld, QWEN_MODEL, Store } from './store';
+import { adoptOld, QWEN_MODEL, setProtector, Store } from './store';
 import { SpidyBridge } from './spidy/bridge';
 import { MemoryStore } from './spidy/memory';
 import { fullCheck, quickCheck } from './spidy/engine-check';
@@ -26,7 +26,9 @@ import { mayStartMedia, VoiceSession } from './voice/session';
 import { micAccess } from './voice/mic-access';
 import { stopEndsListening } from './voice/stop-policy';
 
-const env = (k: string) => process.env[`SPIDY_${k}`] ?? process.env[`SLIPSTREAM_${k}`];
+// Development and test overrides (data folder, recordings folder, test mode). An installed app ignores them, so another
+// program cannot redirect SPIDY's settings, memory or recordings by setting a variable (Deep Audit #10).
+const env = (k: string) => (app.isPackaged ? undefined : process.env[`SPIDY_${k}`] ?? process.env[`SLIPSTREAM_${k}`]);
 const TEST = env('TEST') === '1' && !app.isPackaged;
 const NAME = 'SPIDY COMPUTER';
 if (env('DATA')) app.setPath('userData', env('DATA')!); else { const to = join(app.getPath('appData'), NAME); adoptOld(join(app.getPath('appData'), 'Slipstream'), to); app.setPath('userData', to); }
@@ -41,6 +43,8 @@ const PANEL = { width: 460, height: 560 };
 type Role = 'panel' | 'overlay' | 'workspace' | 'capture';
 
 async function start() {
+  // Chat sessions and memory are encrypted at rest with Windows DPAPI for this user (Deep Audit #10).
+  if (safeStorage.isEncryptionAvailable()) setProtector({ encrypt: (t) => safeStorage.encryptString(t), decrypt: (b) => safeStorage.decryptString(b) });
   const store = new Store(app.getPath('userData'), app.getPath('documents')), helper = new Helper(helperExe(), TEST ? { SPIDY_TEST_INPUT: '1' } : {});
   const roles = new Map<number, Role>(); const overlays = new Map<number, BrowserWindow>(); let panel: BrowserWindow, capture: BrowserWindow, workspace: BrowserWindow | null = null, tray: Tray, quitting = false, tab = 'work';
   let drawings: Drawing[] = [], cursor: OverlayUpdate['cursor'], draftTimer: NodeJS.Timeout | null = null, idleCapture: NodeJS.Timeout | null = null, panelAnswerTimer: NodeJS.Timeout | null = null;

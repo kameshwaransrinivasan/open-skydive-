@@ -35,6 +35,8 @@ function idct(F: Float64Array, out: Uint8Array, off: number, stride: number) {
 }
 
 /** Baseline (SOF0/SOF1) Huffman JPEG, 1 or 3 components (YCbCr), any sampling factors, restart intervals. */
+/** Largest frame decoded: 8K (7680 x 4320). Screens are far smaller; a larger header is a corrupt or hostile file. */
+const MAX_PIXELS = 7680 * 4320;
 export function decodeJpeg(buf: Uint8Array): Rgb {
   const qt: Int32Array[] = [], dc: Huff[] = [], ac: Huff[] = [];
   let comps: Comp[] = [], width = 0, height = 0, hmax = 1, vmax = 1, ri = 0, p = 2, scanned = false;
@@ -45,13 +47,16 @@ export function decodeJpeg(buf: Uint8Array): Rgb {
     const m = buf[p + 1]; p += 2;
     if (m === 0xd8 || (m >= 0xd0 && m <= 0xd7) || m === 0x01 || m === 0xff) { if (m === 0xff) p--; continue; }
     if (m === 0xd9) break;
+    if (p + 2 > buf.length) throw new Error('truncated JPEG');
     const len = u16(p), end = p + len; let q = p + 2;
+    // A segment length counts its own two bytes: below 2 the parser would never move on (Deep Audit #10).
+    if (len < 2 || end > buf.length) throw new Error('corrupt JPEG segment length');
     if (m === 0xdb) {
       while (q < end) { const pq = buf[q] >> 4, tq = buf[q] & 15; q++; const t = new Int32Array(64); for (let k = 0; k < 64; k++) { t[k] = pq ? u16(q + k * 2) : buf[q + k]; } q += pq ? 128 : 64; qt[tq] = t; }
     } else if (m === 0xc4) {
       while (q < end) { const tc = buf[q] >> 4, th = buf[q] & 15; q++; const counts = buf.subarray(q, q + 16); q += 16; let n = 0; for (const c of counts) n += c; const vals = buf.slice(q, q + n); q += n; (tc ? ac : dc)[th] = huff(counts, vals); }
     } else if (m === 0xc0 || m === 0xc1) {
-      if (buf[q] !== 8) throw new Error('JPEG precision is not 8 bits'); height = u16(q + 1); width = u16(q + 3); const n = buf[q + 5]; q += 6;
+      if (buf[q] !== 8) throw new Error('JPEG precision is not 8 bits'); height = u16(q + 1); width = u16(q + 3); if (!width || !height || width * height > MAX_PIXELS) throw new Error('JPEG size out of range'); const n = buf[q + 5]; q += 6;
       comps = []; for (let k = 0; k < n; k++, q += 3) comps.push({ id: buf[q], h: buf[q + 1] >> 4, v: buf[q + 1] & 15, tq: buf[q + 2], td: 0, ta: 0, bw: 0, bh: 0, plane: new Uint8Array(0), pw: 0, pred: 0 });
       if (n !== 1 && n !== 3) throw new Error(`JPEG with ${n} components`);
       hmax = Math.max(...comps.map((c) => c.h)); vmax = Math.max(...comps.map((c) => c.v));
@@ -178,11 +183,14 @@ export function decodeFrame(img: ImagePart): Rgb {
   let o = 8, width = 0, height = 0; const idat: Buffer[] = [];
   while (o + 8 <= buf.length) {
     const len = buf.readUInt32BE(o), type = buf.toString('ascii', o + 4, o + 8), d = buf.subarray(o + 8, o + 8 + len);
-    if (type === 'IHDR') { width = d.readUInt32BE(0); height = d.readUInt32BE(4); if (d[8] !== 8 || d[9] !== 2 || d[12] !== 0) throw new Error('only 8-bit RGB, non-interlaced PNG'); }
+    if (o + 12 + len > buf.length) throw new Error('truncated PNG chunk');
+    if (type === 'IHDR') { width = d.readUInt32BE(0); height = d.readUInt32BE(4); if (d[8] !== 8 || d[9] !== 2 || d[12] !== 0) throw new Error('only 8-bit RGB, non-interlaced PNG'); if (!width || !height || width * height > MAX_PIXELS) throw new Error('PNG size out of range'); }
     else if (type === 'IDAT') idat.push(d); else if (type === 'IEND') break;
     o += 12 + len;
   }
-  const raw = inflateSync(Buffer.concat(idat)), stride = width * 3, data = new Uint8Array(stride * height);
+  // The inflated size is known from the header; anything larger is refused rather than held in memory (Deep Audit #10).
+  const stride = width * 3, raw = inflateSync(Buffer.concat(idat), { maxOutputLength: (stride + 1) * height }), data = new Uint8Array(stride * height);
+  if (raw.length !== (stride + 1) * height) throw new Error('PNG image data does not match its size');
   for (let y = 0; y < height; y++) { if (raw[y * (stride + 1)] !== 0) throw new Error('only unfiltered PNG rows'); data.set(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)), y * stride); }
   return { width, height, data };
 }
