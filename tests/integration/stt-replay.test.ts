@@ -1,14 +1,15 @@
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
-import { DEFAULT_STT_ROOT, SpidyStt, sttPython, type SttCommit, type SttEvent, type SttFinal, type SttPartial, type SttTiming } from '../../src/main/spidy/voice';
+import { SpidyStt, type SttCommit, type SttEvent, type SttFinal, type SttPartial, type SttTiming } from '../../src/main/spidy/voice';
+import { ASR, asrBuilt, DATASET } from './helpers/asr';
 
 // Run against either engine workspace: SPIDY_STT_ROOT='G:\\My Drive\\SPIDY-STT' npx vitest run tests/integration/stt-replay.test.ts
 
 // The REAL sidecar with the owner's Parakeet Kili engine (read-only), on real recordings the owner made with SPIDY-STT
 // (dataset/audio/live_tests, test use only), fed through the same live path as the microphone at real-time pace.
 // The microphone device is not opened. Nothing is written.
-const root = process.env.SPIDY_STT_ROOT ?? DEFAULT_STT_ROOT;
+const root = join(DATASET, '..');
 const LIVE = join(root, 'dataset', 'audio', 'live_tests');
 const RECS = [
   ['SPIDY_LIVE_20261211_163854', 'Tanglish'],
@@ -17,8 +18,8 @@ const RECS = [
   ['SPIDY_LIVE_20261210_211159', 'English, wake phrase'],
   ['SPIDY_LIVE_20261210_202905', 'Tamil'],
 ] as const;
-const ready = existsSync(sttPython(root)) && existsSync(LIVE);
-const stt = new SpidyStt({ root, sidecars: resolve('sidecars') });
+const ready = asrBuilt() && existsSync(LIVE);
+const stt = new SpidyStt({ engine: ASR });
 afterAll(async () => { await stt.close(); });
 
 const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
@@ -30,23 +31,24 @@ function cer(ref: string, hyp: string) {
 const rows: Record<string, unknown>[] = [];
 afterAll(() => { if (rows.length) console.table(rows); });
 
-test.runIf(ready)('engine loads (chunked rolling window, not streaming)', async () => {
-  const r = await stt.load(); console.log('speech engine', { loadMs: r.loadMs, rssMb: r.rssMb, threads: r.threads, config: r.config });
-  expect(r.mode).toBe('chunked-rolling-window'); expect(r.threads).toBeLessThanOrEqual(4);
-  expect(r.features).toMatchObject({ pause: true, health: true, cancel: true, modes: ['command', 'wake'], confidence: 'greedy-token-softmax' });
+test.runIf(ready)('engine loads (TinyASR native streaming, Tamil model, checksummed files, wake-phrase bias)', async () => {
+  const r = await stt.load(); console.log('speech engine', { loadMs: r.loadMs, rssMb: r.rssMb, threads: r.threads, config: r.config, files: r.files });
+  expect(r.mode).toBe('streaming'); expect(r.engine).toBe('tinyasr'); expect(r.lang).toBe('ta'); expect(r.threads).toBeLessThanOrEqual(4);
+  expect(r.contextPhrases).toEqual(['Spidy', 'Hey Spidy']);
+  expect(r.files!.map((f) => f.sha256)).toEqual(['650a602c38c3472f0edc7aed79419fa059dc1b8887dc2e49e2333503add04853', '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13']);
+  expect(r.features).toMatchObject({ pause: true, health: true, cancel: true, modes: ['command', 'wake'], confidence: 'none' });
   const h = await stt.health(); console.log('health after load', h);
   expect(h).toMatchObject({ loaded: true, listening: false, busy: null, droppedBlocks: 0 });
 }, 240_000);
 
-test.runIf(ready && existsSync(join(LIVE, `${RECS[1][0]}.wav`)))('decode: token confidence from the decoder and a script estimate (not language ID)', async () => {
+test.runIf(ready && existsSync(join(LIVE, `${RECS[1][0]}.wav`)))('decode: no invented confidence (TinyASR exposes none) and a script estimate (not language ID)', async () => {
   const d = await stt.decode(join(LIVE, `${RECS[1][0]}.wav`)); console.log('decode', d);
-  expect(d.confidence).toMatchObject({ kind: 'greedy-token-softmax' }); expect(d.confidence!.tokens).toBeGreaterThan(3);
-  expect(d.confidence!.mean).toBeGreaterThan(0); expect(d.confidence!.mean).toBeLessThanOrEqual(1); expect(d.confidence!.min).toBeLessThanOrEqual(d.confidence!.mean);
+  expect(d.confidence).toBeNull();
   expect(d.script!.basis).toBe('word-script-estimate'); expect(d.script!.label).toBe('mixed'); // Tamil-script and Latin words in one Tanglish request
 });
 
 for (const [name, kind] of RECS) {
-  test.runIf(ready && existsSync(join(LIVE, `${name}.wav`)))(`replay ${name} (${kind}): partials before final, committed text only grows, final = full decode`, async () => {
+  test.runIf(ready && existsSync(join(LIVE, `${name}.wav`)))(`replay ${name} (${kind}): partials stream before each final, in order, words time-ordered`, async () => {
     const path = join(LIVE, `${name}.wav`);
     const ev = await stt.file(path, { realtime: true });
     const full = await stt.decode(path);
@@ -58,16 +60,17 @@ for (const [name, kind] of RECS) {
       const partials = of.filter((e): e is SttPartial => e.type === 'partial'), commits = of.filter((e): e is SttCommit => e.type === 'commit'), timings = of.filter((e): e is SttTiming => e.type === 'timing');
       const fin = of[finalIdx] as SttFinal;
       if (fin.audioMs < 1500) continue; // a short noise burst: nothing to stream over
-      expect(fin.mode, `utt ${u}: the final is a full decode of the utterance's audio`).toBe('full');
+      // TinyASR closes a sentence itself (full) or the app ends it after endMs of stable text and quiet (silence), or at the end of the file.
+      expect(['full', 'silence', 'end'], `utt ${u} final mode`).toContain(fin.mode);
+      expect(fin.at).toBe(fin.audioMs); // at: ms of audio into the utterance
       expect(partials.length, `utt ${u} partials`).toBeGreaterThan(0);
       expect(of.findIndex((e) => e.type === 'partial')).toBeLessThan(finalIdx); // partials arrive before the final
       expect(timings.length).toBeGreaterThan(0);
-      // committed text only grows, seq increases, and no committed word is emitted twice (frame times strictly ordered)
-      for (let i = 1; i < partials.length; i++) { expect(partials[i].committed.startsWith(partials[i - 1].committed)).toBe(true); expect(partials[i].seq).toBeGreaterThan(partials[i - 1].seq); }
+      // The open sentence is re-decoded with full context, so its text may change (TinyASR has no append-only prefix):
+      // seq and the audio position only increase, and the final word timestamps are in order.
+      for (let i = 1; i < partials.length; i++) { expect(partials[i].seq).toBeGreaterThan(partials[i - 1].seq); expect(partials[i].at).toBeGreaterThanOrEqual(partials[i - 1].at); }
+      expect(partials.every((x) => x.committed === '' && x.tentative.length > 0)).toBe(true);
       const words = commits.flatMap((c) => c.words); for (let i = 1; i < words.length; i++) expect(words[i].start).toBeGreaterThanOrEqual(words[i - 1].start);
-      expect(new Set(words.map((w) => `${w.start}:${w.w}`)).size).toBe(words.length);
-      const committedText = words.map((w) => w.w).join(' ');
-      if (partials.length) expect(plain(partials.at(-1)!.committed).startsWith(plain(committedText).split(' ').slice(0, -1).join(' '))).toBe(true);
       rows.push({
         rec: name.slice(-6), kind, utt: u, audioMs: fin.audioMs, partials: partials.length, commits: commits.length,
         firstPartialMs: Math.round(partials[0].t - speaking.t), firstCommitMs: commits.length ? Math.round(commits[0].t - speaking.t) : null,
@@ -78,9 +81,8 @@ for (const [name, kind] of RECS) {
     }
     const finals = ev.filter((e): e is SttFinal => e.type === 'final' && !!e.raw).map((e) => e.raw).join(' ');
     const c = cer(full.raw, finals); console.log(name, { full: full.raw, finals, cer: +c.toFixed(3) });
-    // Not an accuracy score: the whole-file decode is the same engine on UNTRIMMED audio, and there is no human reference for
-    // these recordings. Measured 28 Dec 2026: the VAD-trimmed finals differ from it by 0.0–0.54 CER, mostly in script choice
-    // ("spidey" vs "ஸ்பைடி") and once in a whole Tamil phrase. The bound only catches a broken pipeline (empty or garbage text).
+    // Not an accuracy score: the whole-file decode is the same engine run as one batch, and there is no verified human
+    // reference for these recordings. The bound only catches a broken streaming pipeline (empty or garbage text).
     rows.push({ rec: name.slice(-6), kind, utt: 'all', vsUntrimmedFileCer: +c.toFixed(3) });
     expect(c).toBeLessThan(0.7);
     expect(ev.every((e: SttEvent) => typeof e.t === 'number')).toBe(true);
@@ -88,17 +90,17 @@ for (const [name, kind] of RECS) {
 }
 
 // Wake mode: transcript-based wake spotting. The final keeps the words after the wake phrase in the same utterance;
-// partials run only for the first WAKE_STEP_S (3 s) of an utterance, so CPU is spent mostly on finals.
+// partials are sent only for the first 3 s of an utterance (the wake phrase is at its start).
 for (const [name, after] of [['SPIDY_LIVE_20261211_163912', /check|update|mail/i], ['SPIDY_LIVE_20261210_211159', null]] as const) {
   test.runIf(ready && existsSync(join(LIVE, `${name}.wav`)))(`wake mode replay ${name}: wake phrase in the transcript, later words kept, partials only early`, async () => {
     const ev = await stt.file(join(LIVE, `${name}.wav`), { realtime: false, mode: 'wake' });
     const finals = ev.filter((e): e is SttFinal => e.type === 'final' && !!e.raw), partials = ev.filter((e): e is SttPartial => e.type === 'partial');
-    const text = finals.map((f) => f.raw).join(' '); console.log('wake', name, { text, partialAts: partials.map((p) => p.at) });
+    const text = finals.map((f) => f.normalized).join(' '); console.log('wake', name, { text, raw: finals.map((f) => f.raw).join(' '), partialAts: partials.map((p) => p.at) });
     expect(ev.filter((e) => ['speaking', 'partial', 'commit', 'final'].includes(e.type)).every((e) => e.listen === 'wake')).toBe(true);
     expect(text).toMatch(/sp[iy]d|spadi|ஸ்பை/i);
     if (after) expect(text).toMatch(after);
-    for (const p of partials) expect(p.at).toBeLessThanOrEqual(3000 + 1000 + 400); // WAKE_STEP_S + one step + pre-roll
-    expect(finals.every((f) => f.confidence === null || f.confidence?.kind === 'greedy-token-softmax')).toBe(true);
+    for (const p of partials) expect(p.at).toBeLessThanOrEqual(3000 + 50); // wake-mode partial window + one block
+    expect(finals.every((f) => f.confidence === null)).toBe(true);
   }, 300_000);
 }
 

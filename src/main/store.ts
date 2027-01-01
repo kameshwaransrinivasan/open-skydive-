@@ -15,7 +15,7 @@ export const defaults = (documents: string): Settings => ({
   models: [QWEN_MODEL], plannerId: QWEN_MODEL.id,
   consent: { screen: false, microphone: false, control: false },
   spidy: { bridge: true },
-  voice: { sttRoot: 'C:\\SPIDY-STT', device: 'Realtek', endOfSpeechMs: 550, earlyStart: true, pauseForMedia: true },
+  voice: { device: 'Realtek', endOfSpeechMs: 550, earlyStart: true, pauseForMedia: true },
 });
 export interface Removed { id: string; label: string; kind: string; model: string; hasKey: boolean }
 /**
@@ -29,8 +29,10 @@ export function migrate(s: any): { settings: Partial<Settings>; removed: Removed
   if (s.models && !s.models.length) s.models = [QWEN_MODEL];
   if (s.models && !s.models.some((m: any) => m.id === s.plannerId)) s.plannerId = s.models[0].id;
   for (const k of ['deciderId', 'fallbackId', 'modelSpeed', 'listenOnOpen', 'microphoneId', 'noiseCancel', 'speech', 'speechLanguage', 'speechConfigId', 'speechModel']) delete s[k];
-  // The separate wake-word engine (C:\\SPIDY-WakeWord) is gone: the wake phrase is spotted in the Parakeet transcripts.
+  // The separate wake-word engine (C:\\SPIDY-WakeWord) is gone: the wake phrase is spotted in the speech engine's transcripts.
   if (s.spidy) { delete s.spidy.sttRoot; delete s.spidy.wakeRoot; }
+  // The Python Parakeet engine folder setting is gone (audit F3): the engine ships with the app and no setting picks a folder.
+  if (s.voice) delete s.voice.sttRoot;
   return { settings: s, removed };
 }
 /** First start of SPIDY COMPUTER: copy (never move) Slipstream's settings and history, so nothing is lost. */

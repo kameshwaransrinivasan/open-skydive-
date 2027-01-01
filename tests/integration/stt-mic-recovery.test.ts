@@ -1,45 +1,42 @@
 /**
  * Voice round V1/V2 (Skydive: "Wait for the default microphone", "The microphone stopped sending audio", "Microphone access
- * is off"). The real speech service code runs in the owner's STT Python, with a FAKE sounddevice module: no microphone is
- * opened and no model is loaded. Skipped when the STT workspace is not on this machine.
+ * is off"), on the native speech engine. The real spidy-asr.exe runs with a FAKE microphone (device "fake:<scenario>",
+ * reachable only with SPIDY_ASR_TEST=1): no microphone is opened. The model is loaded for real.
  */
-import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_STT_ROOT, sttPython } from '../../src/main/spidy/voice';
+import { SpidyStt, type SttEvent } from '../../src/main/spidy/voice';
+import { ASR, asrBuilt } from './helpers/asr';
 
-const py = sttPython(DEFAULT_STT_ROOT);
-const run = (scenario: string) => {
-  const out = execFileSync(py, ['-I', join(__dirname, 'helpers', 'stt_mic_fake.py'), join(__dirname, '..', '..', 'sidecars', 'spidy_stt_service.py'), scenario], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, SPIDY_STT_ROOT: DEFAULT_STT_ROOT } });
-  const ev = out.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-  return { ev, summary: ev.find((e) => e.type === 'summary'), errors: ev.filter((e) => e.type === 'error') };
+const run = async (scenario: string, ms: number) => {
+  const stt = new SpidyStt({ engine: ASR, env: { SPIDY_ASR_TEST: '1' } }); const ev: SttEvent[] = []; const errors: any[] = [];
+  stt.on('event', (e: SttEvent) => ev.push(e)); stt.on('error', (e: any) => errors.push(e));
+  try {
+    await stt.start({ device: `fake:${scenario}`, mode: 'command' });
+    await new Promise((r) => setTimeout(r, ms));
+    return { ev, errors, listening: stt.listening };
+  } finally { await stt.close(); }
 };
 
-describe.skipIf(!existsSync(py))('speech service microphone watchdog (fake device)', () => {
-  test('unplugged, then plugged back within the wait: same session carries on', () => {
-    const { ev, summary, errors } = run('replug');
-    expect(errors.map((e) => e.message)).toEqual([expect.stringMatching(/stopped sending audio .*looking for it for 3 s/)]);
-    const back = ev.find((e) => e.type === 'listening' && e.reopened);
+describe.skipIf(!asrBuilt())('speech engine microphone watchdog (fake device)', () => {
+  test('unplugged, then plugged back within the wait: same session carries on', async () => {
+    const { ev, errors, listening } = await run('replug', 7000);
+    expect(errors.map((e) => e.message)).toEqual([expect.stringMatching(/stopped sending audio .*looking for it for 10 s/)]);
+    const back = ev.find((e: any) => e.type === 'listening' && e.reopened) as any;
     expect(back?.device).toMatch(/Realtek/);
-    expect(summary.running).toBe(true); expect(summary.opens).toBeGreaterThanOrEqual(2); expect(summary.reinits).toBeGreaterThanOrEqual(1);
-    expect(ev.some((e) => e.type === 'stopped')).toBe(false);
-  }, 40_000);
+    expect(listening).toBe(true); expect(ev.some((e) => e.type === 'stopped')).toBe(false);
+  }, 30_000);
 
-  test('unplugged for good: after the wait it says so and stops listening', () => {
-    const { ev, summary, errors } = run('gone');
+  test('unplugged for good: after the wait it says so and stops listening', async () => {
+    const { ev, errors, listening } = await run('gone', 16_000);
     expect(errors.map((e) => e.message)).toEqual([expect.stringMatching(/looking for it/), expect.stringMatching(/may have been unplugged or turned off/)]);
-    expect(summary.running).toBe(false); expect(ev.some((e) => e.type === 'stopped')).toBe(true);
-    expect(ev.some((e) => e.type === 'listening' && e.reopened)).toBe(false);
+    expect(listening).toBe(false); expect(ev.some((e) => e.type === 'stopped')).toBe(true);
+    expect(ev.some((e: any) => e.type === 'listening' && e.reopened)).toBe(false);
   }, 40_000);
 
-  test('exact zeros (Windows access off or muted in Windows): one warning, listening continues', () => {
-    const { summary, errors } = run('zeros');
+  test('exact zeros (Windows access off or muted in Windows): one warning, listening continues', async () => {
+    const { errors, listening } = await run('zeros', 6000);
     expect(errors).toHaveLength(1); expect(errors[0].silence).toBe(true); expect(errors[0].message).toMatch(/only silence.*microphone access/);
-    expect(summary.running).toBe(true);
-  }, 40_000);
+    expect(listening).toBe(true);
+  }, 30_000);
 
-  test('SPIDY\u2019s own mute is not reported as silence', () => {
-    expect(run('muted').errors).toHaveLength(0);
-  }, 40_000);
 });

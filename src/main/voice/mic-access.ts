@@ -6,7 +6,7 @@
  * 11340160 and 11413200, CONFIRMED BY REA). With access off, Windows still opens a desktop app's capture stream but fills it
  * with silence, so without this check SPIDY would sit "listening" and hear nothing.
  *
- * The speech engine is a desktop (non-packaged) python.exe, so three switches matter, each a `Value` of Allow or Deny
+ * The speech engine is a desktop (non-packaged) program, spidy-asr.exe, so three switches matter, each a `Value` of Allow or Deny
  * under CapabilityAccessManager\ConsentStore\microphone:
  *   HKLM                  "Microphone access" for the whole device
  *   HKCU                  "Microphone access" for this user

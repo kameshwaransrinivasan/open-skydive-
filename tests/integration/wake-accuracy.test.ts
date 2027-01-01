@@ -1,8 +1,9 @@
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
-import { DEFAULT_STT_ROOT, SpidyStt, sttPython, type SttEvent, type SttFinal } from '../../src/main/spidy/voice';
+import { SpidyStt, type SttEvent, type SttFinal } from '../../src/main/spidy/voice';
 import { afterWake, startsWithWake, SPIDY_NAMES, wakeDecision } from '../../src/main/spidy/language';
+import { ASR, asrBuilt, DATASET } from './helpers/asr';
 
 /**
  * Wake accuracy, offline, on the owner's real recordings (test use only, read in place, nothing copied or written).
@@ -23,7 +24,7 @@ import { afterWake, startsWithWake, SPIDY_NAMES, wakeDecision } from '../../src/
  *   empty    the .txt is empty (the earlier run heard no speech): counted as a negative.
  * Recordings with no .txt (noise_comparison, G:\...\mic_tests) are 'unlabelled': only what the spotter did is reported.
  */
-const root = process.env.SPIDY_STT_ROOT ?? DEFAULT_STT_ROOT;
+const root = join(DATASET, '..');
 const LIVE = join(root, 'dataset', 'audio', 'live_tests');
 const G_MIC = 'G:\\My Drive\\SPIDY-STT\\dataset\\audio\\mic_tests';
 type Truth = 'wake' | 'inferred' | 'dey' | 'none' | 'empty' | 'unlabelled';
@@ -45,8 +46,8 @@ if (existsSync(LIVE)) {
 }
 if (existsSync(G_MIC) && !process.env.SPIDY_WAKE_NO_G) for (const f of readdirSync(G_MIC).filter((f) => f.endsWith('.wav')).sort()) recs.push({ path: join(G_MIC, f), id: basename(f, '.wav'), set: 'mic_tests', truth: 'unlabelled' });
 
-const ready = existsSync(sttPython(root)) && recs.length > 0;
-const stt = new SpidyStt({ root, sidecars: resolve('sidecars') });
+const ready = asrBuilt() && recs.length > 0;
+const stt = new SpidyStt({ engine: ASR });
 afterAll(async () => { await stt.close(); });
 
 /**

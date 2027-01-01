@@ -8,10 +8,11 @@ import { Orchestrator, type Hooks, type RunOptions } from '../../src/main/agent/
 import { buildSegment, segmentMessages } from '../../src/main/agent/video';
 import { Helper } from '../../src/main/helper';
 import { createAdapter, type Adapter, type ChatRequest } from '../../src/main/providers';
-import { DEFAULT_STT_ROOT, SpidyStt, sttPython, type SttPartial } from '../../src/main/spidy/voice';
+import { SpidyStt, type SttPartial } from '../../src/main/spidy/voice';
 import { VoiceSession } from '../../src/main/voice/session';
 import type { ModelConfig, UiElement, WindowInfo } from '../../src/shared/types';
 import { requireIdle } from './idle';
+import { ASR, asrBuilt, DATASET } from './helpers/asr';
 
 // Stop, end to end, through the REAL orchestrator, ledger and native helper, against our own fixture window (real mouse and
 // keyboard). Measured for every state SPIDY can be in when Stop arrives:
@@ -278,9 +279,9 @@ describe.runIf(QWEN)('with the real Qwen3.5-2B', () => {
 });
 
 describe.runIf(STT)('with the real STT sidecar listening (file replay at real-time pace)', () => {
-  const root = process.env.SPIDY_STT_ROOT ?? DEFAULT_STT_ROOT, wav = join(root, 'dataset', 'audio', 'live_tests', 'SPIDY_LIVE_20261210_202835.wav');
-  test.runIf(existsSync(sttPython(root)) && existsSync(wav))('STT listening: Stop during typing while the speech engine works', async () => {
-    const stt = new SpidyStt({ root, sidecars: resolve('sidecars') });
+  const root = join(DATASET, '..'), wav = join(root, 'dataset', 'audio', 'live_tests', 'SPIDY_LIVE_20261210_202835.wav');
+  test.runIf(asrBuilt() && existsSync(wav))('STT listening: Stop during typing while the speech engine works', async () => {
+    const stt = new SpidyStt({ engine: ASR });
     try {
       await stt.load(); const replay = stt.file(wav, { realtime: true }).catch(() => null); await sleep(3000);
       const runs = [];

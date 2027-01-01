@@ -1,21 +1,21 @@
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { constants } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { JsonlProcess } from './sidecar';
+import { normalize } from '../voice/tanglish';
 
 /**
- * The STT engine workspace (owner's, read-only): the clone of github.com/kameshwaransrinivasan/STT at C:\SPIDY-STT, with
- * its own venv. The older Google Drive copy (same model weights) remains a selectable alternative.
+ * The speech engine: spidy-asr.exe (native Rust sidecar, TinyASR streaming recognition, WASAPI microphone) and its model
+ * folder (manifest.json + SHA-256-checked model files). Both ship inside the app: nothing is loaded from outside the
+ * install and no Python runs. See native/asr and docs/TINYASR_TAMIL_ENGLISH_MIGRATION.md.
  */
-export const DEFAULT_STT_ROOT = 'C:\\SPIDY-STT';
-export const ALT_STT_ROOT = 'G:\\My Drive\\SPIDY-STT';
-export const STT_ROOTS = [DEFAULT_STT_ROOT, ALT_STT_ROOT] as const;
-/** Kili's own virtual environment inside the engine workspace. */
-export const sttPython = (root: string) => join(root, 'third_party', 'parakeet-tamil-kili', '.venv', 'Scripts', 'python.exe');
+export interface SttEngine { exe: string; models: string }
+/** Where the engine is: in the installed app's resources, or in the source tree while developing. */
+export function engineAt(resources: string): SttEngine { return { exe: join(resources, 'bin', 'spidy-asr.exe'), models: join(resources, 'models', 'tinyasr') }; }
 
 // ---------------------------------------------------------------------------------------------------------------- STT
-// Event protocol of sidecars/spidy_stt_service.py. Every event carries t: the sidecar's monotonic clock in ms.
+// Event protocol of native/asr (spidy-asr.exe). Every event carries t: the sidecar's monotonic clock in ms.
 export interface SttWord { w: string; start: number; end: number }
 /**
  * Listening mode. command: partials, commits and a final for every utterance. wake: the same VAD-gated path (the model
@@ -25,21 +25,21 @@ export interface SttWord { w: string; start: number; end: number }
 export type SttListen = 'command' | 'wake';
 /** listen: the listening mode when the event was emitted (absent from sidecars older than wake mode). */
 interface Base { t: number; source?: 'microphone' | 'file' | 'replay'; listen?: SttListen }
-/** Softmax probability of each token the greedy TDT decoder chose, from its own joint logits. Uncalibrated: rank, do not threshold blindly. */
+/** Token confidence. TinyASR exposes none, so finals carry confidence: null (never invented). */
 export interface SttConfidence { mean: number; min: number; tokens: number; kind: 'greedy-token-softmax' }
 /** Words counted by writing system. A SCRIPT estimate, not language identification (romanized Tamil counts as latin). */
 export interface SttScript { tamil: number; latin: number; other: number; tamilShare: number; label: 'tamil' | 'latin' | 'mixed' | 'none'; basis: 'word-script-estimate' }
 export interface SttFeatures { pause?: boolean; health?: boolean; cancel?: boolean; modes?: SttListen[]; confidence?: string; script?: string }
-export interface SttReady extends Base { type: 'ready'; loadMs: number; threads: number; model: string; rssMb: number; mode: 'chunked-rolling-window'; config: Record<string, number>; features?: SttFeatures }
+export interface SttReady extends Base { type: 'ready'; loadMs: number; threads: number; model: string; rssMb: number; mode: 'streaming'; config: Record<string, number>; features?: SttFeatures; engine?: 'tinyasr'; engineVersion?: number; lang?: string; langs?: string[]; files?: { file: string; sha256: string }[]; contextPhrases?: string[] }
 export interface SttSpeaking extends Base { type: 'speaking'; utt: number }
-/** committed and tentative are raw Parakeet text; normalized = normalizer(committed + ' ' + tentative). */
+/** committed and tentative are raw engine text; normalized = Tanglish normalizer(committed + ' ' + tentative), applied in the app. */
 export interface SttPartial extends Base { type: 'partial'; utt: number; seq: number; committed: string; tentative: string; normalized: string; at: number }
 /** Only words that were not committed before. Committed words never change within the live path. */
 export interface SttCommit extends Base { type: 'commit'; utt: number; seq: number; words: SttWord[]; raw: string; normalized: string }
 /** The authoritative final disagrees with words already committed (before = committed, after = final, same time span). */
 export interface SttRevision extends Base { type: 'revision'; utt: number; before: string; after: string }
-/** mode is the decode kind. confidence is null for rolling/too-short finals or when no token was emitted. */
-export interface SttFinal extends Base { type: 'final'; utt: number; raw: string; normalized: string; corrections: unknown[]; requiresConfirmation: boolean; words: SttWord[]; audioMs: number; decodeMs: number; at: number; mode: 'full' | 'rolling' | 'too-short'; confidence?: SttConfidence | null; script?: SttScript }
+/** mode: how the utterance ended (full: TinyASR committed the sentence; silence/stop/pause/lost/end/too-long: the app ended it). */
+export interface SttFinal extends Base { type: 'final'; utt: number; raw: string; normalized: string; corrections: unknown[]; requiresConfirmation: boolean; words: SttWord[]; audioMs: number; decodeMs: number; at: number; mode: 'full' | 'silence' | 'stop' | 'pause' | 'lost' | 'end' | 'too-long' | 'idle' | 'rolling' | 'too-short'; confidence?: SttConfidence | null; script?: SttScript }
 export interface SttTiming extends Base { type: 'timing'; utt: number; seq: number; stepMs: number; encodeMs: number; audioMs: number; lagMs: number; last?: boolean }
 export interface SttDevice { index: number; name: string; api: string }
 /** Runtime health of the sidecar. droppedBlocks: 50 ms microphone blocks dropped this session because inference fell behind. */
@@ -56,46 +56,49 @@ export type SttEvent = SttReady | SttSpeaking | SttPartial | SttCommit | SttRevi
 /** Anything that behaves like JsonlProcess (tests pass a fake). */
 export interface JsonlLike extends EventEmitter { readonly alive: boolean; readonly lastLog: string; start(): void; send(cmd: Record<string, unknown>): void; stop(ms?: number): Promise<void>; wait<T = any>(test: (e: any) => boolean, ms: number): Promise<T> }
 
-export interface SttOptions { root?: string; sidecars: string; threads?: number; endMs?: number; env?: Record<string, string>; proc?: JsonlLike; maxRestarts?: number }
+export interface SttOptions { engine: SttEngine; threads?: number; endMs?: number; env?: Record<string, string>; proc?: JsonlLike; maxRestarts?: number }
 
 export interface SttStartOptions { device?: string; endMs?: number; mode?: SttListen }
 
 /**
- * SPIDY speech: Parakeet Tamil Kili INT8 + SPIDY Tanglish Normalizer from the owner's SPIDY-STT workspace (read-only),
- * in a Python sidecar that owns the WASAPI microphone. Recognition is chunked rolling-window inference (not native
- * streaming): partial (committed + tentative), commit (new committed words), revision, final, timing.
+ * SPIDY speech: TinyASR (native streaming, Tamil model; English words come out in Latin script) in the spidy-asr.exe
+ * sidecar, which owns the WASAPI microphone. Events: speaking, partial (the open sentence as it grows), commit + final
+ * (the sentence closed), timing, level. The Tanglish normalizer runs here, in the app, on every partial, commit and final.
  *
  * Emits each protocol event under its own type name ('partial', 'commit', 'final', ...) and also as 'event'.
  * The model stays loaded between sessions; the microphone is open only between start() and stop().
  * Also: wake/command listening modes (setListenMode), pause()/resume(), health(), cancel() of a file()/decode(), and per
- * final a token confidence (uncalibrated) and a script estimate (not language ID). See docs/STT_INTEGRATION_REPORT.md.
- * If the sidecar crashes it is restarted (at most maxRestarts times, default 3; then 'error' with fatal).
+ * final a script estimate (not language ID). If the sidecar crashes it is restarted (at most maxRestarts times, default
+ * 3; then 'error' with fatal).
  */
 export class SpidyStt extends EventEmitter {
-  readonly root: string; private proc: JsonlLike; private ready: Promise<SttReady> | null = null; private wantListen: SttStartOptions | null = null;
+  readonly engine: SttEngine; private proc: JsonlLike; private ready: Promise<SttReady> | null = null; private wantListen: SttStartOptions | null = null;
   private restarts = 0; private maxRestarts: number; private closing = false;
   listening = false; muted = false; paused: false | { discard: boolean } = false; listenMode: SttListen = 'command';
-  info: { loadMs?: number; rssMb?: number; device?: string; threads?: number; features?: SttFeatures } = {};
+  info: { loadMs?: number; rssMb?: number; device?: string; threads?: number; features?: SttFeatures; model?: string; lang?: string } = {};
   constructor(opts: SttOptions) {
     super();
-    this.root = opts.root ?? DEFAULT_STT_ROOT; this.maxRestarts = opts.maxRestarts ?? 3;
-    const env: Record<string, string> = { SPIDY_STT_ROOT: this.root, SPIDY_STT_THREADS: String(Math.min(4, Math.max(1, opts.threads ?? 4))), ...(opts.endMs ? { SPIDY_STT_END_MS: String(opts.endMs) } : {}), ...opts.env };
-    this.proc = opts.proc ?? new JsonlProcess('SPIDY STT', sttPython(this.root), ['-u', join(opts.sidecars, 'spidy_stt_service.py')], env, this.root);
-    // Measured: with Qwen and the screen observer busy at once, STT lag doubled (p50 384 → 665 ms, p95 547 → 1125 ms;
-    // docs/FINAL_PERFORMANCE_REPORT.md). The person's voice comes first, so the recognizer gets the CPU before them.
+    this.engine = opts.engine; this.maxRestarts = opts.maxRestarts ?? 3;
+    const env: Record<string, string> = { SPIDY_ASR_THREADS: String(Math.min(4, Math.max(1, opts.threads ?? 4))), ...(opts.endMs ? { SPIDY_ASR_END_MS: String(opts.endMs) } : {}), ...opts.env };
+    this.proc = opts.proc ?? new JsonlProcess('SPIDY ASR', this.engine.exe, ['--models', this.engine.models], env, dirname(this.engine.exe));
+    // The person's voice comes first: the recognizer gets the CPU before the planner and the screen observer.
     if (this.proc instanceof JsonlProcess) this.proc.priority = constants.priority.PRIORITY_ABOVE_NORMAL;
     this.proc.on('event', (e: SttEvent) => this.onEvent(e));
     this.proc.on('exit', (code: number) => this.onExit(code));
   }
-  /** Whether the engine's Python environment is on this computer. */
-  get engineFound() { return existsSync(sttPython(this.root)); }
+  /** Whether the engine (sidecar and model manifest) is installed. */
+  get engineFound() { return existsSync(this.engine.exe) && existsSync(join(this.engine.models, 'manifest.json')); }
   get alive() { return this.proc.alive; }
   get log() { return this.proc.lastLog; }
 
   private onEvent(e: SttEvent) {
     if (!e || typeof e !== 'object' || typeof (e as any).type !== 'string') return;
     switch (e.type) {
-      case 'ready': this.info = { ...this.info, loadMs: e.loadMs, rssMb: e.rssMb, threads: e.threads, features: e.features }; this.restarts = 0; break;
+      case 'ready': this.info = { ...this.info, loadMs: e.loadMs, rssMb: e.rssMb, threads: e.threads, features: e.features, model: e.model, lang: e.lang }; this.restarts = 0; break;
+      case 'partial': e.normalized = normalize(`${e.committed} ${e.tentative}`.trim()).normalized; break;
+      case 'commit': e.normalized = normalize(e.raw).normalized; break;
+      case 'final': { const n = normalize(e.raw); e.normalized = n.normalized; e.corrections = n.corrections; e.requiresConfirmation = n.requiresConfirmation; break; }
+      case 'decoded': (e as any).normalized = normalize(e.raw).normalized; break;
       case 'listening': this.listening = true; this.info.device = e.device; if (e.listen) this.listenMode = e.listen; break;
       case 'mode': if (e.listen) this.listenMode = e.listen; break;
       case 'health': this.info.rssMb = e.rssMb; break;
@@ -118,7 +121,7 @@ export class SpidyStt extends EventEmitter {
     setTimeout(() => { if (again && this.wantListen === again && !this.closing) void this.start(again).catch((err) => this.fire({ type: 'error', t: -1, message: String((err as Error).message ?? err) })); }, 500 * this.restarts);
   }
 
-  /** Starts the sidecar and waits for the model (about 4–8 s). */
+  /** Starts the sidecar and waits for the model (under 1 s measured: checksums, unpacking and loading). */
   load(): Promise<SttReady> {
     return (this.ready ??= (async () => {
       this.proc.start();
@@ -128,7 +131,7 @@ export class SpidyStt extends EventEmitter {
     })().catch((err) => { this.ready = null; void this.proc.stop(); throw err; }));
   }
   /**
-   * Opens the microphone (device: a WASAPI name fragment or index; default the Realtek array). mode 'wake' listens for
+   * Opens the microphone (device: a WASAPI name fragment or index; '' for the Windows default). mode 'wake' listens for
    * the wake phrase (see SttListen). The sidecar owns at most one microphone stream: start() while listening reopens
    * it, and setListenMode() switches modes without reopening it.
    */
@@ -181,7 +184,7 @@ export class SpidyStt extends EventEmitter {
   mute(on: boolean) { this.muted = on; if (this.proc.alive) this.proc.send({ op: 'mute', on }); }
   async devices(): Promise<SttDevice[]> { await this.load(); const w = this.proc.wait((e) => e.type === 'devices', 10_000); this.proc.send({ op: 'devices' }); return (await w).list; }
   /**
-   * Test harness: runs a recording through exactly the live path (VAD, rolling windows, final) and resolves with
+   * Test harness: runs a recording through exactly the live path (streaming session, utterance ends, final) and resolves with
    * every event it produced, in order. realtime paces the audio like a microphone so latencies are real. Nothing is stored.
    */
   async file(path: string, opts: { realtime?: boolean; timeoutMs?: number; mode?: SttListen } = {}): Promise<SttEvent[]> {

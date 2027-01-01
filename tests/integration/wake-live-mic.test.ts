@@ -1,6 +1,6 @@
-import { resolve } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
-import { DEFAULT_STT_ROOT, SpidyStt, type SttEvent, type SttHealth } from '../../src/main/spidy/voice';
+import { SpidyStt, type SttEvent, type SttHealth } from '../../src/main/spidy/voice';
+import { ASR } from './helpers/asr';
 
 /**
  * LIVE microphone check that needs no speaker: SPIDY_LIVE_MIC=1 npx vitest run tests/integration/wake-live-mic.test.ts
@@ -11,7 +11,7 @@ import { DEFAULT_STT_ROOT, SpidyStt, type SttEvent, type SttHealth } from '../..
  */
 const run = process.env.SPIDY_LIVE_MIC === '1';
 const secs = Number(process.env.SPIDY_LIVE_MIC_S ?? 60);
-const stt = new SpidyStt({ root: process.env.SPIDY_STT_ROOT ?? DEFAULT_STT_ROOT, sidecars: resolve('sidecars') });
+const stt = new SpidyStt({ engine: ASR });
 afterAll(async () => { await stt.stop().catch(() => {}); await stt.close(); });
 
 test.runIf(run)(`live microphone, wake mode, ${secs} s of room sound: opens, levels flow, no drops, RSS/CPU while idle`, async () => {

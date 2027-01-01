@@ -675,7 +675,7 @@ fn main() {
                 if paused.is_some() {
                     continue;
                 }
-                if muted && live {
+                if muted {
                     b.iter_mut().for_each(|v| *v = 0.0);
                 }
                 if rec.source != "file" && now_ms() - last_level > 100.0 {
