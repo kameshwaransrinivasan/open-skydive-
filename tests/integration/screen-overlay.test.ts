@@ -17,7 +17,7 @@ import type { Rect, UiElement, WindowInfo } from '../../src/shared/types';
 // moves, the pointer kind, monitors (scale, rotation), observation cost (UIA read, frame grab), frame ring size, and the
 // UIA snapshot cost on Chrome/YouTube (set SPIDY_TEST_CHROME=1).
 const profile = mkdtempSync(join(tmpdir(), 'spidy-ov-')); let app: ElectronApplication, ov: Page, panel: Page;
-const mover = new Helper(resolve('resources/bin/spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' }); // moves and closes test windows only
+const mover = new Helper(resolve('resources/bin/spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' }); // moves and closes test windows only
 const results: Record<string, unknown> = {}; const opened: number[] = [];
 const page = (v: string) => vi.waitFor(() => { const p = app.windows().find((w) => w.url().includes(`view=${v}`)); if (!p) throw new Error('not yet'); return p; }, { timeout: 20_000 });
 const inApp = <T,>(f: (t: any, arg: any, electron: any) => T | Promise<T>, arg?: unknown) => app.evaluate(async (e, [src, a]) => (0, eval)(`(${src})`)((globalThis as any).spidyTest, a, e), [f.toString(), arg] as const) as Promise<T>;

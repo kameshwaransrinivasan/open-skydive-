@@ -40,7 +40,7 @@ const PANEL = { width: 460, height: 560 };
 type Role = 'panel' | 'overlay' | 'workspace' | 'capture';
 
 async function start() {
-  const store = new Store(app.getPath('userData'), app.getPath('documents')), helper = new Helper(helperExe(), TEST ? { SLIPSTREAM_TEST_INPUT: '1' } : {});
+  const store = new Store(app.getPath('userData'), app.getPath('documents')), helper = new Helper(helperExe(), TEST ? { SPIDY_TEST_INPUT: '1' } : {});
   const roles = new Map<number, Role>(); const overlays = new Map<number, BrowserWindow>(); let panel: BrowserWindow, capture: BrowserWindow, workspace: BrowserWindow | null = null, tray: Tray, quitting = false, tab = 'work';
   let drawings: Drawing[] = [], cursor: OverlayUpdate['cursor'], draftTimer: NodeJS.Timeout | null = null, idleCapture: NodeJS.Timeout | null = null, panelAnswerTimer: NodeJS.Timeout | null = null;
   const pending = new Map<string, (ok: boolean) => void>();

@@ -20,7 +20,7 @@ import type { UiElement, WindowInfo } from '../../src/shared/types';
  * Temporary folder, text file and CSV only; Excel, Notepad and System Information processes this test started are ended by pid afterwards. Results: test-results/uia-fallbacks.json.
  */
 const RUN = process.env.SPIDY_WINDOWS === '1';
-const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' });
+const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' });
 const tmp = mkdtempSync(join(tmpdir(), 'spidy-uia-')), report: Record<string, unknown> = { at: new Date().toISOString() };
 const EXCEL = 'C:/Program Files/Microsoft Office/Office16/EXCEL.EXE';
 const list = () => h.call<WindowInfo[]>('windows');

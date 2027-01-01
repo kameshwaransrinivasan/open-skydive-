@@ -27,7 +27,7 @@ import { requireIdle } from './idle';
 // Results: test-results/stop-e2e.json. Leave the computer alone while it runs.
 const QWEN = process.env.SPIDY_E2E_QWEN === '1', STT = process.env.SPIDY_E2E_STT === '1', RUNS = Number(process.env.SPIDY_E2E_RUNS ?? 5);
 const bin = (n: string) => resolve('resources/bin', n), dir = mkdtempSync(join(tmpdir(), 'spidy-stop-e2e-')), file = join(dir, 'state.json');
-const h = new Helper(bin('spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo;
+const h = new Helper(bin('spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo;
 const state = () => JSON.parse(readFileSync(file, 'utf8'));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const pct = (xs: number[], p: number) => { const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(p * s.length) - 1)]; };

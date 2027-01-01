@@ -31,7 +31,7 @@ const EXCEL = (() => {
   return [reg, 'C:/Program Files/Microsoft Office/root/Office16/EXCEL.EXE', 'C:/Program Files/Microsoft Office/Office16/EXCEL.EXE', 'C:/Program Files (x86)/Microsoft Office/root/Office16/EXCEL.EXE'].find((x) => !!x && existsSync(x)) ?? null;
 })();
 const tmp = mkdtempSync(join(tmpdir(), 'spidy-trials-'));
-const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' });
+const h = new Helper(resolve('resources/bin/spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface Fixture { name: string; kind: 'chrome' | 'notepad' | 'explorer' | 'excel'; url?: string | ((found: Record<string, string>) => string | null); file?: string; title: RegExp; settleMs?: number; screenshot?: boolean;

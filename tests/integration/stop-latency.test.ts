@@ -16,7 +16,7 @@ import type { Rect, UiElement, WindowInfo } from '../../src/shared/types';
 // Releases of held keys or buttons made while stopping are timed separately and are not counted as action input.
 const RUNS = 20, P95_LIMIT_MS = 100, TEXT = 'stop latency probe '.repeat(40);
 const bin = (n: string) => resolve('resources/bin', n), file = join(mkdtempSync(join(tmpdir(), 'spidy-stop-')), 'state.json');
-const h = new Helper(bin('spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo, notes: UiElement;
+const h = new Helper(bin('spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo, notes: UiElement;
 const state = () => JSON.parse(readFileSync(file, 'utf8'));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mid = (r: Rect) => ({ x: Math.round(r[0] + r[2] / 2), y: Math.round(r[1] + r[3] / 2) });

@@ -574,7 +574,9 @@ namespace Slipstream
         {
             NoPersonModifiers();
             int n = 0;
-            text = text.Replace("\r\n", "\n");
+            // Every line break becomes one explicit Enter (Deep Audit F8): a lone \r, NEL and U+2028/2029 are not sent as raw
+            // characters that some apps also treat as Enter. The gate judges all of them as Enter before they get here.
+            text = text.Replace("\r\n", "\n").Replace('\r', '\n').Replace('\u0085', '\n').Replace('\u2028', '\n').Replace('\u2029', '\n');
             for (int i = 0; i < text.Length; i++)
             {
                 Control.Check(epoch);
@@ -1156,7 +1158,13 @@ namespace Slipstream
     {
         static readonly BlockingCollection<string> outbox = new BlockingCollection<string>();
         static readonly BlockingCollection<Dictionary<string, object>> actions = new BlockingCollection<Dictionary<string, object>>(), reads = new BlockingCollection<Dictionary<string, object>>(), background = new BlockingCollection<Dictionary<string, object>>();
-        static readonly bool testMode = Environment.GetEnvironmentVariable("SLIPSTREAM_TEST_INPUT") == "1";
+#if SPIDY_TEST_HOOKS
+        // Development and test builds only (scripts/build-native.mjs without --release defines SPIDY_TEST_HOOKS).
+        static readonly bool testMode = Environment.GetEnvironmentVariable("SPIDY_TEST_INPUT") == "1";
+#else
+        // Release builds: the test.* commands are compiled out of reach; no environment variable can turn them on.
+        const bool testMode = false;
+#endif
         [ThreadStatic] static JavaScriptSerializer js;
         static JavaScriptSerializer Json { get { if (js == null) { js = new JavaScriptSerializer(); js.MaxJsonLength = int.MaxValue; js.RecursionLimit = 200; } return js; } }
 

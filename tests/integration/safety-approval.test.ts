@@ -19,7 +19,7 @@ import { requireIdle } from './idle';
  */
 const RUN = !!process.env.SPIDY_SAFETY;
 const bin = (n: string) => resolve('resources/bin', n), dir = mkdtempSync(join(tmpdir(), 'spidy-safety-'));
-const h = new Helper(bin('spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' });
+const h = new Helper(bin('spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' });
 const TITLE_A = 'SPIDY test window', TITLE_B = 'SPIDY other window';
 let fxA: ChildProcess | null = null, fxB: ChildProcess | null = null, winA: WindowInfo, winB: WindowInfo;
 const fileA = join(dir, 'a.json'), fileB = join(dir, 'b.json');

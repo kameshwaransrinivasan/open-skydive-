@@ -84,7 +84,7 @@ function newest(): { at: number; jpeg: string; signature: number[] } | null {
 }
 
 // ---------- the computer: the real helper + the capture, behind the Desktop and ObserverSource interfaces ----------
-const h = new Helper(bin('spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo;
+const h = new Helper(bin('spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo;
 /** Password-field masking for the test capture: the rectangles are written to mask.txt; the loop paints them black. */
 let maskKey = '', maskAt = 0; const masks: { at: number; rects: Rect[] }[] = [];
 const keyOf = (r: Rect[]) => r.map((x) => x.join(' ')).join('\n');

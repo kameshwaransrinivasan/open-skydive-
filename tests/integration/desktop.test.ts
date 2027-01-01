@@ -9,7 +9,7 @@ import type { Rect, UiElement, WindowInfo } from '../../src/shared/types';
 
 // REAL mouse and keyboard, against our own fixture window only. Leave the mouse alone while this runs (about 30 seconds).
 const bin = (n: string) => resolve('resources/bin', n), file = join(mkdtempSync(join(tmpdir(), 'slip-fx-')), 'state.json');
-const h = new Helper(bin('spidy-helper.exe'), { SLIPSTREAM_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo, els: UiElement[], secure: Rect[];
+const h = new Helper(bin('spidy-helper.exe'), { SPIDY_TEST_INPUT: '1' }); let fx: ChildProcess, win: WindowInfo, els: UiElement[], secure: Rect[];
 const state = () => JSON.parse(readFileSync(file, 'utf8')); const until = (f: (s: any) => void) => vi.waitFor(() => f(state()), { timeout: 4000, interval: 60 });
 const look = async () => { const r = await h.call('elements', { hwnd: win.hwnd }); els = r.elements; secure = r.secure; return r; };
 const find = (name: string, role?: string) => { const e = els.find((x) => x.name === name && (!role || x.role === role)); if (!e) throw new Error(`no ${name} in ${els.map((x) => `${x.role}:${x.name}`).join(', ')}`); return e; };
