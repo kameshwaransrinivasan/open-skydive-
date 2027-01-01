@@ -5,10 +5,10 @@
 //   $env:SPIDY_OWNER='1'; node scripts/build.mjs; node scripts/qa/owner-live.mjs                      (development build)
 //   $env:SPIDY_OWNER='1'; node scripts/qa/owner-live.mjs --exe="C:\...\SPIDY COMPUTER.exe"           (installed build)
 //   options: --only=v1-early-chrome,test-a   --skip=false-wake   --wake-trials=5   --false-wake-min=5   --slow=1.5
-//            --device=Realtek   --stt-root=C:\SPIDY-STT   --ollama=http://127.0.0.1:11434   --list
+//            --device=Realtek   --ollama=http://127.0.0.1:11434   --list
 //
 // What it drives: the REAL app (dev `electron .` or the installed .exe) in a throw-away profile (SPIDY_DATA; the owner's own
-// settings, memory and sessions are not touched), the real Parakeet STT sidecar from C:\SPIDY-STT on the real microphone, the
+// settings, memory and sessions are not touched), the real TinyASR speech engine (resources/bin/spidy-asr.exe, Tamil model) on the real microphone, the
 // real native helper (real mouse/keyboard hooks), real Qwen3.5-2B on local Ollama, real Chrome/Notepad/Calculator, and the
 // repository's own fixture window (resources/bin/spidy-fixture.exe, "SPIDY test window") for typing, takeover, Stop, password
 // and approval steps, so nothing of the owner's is typed into.
@@ -35,7 +35,7 @@ const arg = (k, d) => (process.argv.find((a) => a.startsWith(`--${k}=`)) ?? `=${
 const flag = (k) => process.argv.includes(`--${k}`);
 const EXE = arg('exe', ''), ONLY = arg('only', '').split(',').filter(Boolean), SKIP = arg('skip', '').split(',').filter(Boolean);
 const SLOW = Number(arg('slow', '1')) || 1, WAKE_TRIALS = Number(arg('wake-trials', '5')), FALSE_WAKE_MIN = Number(arg('false-wake-min', '5'));
-const DEVICE = arg('device', 'Realtek'), STT_ROOT = arg('stt-root', process.env.SPIDY_STT_ROOT ?? 'C:\\SPIDY-STT'), BASE = arg('ollama', process.env.SPIDY_OLLAMA_URL ?? 'http://127.0.0.1:11434');
+const DEVICE = arg('device', 'Realtek'), ASR = resolve('resources', 'bin', 'spidy-asr.exe'), BASE = arg('ollama', process.env.SPIDY_OLLAMA_URL ?? 'http://127.0.0.1:11434');
 const MODEL = 'qwen3.5:2b-q4_K_M', FIXTURE_TITLE = 'SPIDY test window';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const iso = (t = Date.now()) => new Date(t).toISOString();
@@ -87,7 +87,7 @@ const note = (what) => console.log(`    ${what}`);
 
 // ------------------------------------------------------------------ the run record
 const OUT = resolve('test-results'), QA = join(OUT, 'qa'), EVD = join(OUT, 'evidence'); for (const d of [OUT, QA, EVD]) mkdirSync(d, { recursive: true });
-const run = { harness: 'scripts/qa/owner-live.mjs', stamp, startedAt: iso(), mode: EXE ? 'installed' : 'development', exe: EXE || null, appVersion: null, model: MODEL, sttRoot: STT_ROOT, device: DEVICE, steps: [] };
+const run = { harness: 'scripts/qa/owner-live.mjs', stamp, startedAt: iso(), mode: EXE ? 'installed' : 'development', exe: EXE || null, appVersion: null, model: MODEL, engine: 'TinyASR', device: DEVICE, steps: [] };
 let cur = null;
 /** One check: `pass` only from an observed event. `ids` = the matrix rows this check is evidence for. */
 function check(what, ids, pass, observed = {}) { const c = { what, ids, pass: !!pass, at: iso(), observed }; cur.checks.push(c); console.log(`    ${pass ? 'PASS' : 'FAIL'}  ${what}${observed && Object.keys(observed).length ? `  ${JSON.stringify(observed).slice(0, 220)}` : ''}`); return c.pass; }
@@ -205,7 +205,7 @@ const impl = {
   async preflight() {
     const tags = await fetch(`${BASE}/api/tags`).then((r) => r.json()).catch(() => null);
     check('Ollama answers on this computer and has Qwen3.5-2B', [], !!tags?.models?.some((m) => m.name === MODEL), { base: BASE, models: tags?.models?.map((m) => m.name) });
-    check('the STT engine is present', [], existsSync(join(STT_ROOT, 'third_party', 'parakeet-tamil-kili', '.venv', 'Scripts', 'python.exe')), { root: STT_ROOT });
+    check('the speech engine is present', [], EXE ? true : existsSync(ASR) && existsSync(resolve('resources', 'models', 'tinyasr', 'manifest.json')), { exe: EXE ? 'bundled with the installed app' : ASR });
     check('the app runs and reports its version', [], !!run.appVersion, { version: run.appVersion, mode: run.mode });
     check('the panel reports its state', [], !!panelState.run, { run: panelState.run, ready: panelState.ready });
   },
@@ -398,7 +398,7 @@ const impl = {
     await stopAgent();
   },
   async 'wake-phrases'() {
-    // One microphone owner, one engine: the phrase is spotted in the Parakeet transcripts. Each phrase is said once, on its own.
+    // One microphone owner, one engine: the phrase is spotted in the TinyASR transcripts. Each phrase is said once, on its own.
     await toDisplay(); if (!check('waiting for the wake word', [], !!(await ensureListening('wake')), { status: lastPanel().status })) return;
     const opened = async (phrase, secs) => {
       await waitFeed((e) => e.k === 'panel' && /Say “Hey Spidy” to start/.test(e.status), 40, Date.now() - 60_000);
@@ -420,7 +420,7 @@ const impl = {
     const shown = since(t0, (e) => e.k === 'panel' && e.heard).map((e) => `${e.heard.committed} ${e.heard.tentative}`.trim()).slice(-1)[0] ?? '';
     await stopAgent();
     const ok = !!shown && (await ask(`The panel showed: "${shown}". Is that what you said (Tanglish spelling may differ)? y/n`)).toLowerCase().startsWith('y');
-    check('Parakeet transcribed the sentence (owner confirmed)', ['VOI-01', 'VOI-02'], ok, { shown, ended: !!fin });
+    check('TinyASR transcribed the sentence (owner confirmed)', ['VOI-01', 'VOI-02'], ok, { shown, ended: !!fin });
   },
   async 'wake-trials'() {
     await toDisplay(); if (!(await ensureListening('wake'))) return check('waiting for the wake word', [], false);
@@ -522,7 +522,7 @@ try {
   await call('setConsent', 'screen', true); await call('setConsent', 'control', true); await call('setConsent', 'microphone', true);
   await call('saveModel', { id: 'qwen35-2b', label: 'Qwen3.5-2B', kind: 'ollama', model: MODEL, baseUrl: BASE, hasKey: false, coords: 'auto' });
   const s0 = await settings();
-  await setSettings({ wakeWord: false, micMuted: false, capture: 'display', sendScreenshots: true, autoResume: true, resumeAfterMs: 1500, keepFocus: false, voice: { ...s0.voice, sttRoot: STT_ROOT, device: DEVICE, earlyStart: true } });
+  await setSettings({ wakeWord: false, micMuted: false, capture: 'display', sendScreenshots: true, autoResume: true, resumeAfterMs: 1500, keepFocus: false, voice: { ...s0.voice, device: DEVICE, earlyStart: true } });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('view=workspace'))?.minimize());
   const ORDERED = flag('phase6') ? PHASE6.map((n) => STEPS.find((s) => s[0] === n)) : STEPS; // --phase6 keeps the spec's order
   for (const [name, ids, what] of ORDERED) {

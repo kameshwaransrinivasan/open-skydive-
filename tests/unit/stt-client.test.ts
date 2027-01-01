@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { canonicalShortcut, DEFAULT_VOICE_SHORTCUT, engineAt, SpidyStt, voiceShortcutProblem, voiceToggleAction, type JsonlLike, type SttEvent } from '../../src/main/spidy/voice';
 const ENG = { exe: 'spidy-asr.exe', models: 'models' };
 
-/** A fake sidecar: records commands, answers like spidy_stt_service.py would, and can crash on demand. */
+/** A fake sidecar: records commands, answers like spidy-asr.exe (native/asr) would, and can crash on demand. */
 class FakeProc extends EventEmitter implements JsonlLike {
   alive = false; lastLog = ''; sent: Record<string, unknown>[] = []; starts = 0;
   constructor(private script: (cmd: Record<string, unknown>, p: FakeProc) => void = () => {}) { super(); }
@@ -23,7 +23,7 @@ const mic = (cmd: Record<string, unknown>, p: FakeProc) => {
   if (cmd.op === 'devices') p.ev({ type: 'devices', list: [{ index: 29, name: 'Microphone Array (Realtek(R) Audio)', api: 'Windows WASAPI' }] });
 };
 
-/** Answers the newer ops like spidy_stt_service.py: mode, pause/resume, health, cancel of a file/decode in flight. */
+/** Answers the newer ops like spidy-asr.exe: mode, pause/resume, health, cancel of a file/decode in flight. */
 const full = (cmd: Record<string, unknown>, p: FakeProc & { busy?: { op: string; path: unknown } | null }) => {
   if (cmd.op === 'start') p.ev({ type: 'listening', device: 'Microphone Array (Realtek(R) Audio)', index: 29, rate: 48000, ...(cmd.mode ? { listen: cmd.mode } : { listen: 'command' }) });
   if (cmd.op === 'stop') p.ev({ type: 'stopped' });
