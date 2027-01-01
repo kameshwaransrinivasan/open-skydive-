@@ -117,6 +117,12 @@ FINAL_CAP_S = _env_f("SPIDY_STT_FINAL_CAP_S", 20.0)
 MAX_S = _env_f("SPIDY_STT_MAX_S", 30.0)
 WAKE_STEP_S = _env_f("SPIDY_STT_WAKE_STEP_S", 3.0)
 MIC_SILENT_S = _env_f("SPIDY_STT_MIC_SILENT_S", 3.0)  # no audio block for this long while listening = device lost
+# Voice round V2 (Skydive "Wait for the default microphone", FreshMicrophoneRequired): after the device is lost, look for
+# it again (the device list is re-read) for this long before giving up.
+MIC_WAIT_S = _env_f("SPIDY_STT_MIC_WAIT_S", 10.0)
+# Voice round V1 (Skydive "Microphone access is off"): a real microphone never sends exact zeros for seconds; Windows does
+# when microphone access is turned off for desktop apps, or the input is muted in Windows.
+ZERO_S = _env_f("SPIDY_STT_ZERO_S", 4.0)
 MIN_UTT_S = 0.35
 GREEDY_SLICE = 25  # frames (2 s) per greedy slice in cancellable decodes
 
@@ -317,6 +323,8 @@ class Service:
         self.dropped_total = 0
         self.listen_t: float | None = None
         self.end_ms = END_MS
+        self.want_device = ""
+        self.test_stall_until = 0.0
 
     # ------------------------------------------------------------------ model
     def load(self) -> None:
@@ -522,13 +530,23 @@ class Service:
     def mic_feed(self):
         # A WASAPI capture stream delivers a block every 50 ms, muted or not. When blocks stop arriving while listening, the
         # device was unplugged, disabled or taken away: report it and close the stream instead of waiting forever.
+        # Before giving up it waits up to MIC_WAIT_S for a microphone to come back (the same one, or the fallback that
+        # pick() chooses), re-reading the device list, and carries on in the same listening session.
         last = time.monotonic()
+        zero_since, zero_told = None, False
         while self.running:
             try:
                 item = self.blocks.get(timeout=0.3)
             except queue.Empty:
                 if self.running and time.monotonic() - last > MIC_SILENT_S:
                     name = self.device[1] if self.device else "the microphone"
+                    emit("error", message=f"The microphone stopped sending audio ({name}); looking for it for {MIC_WAIT_S:g} s.",
+                         stage="microphone", fatal=False, waiting=True)
+                    if self.reopen(MIC_WAIT_S):
+                        last, zero_since, zero_told = time.monotonic(), None, False
+                        continue
+                    if not self.running:
+                        return
                     emit("error", message=f"The microphone stopped sending audio ({name}); it may have been unplugged or turned off.",
                          stage="microphone", fatal=False)
                     threading.Thread(target=self.stop, daemon=True).start()
@@ -537,7 +555,73 @@ class Service:
             if item is None:
                 return
             last = time.monotonic()
+            # Exact digital silence while not muted (SPIDY's own mute zeroes later, in run_path).
+            if not self.muted and not np.any(item[1]):
+                zero_since = zero_since or last
+                if not zero_told and last - zero_since >= ZERO_S:
+                    zero_told = True
+                    emit("error", message="The microphone is sending only silence. Windows may have microphone access turned off, or the microphone is muted in Windows.",
+                         stage="microphone", fatal=False, silence=True)
+            else:
+                zero_since = None
             yield item
+
+    def open_stream(self, want: str):
+        """Opens the capture stream for `want` (name fragment, index or '' for the default choice) into self.blocks."""
+        import sounddevice as sd
+        idx, name = self.pick(want)
+        q = self.blocks
+
+        def cb(indata, frames, t, status):
+            if self.test_stall_until and time.monotonic() < self.test_stall_until:
+                return  # test hook (SPIDY_STT_TEST=1): the device delivers nothing, as when it is unplugged
+            try:
+                q.put_nowait((now_ms(), indata[:, 0].copy()))
+            except queue.Full:
+                self.dropped += 1  # backpressure: drop rather than grow without bound
+                self.dropped_total += 1
+
+        stream = sd.InputStream(device=idx, samplerate=CAPTURE_RATE, channels=1, dtype="int16", blocksize=BLOCK,
+                                callback=cb)
+        stream.start()
+        return stream, idx, name
+
+    def reopen(self, wait_s: float) -> bool:
+        """Closes the lost stream and tries every second, for up to wait_s, to open a microphone that sends audio."""
+        import sounddevice as sd
+        deadline = time.monotonic() + wait_s
+        while self.running and time.monotonic() < deadline:
+            old, self.stream = self.stream, None
+            try:
+                if old is not None:
+                    old.stop()
+                    old.close()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                sd._terminate()  # PortAudio keeps the device list from start-up: re-read it
+                sd._initialize()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                stream, idx, name = self.open_stream(self.want_device)
+            except Exception:  # noqa: BLE001
+                time.sleep(1.0)
+                continue
+            if not self.running:
+                stream.close()
+                return False
+            self.stream = stream
+            try:
+                item = self.blocks.get(timeout=1.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                return False
+            self.device = (idx, name)
+            emit("listening", device=name, index=idx, rate=CAPTURE_RATE, listen=self.mode, reopened=True)
+            return True
+        return False
 
     def file_feed(self, path: str, realtime: bool):
         x = read_48k(path)
@@ -708,21 +792,10 @@ class Service:
         self.end_ms = min(1500, max(300, int(end_ms))) if end_ms else END_MS
         self.stop(quiet=True)  # this process owns at most one microphone stream
         self.mode = mode or "command"
-        idx, name = self.pick(device)
         self.blocks = queue.Queue(maxsize=QUEUE_MAX)
         self.dropped = 0
-        q = self.blocks
-
-        def cb(indata, frames, t, status):
-            try:
-                q.put_nowait((now_ms(), indata[:, 0].copy()))
-            except queue.Full:
-                self.dropped += 1  # backpressure: drop rather than grow without bound
-                self.dropped_total += 1
-
-        self.stream = sd.InputStream(device=idx, samplerate=CAPTURE_RATE, channels=1, dtype="int16", blocksize=BLOCK,
-                                     callback=cb)
-        self.stream.start()
+        self.want_device = device
+        self.stream, idx, name = self.open_stream(device)
         self.running = True
         self.device = (idx, name)
         self.listen_t = now_ms()
@@ -731,7 +804,7 @@ class Service:
         emit("listening", device=name, index=idx, rate=CAPTURE_RATE, listen=self.mode)
 
     def stop(self, quiet: bool = False) -> None:
-        was = self.stream is not None
+        was = self.stream is not None or self.running  # after a lost device reopen() may have left no stream
         self.running = False
         if self.stream is not None:
             try:
@@ -857,6 +930,9 @@ def main() -> None:
                 s.cancel_work()
             elif op == "stats":
                 emit("stats", rssMb=rss_mb())
+            elif op == "test_stall" and os.environ.get("SPIDY_STT_TEST") == "1":  # tests only: the device goes quiet
+                s.test_stall_until = time.monotonic() + float(c.get("seconds") or 0)
+                emit("test_stall", seconds=float(c.get("seconds") or 0))
             elif op == "shutdown":
                 break
             else:

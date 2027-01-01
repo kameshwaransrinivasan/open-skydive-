@@ -23,6 +23,8 @@ import { MemoryStore } from './spidy/memory';
 import { fullCheck, quickCheck } from './spidy/engine-check';
 import { SpidyStt, STT_ROOTS } from './spidy/voice';
 import { mayStartMedia, VoiceSession } from './voice/session';
+import { micAccess } from './voice/mic-access';
+import { stopEndsListening } from './voice/stop-policy';
 
 const env = (k: string) => process.env[`SPIDY_${k}`] ?? process.env[`SLIPSTREAM_${k}`];
 const TEST = env('TEST') === '1' && !app.isPackaged;
@@ -173,7 +175,12 @@ async function start() {
   };
   /** Pictures from the panel: at most 3, JPEG or PNG, each under 6 MB once encoded. Kept in memory for the task only. */
   const checkAttachments = (a: unknown): Attachment[] => { if (a == null) return []; if (!Array.isArray(a) || a.length > 3) throw new Error('Attach up to 3 pictures.'); return a.map((x: any) => { if (!['image/jpeg', 'image/png'].includes(x?.mediaType) || typeof x.base64 !== 'string' || x.base64.length > 8_000_000 || !/^[A-Za-z0-9+/=]+$/.test(x.base64.slice(0, 200))) throw new Error('That picture could not be used. Use a JPEG or PNG under 6 MB.'); return { mediaType: x.mediaType, base64: x.base64, name: typeof x.name === 'string' ? x.name.slice(0, 80) : undefined }; }); };
-  const stopAll = async (why: string) => { for (const f of [...pending.values()]) f(false); voice?.stopped(); await agent.stop(why); observer.setMode('idle'); observer.reset(); };
+  const stopAll = async (why: string) => {
+    for (const f of [...pending.values()]) f(false); voice?.stopped(); await agent.stop(why); observer.setMode('idle'); observer.reset();
+    // Voice round V4 (Skydive: Esc Esc stops actions, listening and seeing): a stop by the person also ends a spoken-command
+    // session; with the wake word on, the microphone goes back to waiting for "Hey Spidy".
+    if (stopEndsListening(why) && stt?.listening && voice?.listenMode !== 'wake') { await listen(false).catch(() => {}); push({ status: `${why}. Listening ended too; press the mic to speak again.` }); }
+  };
 
   // ---- Microphone: Parakeet STT (C:\SPIDY-STT) for spoken instructions; the wake word is spotted in its transcripts.
   // Qwen3.5-2B takes no audio itself; it receives the normalized transcript. Answers are text only (no speech output).
@@ -218,7 +225,7 @@ async function start() {
   const makeStt = () => {
     const x = new SpidyStt({ root: store.settings.voice.sttRoot, sidecars: sidecarDir(), endMs: store.settings.voice.endOfSpeechMs }); x.muted = state.muted;
     x.on('event', (e: { type: string }) => { if (!state.muted) void voice.handle(e as never).catch(showError); });
-    x.on('listening', () => { push({ listening: true }); wakeState(); }); x.on('stopped', () => { push({ listening: false, heard: null }); wakeState(); });
+    x.on('listening', (e?: { reopened?: boolean; device?: string }) => { push({ listening: true, ...(e?.reopened ? { error: '', status: `The microphone is back (${e.device}). Listening again.` } : {}) }); wakeState(); }); x.on('stopped', () => { push({ listening: false, heard: null }); wakeState(); });
     // A fatal error (the model could not load, or the sidecar crashed past its restarts) makes voice unavailable with that
     // reason; the next press of the microphone checks the engine again and retries (recovery after an STT failure).
     x.on('error', (e: { message: string; fatal?: boolean }) => { push({ error: `Speech: ${e.message}`, ...(e.fatal ? { listening: false } : {}) }); if (e.fatal) { setVoiceProblem(`Voice is unavailable: ${e.message}`); wakeState(); } });
@@ -246,6 +253,9 @@ async function start() {
     if (!store.settings.consent.microphone) { push({ error: 'SPIDY COMPUTER needs your permission to use the microphone.' }); openWorkspace('settings:privacy'); return; }
     if (state.muted) { push({ status: 'The microphone is muted. Unmute it to speak.' }); return; }
     if (!voiceReady()) { push({ error: voiceProblem }); return; }
+    // Voice round V1 (Skydive: "Allow microphone access to use voice"): with Windows microphone access off the engine would
+    // hear only silence, so say why and do not open it.
+    const access = micAccess(); if (!access.ok) { if (stt.listening) { voice.setMode('push'); await stt.stop(); } push({ error: access.reason!, listening: false, heard: null }); wakeState(); return; }
     voice.setMode(mode);
     if (stt.listening) { await stt.setListenMode(mode === 'wake' ? 'wake' : 'command'); }
     else {
@@ -258,7 +268,7 @@ async function start() {
   ipcMain.on('capture:lost', (e, what: string) => { if (roles.get(e.sender.id) !== 'capture') return; if (what === 'screen') live.captureLost(); });
 
   helper.on('user_input', () => agent.personInput());
-  helper.on('esc_esc', () => { if (agent.active) void stopAll('Stopped with Esc Esc'); });
+  helper.on('esc_esc', () => { if (agent.active || (stt.listening && voice.listenMode !== 'wake')) void stopAll('Stopped with Esc Esc'); });
   helper.on('hooks_lost', (e?: { reinstalling?: boolean }) => { if (agent.active) void stopAll('Windows turned off input monitoring, so SPIDY COMPUTER stopped to stay safe'); if (e?.reinstalling) push({ status: 'Input monitoring was lost and is being turned back on.' }); });
   helper.on('lost', () => { void stopAll('The desktop helper stopped').catch(() => {}); push({ error: 'The desktop helper stopped and is restarting.' }); setTimeout(() => void helper.start().then(() => { syncKeepFocus(); push({ error: '' }); }).catch(showError), 800); }); // a new helper knows nothing: re-send SPIDY's own processes (GB-04) and Keep Focus
 

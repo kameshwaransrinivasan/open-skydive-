@@ -270,3 +270,31 @@ How it detects a crash is UNKNOWN (REA `unk_94add3f8…`).
 - GB-40: recordings have no WebM duration;
 - GB-28: picture quality;
 - canvas files and selection copy/paste.
+
+## Round 12 (1 Jan 2027): voice and microphone, the last parity round
+
+Full comparison: `docs/VOICE_COMPARISON.md`. It uses Skydive.exe strings only (REA `ev_3739be83…`, `ev_959912d2…`, `ev_a662efa1…`, `ev_6f0bbcb7…`). Skydive's audio was not instrumented (the owner's rule).
+
+**What Skydive does (CONFIRMED BY REA):**
+- Esc Esc stops actions, listening and seeing at once.
+- It refuses to listen when Windows microphone access is off, and says "or type your request".
+- It waits for the microphone after it disconnects or stops sending audio.
+- New words interrupt the running command.
+
+**Built:**
+- V4 `voice/stop-policy.ts`: Esc Esc, the stop shortcut, the Stop button and closing the session also end a spoken-command session. Esc Esc now works while SPIDY is only listening. A spoken "stop" keeps listening.
+- V1 `voice/mic-access.ts`: the three Windows microphone switches (device, user, desktop apps) are checked before listening. In the sidecar, exact digital silence for 4 s while not muted gives one warning.
+- V2 `spidy_stt_service.py`: a lost microphone is looked for again for up to 10 s, with the device list re-read, in the same session; the panel says "The microphone is back". Only after that does the sidecar give up.
+
+**Kept different by design:**
+- local Parakeet, not a remote model;
+- the wake word;
+- steering that lets the running step finish;
+- the chosen microphone, rather than following the Windows default;
+- no microphone in recordings.
+
+**Tests:**
+- tsc clean; unit 566 passed, 1 skipped.
+- New `stt-mic-recovery.test.ts` runs the real sidecar code with a fake `sounddevice`, so no microphone is opened. First run 3/4: after giving up on a lost device the sidecar did not report `stopped`, a real bug in the new code, now fixed. Then 4/4.
+- Real Parakeet replay and wake-dey: 14/14. App built.
+- Not run, because they need the owner: the live microphone, Esc Esc, unplugging a microphone, the Windows privacy switch, and the Phase 6 voice steps.
